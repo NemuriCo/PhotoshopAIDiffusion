@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { apply, unpackPixels, imagingAPI } = require("../dist/plugin/host.js");
+const { apply, unpackPixels, imagingAPI, openUpscaledPixels } = require("../dist/plugin/host.js");
 
 test("padded layer reads preserve RGB, alpha and canvas coordinates", async () => {
   let disposed = 0;
@@ -28,4 +28,27 @@ test("apply uses the captured selection opacity and offset; write failure rolls 
 
 test("capability detection refuses a partial imaging API", () => {
   assert.throws(() => imagingAPI({app: {version:"24.0"}, imaging: {getPixels(){}}}), /24.0/);
+});
+
+test("upscaling writes only to the new document and cleans up a failed write", async () => {
+  const frame = {id: 9, docWidth: 3, docHeight: 2};
+  let disposed = 0, closed = 0, writes = 0, fail = false;
+  const host = {app: {activeDocument: {id: 9, width: 3, height: 2, resolution: 240},
+    async createDocument(options) {
+      assert.equal(options.width, 6); assert.equal(options.height, 4);
+      assert.equal(options.profile, "sRGB IEC61966-2.1"); assert.equal(options.resolution, 240);
+      return {id: 44, activeLayers: [{id: 3}], closeWithoutSaving: async () => {closed++;}};
+    }}, constants: {NewDocumentMode: {RGB: "RGB"}, DocumentFill: {TRANSPARENT: "transparent"}},
+    core: {executeAsModal: fn => fn()}, imaging: {getPixels() {},
+      createImageDataFromBuffer: async () => ({dispose: () => disposed++}),
+      putPixels: async ({documentID, layerID}) => {
+        assert.equal(documentID, 44); assert.equal(layerID, 3); writes++;
+        if (fail) throw Error("write failed");
+      }}};
+  const run = () => openUpscaledPixels(host, frame, new Uint8Array(6*4*4), 6, 4, "2×");
+  await run();
+  fail = true; await assert.rejects(run(), /write failed/);
+  host.app.activeDocument.id = 10;
+  await assert.rejects(run(), /original document/);
+  assert.deepEqual([writes, disposed, closed], [2, 3, 1]);
 });

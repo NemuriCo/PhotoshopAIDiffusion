@@ -14,7 +14,7 @@ PACKAGES = ROOT / "dist/packages"
 FILES = {
     "manifest.json", "index.html", "panel.css", "entry.js", "panel.js", "host.js",
     "png-host.js", "zh-cn.json", "LICENSE", "NOTICE.md", "assets/generate-dark.svg",
-    "assets/apply-dark.svg", "assets/discard-dark.svg", "assets/settings-dark.svg", "style-editor.js",
+    "assets/apply-dark.svg", "assets/discard-dark.svg", "assets/settings-dark.svg", "style-editor.js", "upscale.js",
 }
 
 

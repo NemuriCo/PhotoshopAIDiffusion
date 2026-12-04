@@ -14,7 +14,9 @@ class TransportTest(unittest.IsolatedAsyncioTestCase):
         style_checkpoint = "zavychromaxl_v80.safetensors"
         uploaded = {}
         sockets = {}
-        output = bytes(image_from_pixels(bytes([15, 48, 120]) * 512**2, 512, 512, 3).to_bytes())
+        def output(size):
+            return bytes(image_from_pixels(bytes([15, 48, 120]) * size**2, size, size, 3).to_bytes())
+        images = {"fixture": output(512), "upscaled": output(1024)}
         observed = []
         pending = []
         async def ws(request):
@@ -32,10 +34,11 @@ class TransportTest(unittest.IsolatedAsyncioTestCase):
                 msg = await request.json()
                 observed.append(msg["prompt"])
                 key, socket = msg["prompt_id"], sockets[msg["client_id"]]
+                result_id = "upscaled" if any(n["class_type"] == "ImageUpscaleWithModel" for n in msg["prompt"].values()) else "fixture"
                 async def finish():
                     for event, data in [
                         ("execution_start", {}), ("progress", {"value": 1, "max": 1}),
-                        ("executed", {"output": {"images": [{"source": "http", "id": "fixture"}]}}),
+                        ("executed", {"output": {"images": [{"source": "http", "id": result_id}]}}),
                         ("executing", {"node": None})]:
                         await socket.send_json({"type": event, "data": {"prompt_id": key, **data}})
                 pending.append(asyncio.create_task(finish()))
@@ -51,6 +54,8 @@ class TransportTest(unittest.IsolatedAsyncioTestCase):
                     "BasicScheduler", "SplitSigmas", "AlignYourStepsScheduler", "RescaleCFG",
                     "ModelSamplingDiscrete", "ETN_NSFWFilter", "ImageBatch", "EmptySD3LatentImage"]}
                 nodes["CheckpointLoaderSimple"] = {"input": {"required": {"ckpt_name": [[style_checkpoint]]}}}
+                nodes["UpscaleModelLoader"] = {"input": {"required": {"model_name": [["fixture.pth"]]}}}
+                nodes["ImageUpscaleWithModel"] = {}
                 return web.json_response(nodes)
             if path.endswith("/model_info/checkpoints"):
                 return web.json_response({style_checkpoint: {"base_model": "sdxl"}})
@@ -60,7 +65,7 @@ class TransportTest(unittest.IsolatedAsyncioTestCase):
                 if request.method == "PUT":
                     uploaded[path] = await request.read()
                 else:
-                    return web.Response(body=output)
+                    return web.Response(body=images[path.rsplit("/", 1)[-1]])
             return web.json_response({})
 
         fixture = web.Application()
@@ -104,4 +109,16 @@ class TransportTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual((await png.read())[:8], bytes.fromhex("89504e470d0a1a0a"))
                     self.assertEqual((await client.delete(path)).status, 204)
                     self.assertEqual((await client.get(path)).status, 404)
+                    options = {"model": "fixture.pth", "factor": 2, "refine": False, "overlap": -1,
+                               "guidance": .5, "use_prompt": False}
+                    r = await client.post("/jobs", data=packet(meta | {"upscale": options, "style": ""},
+                                                                bytes(512*512*3)))
+                    self.assertEqual(r.status, 202, await r.text())
+                    up = await r.json()
+                    self.assertEqual((up["width"], up["height"]), (1024, 1024))
+                    path = "/jobs/" + up["id"]
+                    while (status := await (await client.get(path)).json())["state"] in ("queued", "running"):
+                        await asyncio.sleep(.03)
+                    self.assertEqual(status["state"], "done", status)
+                    self.assertEqual(len(await (await client.get(path + "/pixels")).read()), 1024*1024*4)
                     await asyncio.gather(*pending)

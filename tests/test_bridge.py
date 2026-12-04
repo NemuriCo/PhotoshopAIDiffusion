@@ -1,7 +1,7 @@
 import json
 import struct
 import unittest
-from bridge.engine import image_from_pixels, prepare_work, result_pixels
+from bridge.engine import image_from_pixels, prepare_work, prepare_upscale, result_pixels
 from bridge.server import unpack
 from ai_diffusion.backend import workflow
 from ai_diffusion.backend.client import ClientModels, CheckpointInfo
@@ -18,6 +18,32 @@ def packet(meta, pixels=b""):
 
 
 class ContractTests(unittest.TestCase):
+    def test_simple_and_tiled_upscale(self):
+        opts = dict(model="upscale.pth", factor=1.5, refine=False, overlap=48, guidance=0.0, use_prompt=True)
+        style = Styles.list().find("built-in/digital-artwork-xl.json")
+        models = ClientModels()
+        models.upscalers = [opts["model"]]
+        models.checkpoints[style.checkpoints[0]] = CheckpointInfo(style.checkpoints[0], Arch.sdxl)
+        data = bytes(513 * 512 * 3)
+        meta = dict(width=513, height=512, components=3, prompt="hills", negative="", style=style.filename,
+                    strength=1, upscale=opts)
+        unpack(packet(meta, data))
+        for change in ({"factor": 4.1}, {"overlap": 999}, {"refine": 1}, {"guidance": -1}):
+            with self.assertRaises(ValueError):
+                unpack(packet(meta | {"upscale": opts | change}, data))
+        image = image_from_pixels(data, 513, 512, 3)
+        for refine in (False, True):
+            work = prepare_upscale(opts | {"refine": refine}, image, models, FileLibrary(FileCollection(), FileCollection()),
+                                   style if refine else None, "hills", "", .3)
+            self.assertEqual(work.extent.target, (770, 768))
+            self.assertEqual(work.kind.name, "upscale_tiled" if refine else "upscale_simple")
+            graph = workflow.create(work, models)
+            types = {n["class_type"] for n in graph.root.values()}
+            self.assertIn("ImageUpscaleWithModel", types)
+            if refine:
+                self.assertEqual(work.upscale.tile_overlap, 48)
+                self.assertIn("hills", json.dumps(graph.root))
+
     def test_frame_parser(self):
         meta = dict(width=2, height=1, components=3, prompt="猫", negative="", style="s", strength=.5)
         _, data = unpack(packet(meta, bytes(6)))

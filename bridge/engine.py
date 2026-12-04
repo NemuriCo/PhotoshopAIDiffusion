@@ -5,7 +5,8 @@ from time import monotonic
 
 from PyQt5.QtCore import QByteArray
 from PyQt5.QtGui import QImage
-from ai_diffusion.backend.api import ConditioningInput, InpaintMode, WorkflowKind
+from ai_diffusion.backend.api import ConditioningInput, ControlInput, InpaintMode, UpscaleInput, WorkflowKind
+from ai_diffusion.backend.resources import ControlMode, UpscalerName
 from ai_diffusion.backend.client import ClientEvent, MissingResources, loras_to_upload, resolve_arch
 from ai_diffusion.backend.comfy_client import ComfyClient
 from ai_diffusion.backend import workflow
@@ -16,6 +17,33 @@ from ai_diffusion.style import Styles
 
 
 MAX_PIXELS = 8 * 1024 * 1024
+MAX_UPSCALED_PIXELS = 32 * 1024 * 1024
+
+
+def available_upscalers(models):
+    preferred = [m.value for m in (UpscalerName.default, UpscalerName.fast_4x, UpscalerName.quality,
+                                    UpscalerName.sharp)]
+    omitted = {UpscalerName.fast_2x.value, UpscalerName.fast_3x.value}
+    return sorted((m for m in models.upscalers if m not in omitted),
+                  key=lambda m: (preferred.index(m) if m in preferred else len(preferred), m))
+
+
+def prepare_upscale(options, image, models, files, style, prompt, negative, strength):
+    factor, model = options["factor"], options["model"]
+    if model not in models.upscalers and not (options["refine"] and factor == 1 and not model):
+        raise ValueError("Upscale model unavailable: " + model)
+    if not options["refine"]:
+        return workflow.prepare_upscale_simple(image, model, factor)
+    arch = resolve_arch(style, models)
+    conditioning = ConditioningInput(prompt, negative) if options["use_prompt"] else ConditioningInput(
+        "Enhance image quality. Preserve original content." if arch.is_edit else "4k uhd")
+    guidance = options["guidance"]
+    if not arch.is_edit and guidance and models.for_arch(arch).find_control(ControlMode.blur):
+        conditioning.control.append(ControlInput(ControlMode.blur, None, guidance))
+    return workflow.prepare(WorkflowKind.upscale_tiled, image, conditioning, style, workflow.generate_seed(),
+                            models, files, PerformanceSettings(batch_size=1),
+                            strength=1.0 if arch.is_edit else strength, upscale_factor=factor,
+                            upscale=UpscaleInput(model, options["overlap"]))
 
 
 def image_from_pixels(data, width, height, components):
@@ -125,9 +153,11 @@ class Engine:
             if cp == "not-found":
                 continue
             sampling = workflow.sampling_from_style(style, 1.0, False)
+            arch = resolve_arch(style, self.client.models)
             result.append({"id": style.filename, "name": style.name, "checkpoint": cp,
                            "sampler": sampling.sampler, "scheduler": sampling.scheduler,
-                           "steps": sampling.total_steps, "cfg": sampling.cfg_scale})
+                           "steps": sampling.total_steps, "cfg": sampling.cfg_scale, "edit": arch.is_edit,
+                           "unblur": bool(self.client.models.for_arch(arch).find_control(ControlMode.blur))})
         return result
 
     async def submit(self, meta, data):
@@ -137,7 +167,9 @@ class Engine:
         if any(j.state in ("queued", "running") for j in self.jobs.values()):
             raise ValueError("A generation is already in progress")
         style = Styles.list().find(meta["style"])
-        if not style or style.preferred_checkpoint(client.models.checkpoints) == "not-found":
+        upscale = meta.get("upscale")
+        if (not upscale or upscale["refine"]) and (
+                not style or style.preferred_checkpoint(client.models.checkpoints) == "not-found"):
             raise ValueError("Style checkpoint is unavailable")
         w, h, c = meta["width"], meta["height"], meta["components"]
         canvas_size = w * h * c
@@ -150,11 +182,17 @@ class Engine:
         if selection := meta.get("mask"):
             bounds = Bounds(*selection)
             mask = Mask(bounds, QByteArray(bytes(data[canvas_size:])))
-        work = prepare_work(style, client.models, self.files, w, h, meta["prompt"],
-                            meta["negative"], meta["strength"], image, mask,
-                            InpaintMode[meta.get("mode", "automatic")])
+        if upscale:
+            work = prepare_upscale(upscale, image, client.models, self.files, style, meta["prompt"],
+                                   meta["negative"], meta["strength"])
+            extent = work.extent.target
+        else:
+            work = prepare_work(style, client.models, self.files, w, h, meta["prompt"],
+                                meta["negative"], meta["strength"], image, mask,
+                                InpaintMode[meta.get("mode", "automatic")])
+            extent = mask.bounds.extent if mask else Extent(w, h)
         job_id = await client.enqueue(work)
-        self.jobs[job_id] = Job(*mask.bounds.extent) if mask else Job(w, h)
+        self.jobs[job_id] = Job(*extent)
         return job_id
 
     async def listen(self, client):

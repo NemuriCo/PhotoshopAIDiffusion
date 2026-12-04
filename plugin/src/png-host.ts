@@ -13,6 +13,7 @@ type PngDoc = Host["app"]["activeDocument"] & {
   bitsPerChannel: string; colorProfileName: string;
   saveAs: { png(file: Entry, options: object, asCopy: boolean): Promise<void> };
   duplicateLayers(layers: Layer[], destination: PngDoc): Promise<Layer[]>;
+  duplicate(name: string): Promise<PngDoc>;
   layers: Layer[]; closeWithoutSaving(): Promise<void>;
 };
 export type PngHost = Host & {
@@ -38,8 +39,8 @@ async function temporary<T>(fn: (file: Entry, binary: symbol) => Promise<T>): Pr
   finally { await file.delete(); }
 }
 
-export async function capturePng(host: PngHost, read: boolean, layerOnly: boolean) {
-  const { frame, selected } = await frameBounds(host);
+export async function capturePng(host: PngHost, read: boolean, layerOnly: boolean, wholeCanvas = false) {
+  const { frame, selected } = await frameBounds(host, wholeCanvas);
   if (selected || (read && layerOnly)) throw new Error("PNG mode requires the composite canvas without a selection / PNG 兼容模式需要无选区的合成画布");
   const doc = host.app.activeDocument;
   if (doc.colorProfileName !== "sRGB IEC61966-2.1" || doc.bitsPerChannel !== host.constants.BitsPerChannelType.EIGHT) {
@@ -56,6 +57,24 @@ export async function capturePng(host: PngHost, read: boolean, layerOnly: boolea
     frame.encoding = "png";
   }
   return frame;
+}
+
+export async function openUpscaledPng(host: PngHost, frame: Capture, data: ArrayBuffer,
+  width: number, height: number, name: string) {
+  await temporary(async (file, binary) => {
+    await file.write(data, {format: binary});
+    await host.core.executeAsModal(async () => {
+      const target = host.app.activeDocument;
+      if (target.id !== frame.id || target.width !== frame.docWidth || target.height !== frame.docHeight) {
+        throw new Error("Return to the original document / 请切回原文档并确认画布尺寸");
+      }
+      const source = await host.app.open(file);
+      try {
+        if (source.width !== width || source.height !== height) throw new Error("Unexpected upscale dimensions");
+        await source.duplicate(name);
+      } finally { await source.closeWithoutSaving(); }
+    }, {commandName: name});
+  });
 }
 
 export async function applyPng(host: PngHost, frame: Capture, data: ArrayBuffer, name: string) {

@@ -6,7 +6,7 @@
 
 在工程根目录双击 `install-ccx.cmd`。它校验与工程版本匹配的 CCX，调用本机已有的 Adobe Unified Plugin Installer Agent（UPIA）安装或更新，再查询 Photoshop 2023 的注册列表。双击运行会保留窗口，按键后关闭。仅查询注册情况可在 PowerShell 执行 `.\install-ccx.cmd --verify-only`。[Adobe 命令行安装说明](https://helpx.adobe.com/creative-cloud/apps/integration-with-other-apps/manage-plugins/install-plugins-using-upia-tool.html)
 
-本机 Photoshop 24.7 已由用户安装并打开 0.1.0 面板，Photoshop UXP 日志确认插件已启用。当前更新包位于 `dist/packages/PhotoshopAIDiffusion-0.2.0.ccx`。可沿用安装 0.1.0 时成功的方式更新。若 UPIA 返回 `-631`，安装器缺少登录会话。[Adobe 错误码说明](https://helpx.adobe.com/uk/creative-cloud/apps/troubleshoot/plugin-installation-issues/plugin-installation-errors-using-exman-or-upia.html)
+本机 Photoshop 24.7 已由用户安装并打开 0.1.0 面板，Photoshop UXP 日志确认插件已启用。当前更新包位于 `dist/packages/PhotoshopAIDiffusion-0.3.0.ccx`。可沿用安装 0.1.0 时成功的方式更新。若 UPIA 返回 `-631`，安装器缺少登录会话。[Adobe 错误码说明](https://helpx.adobe.com/uk/creative-cloud/apps/troubleshoot/plugin-installation-issues/plugin-installation-errors-using-exman-or-upia.html)
 
 更新后重新打开 Photoshop 2023，在「增效工具／插件」菜单选择 **Photoshop AI Diffusion → AI 图像生成**（英文标签 **AI Image Generation**）。
 
@@ -19,6 +19,8 @@
 **只读核验**可直接执行 `.venv\Scripts\python.exe -m bridge.inspect_models`。它查询真实模型、节点和 WebSocket 连通性，在 CPU 上构建工作流，不向 ComfyUI 提交任务。「连接」同样不会触发生成。
 
 ## 绘画流程
+
+从工作区菜单选择「放大」可查看服务器提供的放大模型。选择倍率后检查目标尺寸，开启「细化放大后的图像」可指定风格、图像引导及分块重叠。实际提交会占用 GPU；只切换工作区和调整参数不会提交任务。结果可从历史中打开为新文档。
 
 待 GPU 可用时，打开文档并选择风格、输入提示词。无选区时，强度 100% 按文档尺寸文生图，低于 100% 时读取合成画布或当前图层进行优化。有选区时，Imaging 路径读取选区灰度值，按上游规则计算上下文并进入填充或局部优化。扩展模式作用于已扩大的画布上的选区，面板不会自动更改文档尺寸。
 

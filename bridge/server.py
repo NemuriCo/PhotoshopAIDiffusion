@@ -10,7 +10,7 @@ from pathlib import Path
 from aiohttp import web
 from PyQt5.QtCore import QCoreApplication
 
-from .engine import Engine, MAX_PIXELS, result_pixels
+from .engine import Engine, MAX_PIXELS, MAX_UPSCALED_PIXELS, available_upscalers, result_pixels
 from .style_editor import describe, update_style
 from ai_diffusion.style import SamplerPresets, Styles
 from ai_diffusion.backend.api import InpaintMode, WorkflowKind
@@ -51,17 +51,30 @@ def unpack(body):
         raise ValueError("Strength must be between 0 and 100 percent (exclusive of zero)")
     if meta.get("mode", "automatic") not in {m.name for m in InpaintMode if m is not InpaintMode.custom}:
         raise ValueError("Unknown inpaint mode")
+    upscale = meta.get("upscale")
+    if upscale is not None:
+        if not isinstance(upscale, dict) or meta.get("mask") is not None:
+            raise ValueError("Upscaling requires the whole canvas")
+        factor, overlap, guidance = (upscale.get(k) for k in ("factor", "overlap", "guidance"))
+        if type(factor) not in (int, float) or not 1 <= factor <= 4:
+            raise ValueError("Upscale factor must be 1–4")
+        if (Extent(w, h) * factor).pixel_count > MAX_UPSCALED_PIXELS:
+            raise ValueError("Upscale target exceeds 32 Mi pixels")
+        if (not isinstance(upscale.get("model"), str) or type(upscale.get("refine")) is not bool
+                or type(upscale.get("use_prompt")) is not bool or type(overlap) is not int
+                or not -1 <= overlap <= 128 or type(guidance) not in (float, int) or not 0 <= guidance <= 1):
+            raise ValueError("Invalid upscale settings")
     if meta.get("encoding") == "png":
         # Inspect IHDR before letting Qt allocate a decoded image.
         if (len(pixels) < 33 or bytes(pixels[:8]) != b"\x89PNG\r\n\x1a\n"
                 or bytes(pixels[12:16]) != b"IHDR" or struct.unpack_from(">II", pixels, 16) != (w, h)
-                or pixels[24] != 8 or c != 0 or strength == 1 or meta.get("mask") is not None):
+                or pixels[24] != 8 or c != 0 or (strength == 1 and not upscale) or meta.get("mask") is not None):
             raise ValueError("Invalid PNG canvas")
     elif meta.get("mask") is not None:
         rect = selection_bounds(meta["mask"], w, h)
         if c not in (3, 4) or len(pixels) != w*h*c + rect.width*rect.height:
             raise ValueError("Invalid canvas or selection mask data")
-    elif strength == 1:
+    elif strength == 1 and not upscale:
         if c or pixels:
             raise ValueError("Generate expects dimensions only")
     elif c not in (3, 4) or len(pixels) != w*h*c:
@@ -93,14 +106,15 @@ def application(engine):
     exchange.mkdir(exist_ok=True)
 
     async def health(request):
-        return web.json_response({"bridge": "0.2.0", "upstream": "1.53.0", "comfy": engine.url,
+        return web.json_response({"bridge": "0.3.0", "upstream": "1.53.0", "comfy": engine.url,
                                   "connected": engine.connected.is_set(), "exchange": str(exchange)})
 
     async def catalog(request):
         await engine.connect()
         return web.json_response({"styles": engine.styles(), "comfy": engine.url,
                                   "models": list(engine.client.models.checkpoints),
-                                  "loras": list(engine.client.models.loras)})
+                                  "loras": list(engine.client.models.loras),
+                                  "upscalers": available_upscalers(engine.client.models)})
 
     async def context(request):
         query = await request.json()
@@ -128,7 +142,8 @@ def application(engine):
         meta, pixels = unpack(await request.read())
         engine.expire()
         key = await engine.submit(meta, pixels)
-        return web.json_response({"id": key}, status=202)
+        item = engine.jobs[key]
+        return web.json_response({"id": key, "width": item.width, "height": item.height}, status=202)
 
     async def job(request):
         key = request.match_info["id"]

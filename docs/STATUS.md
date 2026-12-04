@@ -1,5 +1,17 @@
 # 移植对照与验收记录
 
+## 0.3.0 放大工作区
+
+已接入 `ui/upscale.py`、`model/model.py` 的放大参数及 `backend/workflow.py` 的两条构图路径。工作区提供服务器放大模型、1–4 倍倍率、目标像素尺寸、分块细化、风格、强度、图像引导、自动或手动分块重叠及提示词开关。强度和图像引导的可用状态取决于当前模型架构及资源。
+
+| 验证层级 | 结果 |
+| --- | --- |
+| 真实服务清单，CPU 构图 | 查询到 NMKD Superscale 和 OmniSR X4。2 个普通放大图及 2×7 个分块细化图均以 512×512 输入、1024×1024 为目标，所引用的节点类型全部存在。 |
+| 自动化验证 | 工作区切换、倍率范围、目标尺寸舍入、分块参数、隔离 HTTP/WebSocket 服务返回放大像素、新文档写入失败清理。 |
+| GPU 与宿主 | 用户要求暂缓实际推理。放大画质、细化效果、真实文档读写、PNG 兼容路径及 300～400px 实际界面仍待 Photoshop 24.7 验收。 |
+
+与 Krita 的区别：输入读取整张合成画布；应用放大结果时在 Photoshop 打开新文档，源文档及其图层保持原样。输入最多 8 Mi 像素，输出最多 32 Mi 像素。区域提示词尚未接入分块细化。Imaging 输出使用 8 位 sRGB，PNG 路径要求源文档为 8 位 sRGB。新增文档和复制文档所用的宿主接口版本覆盖 24.7；2024、2025 未实测。[Adobe 新文档参数](https://developer.adobe.com/photoshop/uxp/2022/ps-reference/objects/createoptions/documentcreateoptions) · [Adobe 文档复制接口](https://developer.adobe.com/photoshop/uxp/ps_reference/classes/document/)
+
 ## 0.2.0 开发与验收
 
 Photoshop 24.7 的 UXP 日志记录了 0.1.0 插件启用，用户已打开面板。首次诊断时 ComfyUI 的队列接口返回 200，Bridge 的 7823 端口拒绝连接。原面板仅在连接成功后添加风格选项，且 PNG 路径还需先完成交换目录选择。现有日志中没有能归因于本插件的启动异常堆栈。

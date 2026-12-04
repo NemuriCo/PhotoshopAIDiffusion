@@ -13,11 +13,13 @@ type Imaging = {
 };
 type Layer = { id: number; delete(): Promise<void> };
 type Document = {
-  id: number; width: number; height: number; activeLayers: Layer[];
+  id: number; width: number; height: number; resolution: number; activeLayers: Layer[];
   createLayer(options: { name: string }): Promise<Layer>;
 };
 export type Host = {
-  app: { version: string; activeDocument: Document; documents: { length: number } };
+  app: { version: string; activeDocument: Document; documents: { length: number };
+    createDocument(options: Options): Promise<Document & {closeWithoutSaving(): Promise<void>}> };
+  constants: { DocumentFill: {TRANSPARENT: string}; NewDocumentMode: {RGB: string} };
   imaging?: Imaging; imaging_beta?: Imaging;
   core: { executeAsModal<T>(fn: () => Promise<T>, options: { commandName: string }): Promise<T> };
   action: { batchPlay(actions: Options[], options: Options): Promise<Options[]>;
@@ -77,10 +79,10 @@ function coordinate(value: unknown) {
   return n;
 }
 
-export async function frameBounds(host: Host) {
+export async function frameBounds(host: Host, wholeCanvas = false) {
   if (!host.app.documents.length) throw new Error("Open a Photoshop document / 请打开文档");
   const doc = host.app.activeDocument;
-  const [result] = await host.action.batchPlay([{
+  const [result] = wholeCanvas ? [{} as Options] : await host.action.batchPlay([{
     _obj: "multiGet", _target: { _ref: [{ _ref: "document", _id: doc.id }] },
     extendedReference: [["selection"]], options: { failOnMissingProperty: false, failOnMissingElement: true }
   }], {});
@@ -97,9 +99,9 @@ export async function frameBounds(host: Host) {
 }
 
 export async function capture(host: Host, readPixels: boolean, layerOnly = false,
-  selectionContext?: (frame: Capture) => Promise<Bounds>): Promise<Capture> {
+  selectionContext?: (frame: Capture) => Promise<Bounds>, wholeCanvas = false): Promise<Capture> {
   const api = imagingAPI(host);
-  const { frame, selected, doc } = await frameBounds(host);
+  const { frame, selected, doc } = await frameBounds(host, wholeCanvas);
   const area = frame.area;
   if (selected) {
     if (!api.getSelection) throw new Error("This Photoshop build cannot read a selection mask");
@@ -147,5 +149,29 @@ export async function apply(host: Host, frame: Capture, pixels: Uint8Array, name
           targetBounds: { left: frame.area.left, top: frame.area.top } });
       } catch (error) { await layer.delete(); throw error; }
     }, { commandName: name });
+  } finally { image.dispose(); }
+}
+
+export async function openUpscaledPixels(host: Host, frame: Capture, pixels: Uint8Array,
+  width: number, height: number, name: string) {
+  if (pixels.length !== width * height * 4) throw new Error("Invalid upscale result dimensions");
+  const api = imagingAPI(host);
+  const image = await api.createImageDataFromBuffer(pixels, {
+    width, height, components: 4, chunky: true, colorSpace: "RGB", colorProfile: profile
+  });
+  try {
+    await host.core.executeAsModal(async () => {
+      const source = host.app.activeDocument;
+      if (!source || source.id !== frame.id || source.width !== frame.docWidth || source.height !== frame.docHeight)
+        throw new Error("Return to the original document / 请切回原文档并确认画布尺寸");
+      const result = await host.app.createDocument({name, width, height, resolution: source.resolution,
+        mode: host.constants.NewDocumentMode.RGB, depth: 8, profile, fill: host.constants.DocumentFill.TRANSPARENT});
+      try {
+        const layer = result.activeLayers[0];
+        if (!layer) throw new Error("Missing upscale result layer");
+        await api.putPixels({documentID: result.id, layerID: layer.id, imageData: image, replace: true,
+          targetBounds: {left: 0, top: 0}});
+      } catch (e) { await result.closeWithoutSaving(); throw e; }
+    }, {commandName: name});
   } finally { image.dispose(); }
 }

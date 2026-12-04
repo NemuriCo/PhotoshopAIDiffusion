@@ -2,6 +2,10 @@ body { padding: 8px; color: var(--uxp-host-text-color); font-size: 12px; overflo
 .row, footer { display: flex; flex-direction: row; align-items: center; margin-bottom: 6px; }
 .row > * { margin-right: 4px; }
 #style, #strength, #generate, #apply { flex: 1; }
+#upscaler, #scaleSlider, #upStrength, #guidance { flex: 1; min-width: 30px; }
+#workspace { max-width: 130px; }
+#upscaleOptions, #tileOptions { flex-direction: column; }
+#factor, #overlap { width: 56px; }
 #style, #strength { min-width: 0; }
 #connection, #sampling { font-size: 11px; white-space: pre-wrap; margin-bottom: 4px; }
 #history { display: flex; flex-direction: row; flex-wrap: wrap; }

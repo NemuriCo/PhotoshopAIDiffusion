@@ -20,7 +20,7 @@ test("offline startup, reconnect and style changes work without requesting PNG f
     getElementById: id => elements[id], createElement: () => new Element()
   });
   const host = {app: {version: "24.7", documents: {length: 0}}, action: {}};
-  const catalog = {models: ["a", "b"], loras: [], styles: [
+  const catalog = {models: ["a", "b"], loras: [], upscalers: ["real-upscaler.pth"], styles: [
     {id: "one", name: "One", sampler: "euler", scheduler: "normal", steps: 10, cfg: 4},
     {id: "two", name: "Two", sampler: "dpmpp_2m", scheduler: "karras", steps: 20, cfg: 7}
   ]};
@@ -35,11 +35,13 @@ test("offline startup, reconnect and style changes work without requesting PNG f
   }
   const styleEditor = {};
   runInNewContext(readFileSync("dist/plugin/style-editor.js", "utf8"), {document, exports: styleEditor});
+  const upscale = {};
+  runInNewContext(readFileSync("dist/plugin/upscale.js", "utf8"), {document, exports: upscale});
   const modules = {
     "photoshop": host, "uxp": {host: {version: "24.7", uiLocale: "en_US"}},
     "./zh-cn.json": {translations: {}}, "./host.js": require("../dist/plugin/host.js"),
     "./png-host.js": {chooseExchange: () => assert.fail("PNG access requested during connection")},
-    "./style-editor.js": styleEditor
+    "./style-editor.js": styleEditor, "./upscale.js": upscale
   };
   runInNewContext(readFileSync("dist/plugin/panel.js", "utf8"), {
     require: id => modules[id], exports: {}, document, fetch, setTimeout, clearTimeout, console
@@ -60,4 +62,13 @@ test("offline startup, reconnect and style changes work without requesting PNG f
   elements.style.handlers.change();
   assert.match(elements.sampling.textContent, /dpmpp_2m.*20.*CFG 7/);
   assert.equal(elements.generate.disabled, true); // no host document
+  elements.workspace.value = "upscale";
+  elements.workspace.handlers.change();
+  assert.equal(elements.upscaler.value, "real-upscaler.pth");
+  assert.equal(elements.upscaleOptions.style.display, "flex");
+  assert.equal(elements.sourceRow.style.display, "none");
+  elements.refineUpscale.checked = true;
+  elements.refineUpscale.handlers.change();
+  assert.equal(elements.tileOptions.style.display, "flex");
+  assert.equal(elements.generate.textContent, "放大");
 });
