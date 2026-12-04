@@ -1,5 +1,17 @@
 # 移植对照与验收记录
 
+## 0.4.0 控制图层与区域
+
+| 原版路径 | Photoshop 实现 | 验证 |
+| --- | --- | --- |
+| `model/control.py`、`ui/control.py` | 按文档绑定图层 ID，列出 15 种面向用户的模式。能力取决于当前风格架构、IP-Adapter、ControlNet 等实际资源。保留上游五档预设插值，可调整强度和起止区间。支持整幅或区域范围。 | 真实清单上的 7 个风格分别检查；包含仅区域在内，共编译 79 张工作流，未发现缺失节点类型。 |
+| `model/region.py::process_regions`、`layer.py::get_mask` | 可绑定已有图层、创建区域绘画图层、修改区域提示词与 Alpha 权重。按 Photoshop 图层顺序处理重叠、低覆盖率、背景补区及几乎完全覆盖画布的区域。 | CPU 测试覆盖位移、重叠、半透明像素、背景、失效绑定及区域级控制。 |
+| `backend/workflow.py::prepare_create_control_image` | 从整张画布生成控制图，手部模式读取选区范围。结果应用到新图层后更新绑定。也可在「分割」模式下使用「从区域生成」，按原版颜色顺序在 Bridge 的 CPU 上合成。 | 9 种预处理图按本机节点清单构建成功。隔离 HTTP 测试逐像素核对了从区域生成的分割图。 |
+
+Photoshop 24.7 复核可在独立测试文档中进行。先创建两个部分重叠的彩色图层，分别绑定为区域，给上层输入区域提示词，将 Alpha 权重调至 0.5。添加控制图层，选择「分割 → 从区域生成」，检查新图层的颜色、偏移、边缘和自动绑定。该按钮只需项目 Bridge 进行 CPU 合成；相邻的「生成控制图」会向 ComfyUI 提交预处理任务。切换文档后检查绑定是否隔离，重命名图层后检查绑定是否仍指向原图层。
+
+Imaging 路径读取实际图层像素。PNG 兼容路径在临时副本文档中隔离图层，裁切后导出至项目交换目录。PNG 路径仍限 8 位 sRGB。当前每条区域记录绑定一个图层，绑定随面板会话保留，尚未随 PSD 保存。原版 Krita 矢量姿势编辑器、区域组的多图层链接和区域专属生成仍待移植。新版尚无 Photoshop 实机点击、像素回写及 GPU 推理结果。
+
 ## 0.3.0 放大工作区
 
 已接入 `ui/upscale.py`、`model/model.py` 的放大参数及 `backend/workflow.py` 的两条构图路径。工作区提供服务器放大模型、1–4 倍倍率、目标像素尺寸、分块细化、风格、强度、图像引导、自动或手动分块重叠及提示词开关。强度和图像引导的可用状态取决于当前模型架构及资源。
@@ -45,21 +57,21 @@ Photoshop 24.7 的 UXP 日志记录了 0.1.0 插件启用，用户已打开面�
 | 自动化 | npm test 严格构建和 3 项适配器测试通过。Python 6 项通过，覆盖图像布局、PNG 和蒙版协议、上游构图，以及隔离的 HTTP/WebSocket 协议往返。协议测试的图像由测试服务返回。 |
 | GPU 出图及视觉一致性 | 用户要求将 GPU 留给并行项目。本轮没有真实扩散图像、效果对照或 Photoshop 端到端通过记录。 |
 
-## UI 与功能对照
+## UI 与功能对照（截至 0.4.0）
 
 以下路径相对上游的 `ai_diffusion`。状态描述区分代码接入和实际验收。
 
 | 上游界面或功能 | 对照源码 | 当前移植进度 |
 | --- | --- | --- |
-| 工作区、连接、设置入口 | ui/diffusion.py、ui/widget.py | 生成工作区和回环连接。多工作区切换、欢迎页、完整设置未移植。 |
+| 工作区、连接、设置入口 | ui/diffusion.py、ui/widget.py | 已接入生成、放大工作区切换及本机 Bridge 连接。欢迎页和完整设置待移植。 |
 | 风格行、正负提示词、强度、主操作、进度、错误 | ui/generation.py、ui/region.py | 已按原有上下顺序实现第一版。读取上游图标及中文词条，提供中英文。尺寸、主题、折叠、快捷键等交互尚未逐项对齐。 |
 | 生成、优化 | backend/workflow.py、backend/resolution.py | 使用原版提示词合并、采样、工作尺寸和构图器。选区外 alpha 限制、偏移回填、结果预览及应用代码已接入。 |
 | Fill、Expand、Add Content、Remove Content、Replace Background、Refine Region | ui/generation.py、backend/workflow.py | Imaging 路径上传合成画布或图层及逐像素蒙版，采用上游 context 和 inpaint 逻辑；已核验 Fill、Refine Region 构图。各模式仍缺少真实出图验收。 |
-| Styles、模型管理 | ui/style.py、style.py、backend/resources.py、backend/comfy_client.py | 已接入原版预设、架构推断、文本编码器/VAE 匹配、提示词 LoRA 解析与缺失资源诊断。本地风格 JSON 由上游加载器读取；创建、编辑、复制的面板未移植。 |
+| Styles、模型管理 | ui/style.py、style.py、backend/resources.py、backend/comfy_client.py | 已接入原版预设、架构推断、文本编码器/VAE 匹配、提示词 LoRA 解析与缺失资源诊断。面板支持创建、编辑、复制和删除项目内的风格。 |
 | 队列、历史、应用 | ui/generation.py、model/jobs.py | 当前任务排队/执行进度、错误、单结果预览、应用和丢弃。多任务队列控制、跨会话历史和批量结果待开发。 |
 | Edit、自定义生成 | ui/actions.py、ui/custom_workflow.py | 上游核心含对应分支，PS 的图像引用、参数绑定、图导入与管理未接入。 |
-| Control Layers、Regions | ui/control.py、ui/region.py、layer.py | 尚缺图层关联、控制图管理、区域提示词 UI 及宿主联动。 |
-| Upscale、Animation、Live | ui/upscale.py、ui/animation.py、ui/live.py | 尚缺独立工作区、帧映射、文档事件订阅与延迟合并。 |
+| Control Layers、Regions | ui/control.py、ui/region.py、layer.py | 已接入图层绑定、控制预处理、区域提示词及范围编辑。模拟宿主测试覆盖新结果绑定、等待期间手动改绑、嵌套图层 PNG 隔离与导出异常清理。Photoshop 实机待验收。 |
+| Upscale、Animation、Live | ui/upscale.py、ui/animation.py、ui/live.py | 已接入普通放大和分块细化工作区。动画帧映射、实时文档订阅与延迟合并待开发。 |
 
 ## 核心复用与宿主边界
 

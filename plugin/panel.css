@@ -6,6 +6,9 @@ body { padding: 8px; color: var(--uxp-host-text-color); font-size: 12px; overflo
 #workspace { max-width: 130px; }
 #upscaleOptions, #tileOptions { flex-direction: column; }
 #factor, #overlap { width: 56px; }
+.condition-row { flex-wrap: wrap; }
+.condition-row select { flex: 1; min-width: 74px; }
+.condition-row input[type=number] { width: 48px; }
 #style, #strength { min-width: 0; }
 #connection, #sampling { font-size: 11px; white-space: pre-wrap; margin-bottom: 4px; }
 #history { display: flex; flex-direction: row; flex-wrap: wrap; }

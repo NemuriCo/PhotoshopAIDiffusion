@@ -2,6 +2,7 @@ import { apply, Bounds, capture, Capture, frameBounds, imagingAPI, openUpscaledP
 import { applyPng, capturePng, chooseExchange, openUpscaledPng, PngHost } from "./png-host.js";
 import { bindUpscale, inUpscale, loadUpscalers, updateUpscale, upscaleLabels, upscaleSettings, upscaleStrength } from "./upscale.js";
 import { bindStyleEditor } from "./style-editor.js";
+import { ConditioningLayers, Modes } from "./conditioning.js";
 declare function require(name: "photoshop"): PngHost;
 declare function require(name: "uxp"): {host: {version: string; uiLocale?: string}};
 declare function require(name: "./zh-cn.json"): {translations: Record<string, string>};
@@ -17,13 +18,13 @@ const strength = el<HTMLElement & { value: number }>("strength");
 const generate = el<HTMLButtonElement>("generate"), connect = el<HTMLButtonElement>("connect");
 const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 let busy = false;
-type Preset = { id: string; name: string; checkpoint: string; sampler: string; scheduler: string; steps: number; cfg: number; edit: boolean; unblur: boolean };
+type Preset = { id: string; name: string; checkpoint: string; sampler: string; scheduler: string; steps: number; cfg: number; edit: boolean; unblur: boolean; controls: Modes };
 let presets: Preset[] = [];
 let link: "untried" | "bridge" | "catalog" | "offline" | "comfyError" = "untried";
 let modelCount = 0, loraCount = 0;
 let exchange = "";
 type ResultItem = { frame: Capture; id: string; name: string; done: boolean; preview: string; settings: string;
-  upscale?: {width: number; height: number} };
+  upscale?: {width: number; height: number}; bindControl?: (id: number) => void };
 let pending: ResultItem | undefined;
 let history: ResultItem[] = [];
 let documentId: number | undefined;
@@ -32,6 +33,13 @@ let selectionMode: "fill" | "expand" | undefined;
 let documentError = "";
 const say = (s: string) => { el("status").textContent = s; };
 const tr = (zh: string, en: string) => lang.value === "zh" ? translations[en] || zh : en;
+const conditioning = new ConditioningLayers(host, tr, (docId, mode, bind, fromRegions) => {
+  void run(async () => {
+    if (pending && !pending.done) throw new Error(tr("请先完成当前任务", "A job is still in progress"));
+    if (host.app.activeDocument.id !== docId) throw new Error(tr("请切回原文档", "Return to the source document"));
+    await submitJob({mode, bind, fromRegions});
+  });
+}, say);
 
 function option(menu: HTMLSelectElement, value: string, label: string) {
   const e = document.createElement("option");
@@ -39,6 +47,7 @@ function option(menu: HTMLSelectElement, value: string, label: string) {
 }
 function controls() {
   const preset = presets.find(s => s.id === style.value);
+  conditioning.setModes(preset?.controls, lang.value);
   const upscale = inUpscale();
   const canUpscale = updateUpscale(preset, tr, documentWidth, documentHeight);
   generate.disabled = busy || link !== "catalog" || (upscale ? !canUpscale : !preset) || !documentId || !!documentError || (!!pending && !pending.done);
@@ -159,6 +168,7 @@ function scheduleDocumentRefresh() {
     if (revision !== documentRevision) return;
     documentId = id; selectionMode = selection; documentError = error;
     documentWidth = width; documentHeight = height;
+    conditioning.setDocument(id);
     const preview = el<HTMLImageElement>("preview");
     preview.style.display = pending && pending.preview && pending.frame.id === id ? "block" : "none";
     controls(); renderHistory();
@@ -216,7 +226,8 @@ function connectPanel(preferred?: string) { return run(async () => {
   let data: {styles: Preset[]; models: string[]; loras: string[]; upscalers: string[]};
   try {
     data = await (await api("/connect", "POST")).json();
-    if (!Array.isArray(data.upscalers)) throw new Error(tr("请重启项目的新版 Bridge", "Restart the updated project Bridge"));
+    if (!Array.isArray(data.upscalers) || !data.styles.every(s => s.controls?.reference))
+      throw new Error(tr("请重启项目的新版 Bridge", "Restart the updated project Bridge"));
   } catch (e) {
     link = "comfyError";
     throw e;
@@ -235,44 +246,70 @@ connect.addEventListener("click", () => connectPanel());
 bindStyleEditor(el("editStyles"), el("styleEditor"), api, tr, () => style.value, connectPanel);
 style.addEventListener("change", controls);
 bindUpscale(controls);
-generate.addEventListener("click", () => run(async () => {
-  const upscale = inUpscale() ? upscaleSettings() : undefined;
-  const amount = upscale ? upscaleStrength() : Number(strength.value) / 100;
-  const read = !!upscale || amount < 1;
-  const layerOnly = !upscale && source.value === "layer";
-  if (!nativePixels && read) await chooseExchange(exchange);
+async function submitJob(preprocessor?: {mode: string; bind: (id: number) => void; fromRegions?: boolean}) {
+  const upscale = !preprocessor && inUpscale() ? upscaleSettings() : undefined;
+  const fromRegions = !!preprocessor?.fromRegions;
+  const amount = fromRegions ? 1 : upscale ? upscaleStrength() : Number(strength.value) / 100;
+  const wholeCanvas = !!upscale || !!preprocessor;
+  const read = !fromRegions && (wholeCanvas || amount < 1);
+  const layerOnly = !wholeCanvas && source.value === "layer";
+  const useLayers = fromRegions || (!preprocessor && (!upscale || (upscale.refine && upscale.use_prompt)));
+  if (!nativePixels && (read || (useLayers && documentId && conditioning.hasLayers(documentId)))) await chooseExchange(exchange);
   const prompt = el<HTMLTextAreaElement>("positive").value;
   const frame = nativePixels ? await capture(host, read, layerOnly, async f => {
     const result = await api("/context", "POST", JSON.stringify({width: f.docWidth, height: f.docHeight,
       mask: [f.area.left, f.area.top, f.width, f.height], strength: amount}));
     return await result.json() as Bounds;
-  }, !!upscale) : await capturePng(host, read, layerOnly, !!upscale);
+  }, wholeCanvas) : await capturePng(host, read, layerOnly, wholeCanvas);
+  let selection: number[] | undefined;
+  if (preprocessor?.mode === "hands") {
+    const current = await frameBounds(host);
+    if (current.frame.id !== frame.id) throw new Error("Source document changed");
+    if (current.selected) selection = [current.frame.area.left, current.frame.area.top, current.frame.width, current.frame.height];
+  }
   let mode = frame.mask && amount === 1 ? el<HTMLSelectElement>("mode").value || "automatic" : "automatic";
   if (frame.mask && mode === "automatic") {
     mode = frame.width >= frame.docWidth || frame.height >= frame.docHeight ? "expand" : "fill";
   }
   const context = frame.context || frame.area;
+  const attachments = useLayers ? await conditioning.capture(frame, nativePixels, fromRegions) : [];
   const mask = frame.mask ? [frame.area.left-context.left, frame.area.top-context.top, frame.width, frame.height] : undefined;
   const metadata = JSON.stringify({ width: context.right-context.left, height: context.bottom-context.top,
     components: frame.components, encoding: frame.encoding, mask, mode, style: style.value || "", prompt, upscale,
-    negative: el<HTMLTextAreaElement>("negative").value, strength: amount });
+    preprocessor: fromRegions ? undefined : preprocessor?.mode, selection,
+    negative: el<HTMLTextAreaElement>("negative").value, strength: amount, layers: attachments.map(a => a.meta) });
   // UXP versions without TextEncoder can still encode Unicode through URI encoding.
   const utf8 = unescape(encodeURIComponent(metadata));
   const pixelCount = frame.pixels?.length || 0;
-  const body = new Uint8Array(4 + utf8.length + pixelCount + (frame.mask?.length || 0));
+  if (utf8.length > 65536) throw new Error(tr("提示词和图层设置超过 64 KiB", "Prompts and layer settings exceed 64 KiB"));
+  const primarySize = 4 + utf8.length + pixelCount + (frame.mask?.length || 0);
+  const body = new Uint8Array(primarySize + attachments.reduce((sum, a) => sum + a.bytes.length, 0));
   new DataView(body.buffer).setUint32(0, utf8.length);
   for (let i = 0; i < utf8.length; i++) body[4 + i] = utf8.charCodeAt(i);
   if (frame.pixels) body.set(frame.pixels, 4 + utf8.length);
   if (frame.mask) body.set(frame.mask, 4 + utf8.length + pixelCount);
+  let offset = primarySize;
+  for (const a of attachments) { body.set(a.bytes, offset); offset += a.bytes.length; }
   delete frame.pixels;
+  if (fromRegions && preprocessor) {
+    const output = await (await api("/segmentation/" + (nativePixels ? "pixels" : "png"), "POST", body.buffer)).arrayBuffer();
+    const name = "[Control] " + tr("分割", "Segment");
+    const layer = nativePixels ? await apply(host, frame, new Uint8Array(output), name) : await applyPng(host, frame, output, name);
+    preprocessor.bind(layer); say(tr("已从区域建立分割图层", "Created segmentation layer from regions")); return;
+  }
   const { id, width, height } = await (await api("/jobs", "POST", body.buffer)).json();
   clearResult();
   const settings = upscale ? [tr("放大", "Upscale"), upscale.model, upscale.factor + "×", width + "×" + height].join(" · ") :
     [style.value, prompt, mode, amount * 100 + "%", frame.width + "×" + frame.height].join(" · ");
   pending = { frame, id, name: upscale ? "Upscale " + upscale.factor + "×" : "AI · " + (prompt.slice(0, 72) || "Generation"),
-    done: false, preview: "", settings, upscale: upscale ? {width, height} : undefined };
+    done: false, preview: "", settings, upscale: upscale ? {width, height} : undefined, bindControl: preprocessor?.bind };
+  if (preprocessor) {
+    pending.name = "[Control] " + preprocessor.mode;
+    pending.settings = pending.name + " · " + frame.width + "×" + frame.height;
+  }
   await observe();
-}));
+}
+generate.addEventListener("click", () => run(() => submitJob()));
 el("apply").addEventListener("click", () => run(async () => {
   if (!pending?.done) return;
   const path = "/jobs/" + pending.id;
@@ -280,12 +317,12 @@ el("apply").addEventListener("click", () => run(async () => {
   if (nativePixels) {
     const rgba = new Uint8Array(await (await api(path + "/pixels")).arrayBuffer());
     if (target) await openUpscaledPixels(host, pending.frame, rgba, target.width, target.height, pending.name);
-    else await apply(host, pending.frame, rgba, pending.name);
+    else { const id = await apply(host, pending.frame, rgba, pending.name); pending.bindControl?.(id); }
   } else {
     await chooseExchange(exchange);
     const png = await (await api(path + "/png")).arrayBuffer();
     if (target) await openUpscaledPng(host, pending.frame, png, target.width, target.height, pending.name);
-    else await applyPng(host, pending.frame, png, pending.name);
+    else { const id = await applyPng(host, pending.frame, png, pending.name); pending.bindControl?.(id); }
   }
   say(target ? tr("已打开放大文档", "Opened upscaled document") : tr("已写入新图层", "Applied to a new layer"));
 }));

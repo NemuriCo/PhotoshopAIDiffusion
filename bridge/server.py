@@ -12,13 +12,15 @@ from PyQt5.QtCore import QCoreApplication
 
 from .engine import Engine, MAX_PIXELS, MAX_UPSCALED_PIXELS, available_upscalers, result_pixels
 from .style_editor import describe, update_style
+from .conditioning import MAX_LAYER_BYTES, segmentation_image, split_layers
 from ai_diffusion.style import SamplerPresets, Styles
 from ai_diffusion.backend.api import InpaintMode, WorkflowKind
+from ai_diffusion.backend.resources import ControlMode
 from ai_diffusion.backend.resolution import compute_bounds
 from ai_diffusion.image import Bounds, Extent, Image
 
 MAX_HEADER = 65536
-MAX_BODY = 5 * MAX_PIXELS + MAX_HEADER + 4
+MAX_BODY = 5 * MAX_PIXELS + MAX_HEADER + 4 + MAX_LAYER_BYTES
 
 
 def selection_bounds(value, width, height):
@@ -52,6 +54,13 @@ def unpack(body):
     if meta.get("mode", "automatic") not in {m.name for m in InpaintMode if m is not InpaintMode.custom}:
         raise ValueError("Unknown inpaint mode")
     upscale = meta.get("upscale")
+    preprocessor = meta.get("preprocessor")
+    if preprocessor is not None:
+        mode = ControlMode.__members__.get(preprocessor) if isinstance(preprocessor, str) else None
+        if not mode or not mode.has_preprocessor or upscale or meta.get("layers") or meta.get("mask"):
+            raise ValueError("Invalid control preprocessing operation")
+        if meta.get("selection") is not None:
+            selection_bounds(meta["selection"], w, h)
     if upscale is not None:
         if not isinstance(upscale, dict) or meta.get("mask") is not None:
             raise ValueError("Upscaling requires the whole canvas")
@@ -64,22 +73,24 @@ def unpack(body):
                 or type(upscale.get("use_prompt")) is not bool or type(overlap) is not int
                 or not -1 <= overlap <= 128 or type(guidance) not in (float, int) or not 0 <= guidance <= 1):
             raise ValueError("Invalid upscale settings")
+    full_payload = pixels
+    pixels, _ = split_layers(meta, pixels)
     if meta.get("encoding") == "png":
         # Inspect IHDR before letting Qt allocate a decoded image.
         if (len(pixels) < 33 or bytes(pixels[:8]) != b"\x89PNG\r\n\x1a\n"
                 or bytes(pixels[12:16]) != b"IHDR" or struct.unpack_from(">II", pixels, 16) != (w, h)
-                or pixels[24] != 8 or c != 0 or (strength == 1 and not upscale) or meta.get("mask") is not None):
+                or pixels[24] != 8 or c != 0 or (strength == 1 and not (upscale or preprocessor)) or meta.get("mask") is not None):
             raise ValueError("Invalid PNG canvas")
     elif meta.get("mask") is not None:
         rect = selection_bounds(meta["mask"], w, h)
         if c not in (3, 4) or len(pixels) != w*h*c + rect.width*rect.height:
             raise ValueError("Invalid canvas or selection mask data")
-    elif strength == 1 and not upscale:
+    elif strength == 1 and not (upscale or preprocessor):
         if c or pixels:
             raise ValueError("Generate expects dimensions only")
     elif c not in (3, 4) or len(pixels) != w*h*c:
         raise ValueError("Refine expects tightly packed RGB or RGBA pixels")
-    return meta, pixels
+    return meta, full_payload
 
 
 @web.middleware
@@ -106,7 +117,7 @@ def application(engine):
     exchange.mkdir(exist_ok=True)
 
     async def health(request):
-        return web.json_response({"bridge": "0.3.0", "upstream": "1.53.0", "comfy": engine.url,
+        return web.json_response({"bridge": "0.4.0", "upstream": "1.53.0", "comfy": engine.url,
                                   "connected": engine.connected.is_set(), "exchange": str(exchange)})
 
     async def catalog(request):
@@ -145,6 +156,16 @@ def application(engine):
         item = engine.jobs[key]
         return web.json_response({"id": key, "width": item.width, "height": item.height}, status=202)
 
+    async def segmentation(request):
+        meta, payload = unpack(await request.read())
+        primary, layers = split_layers(meta, payload)
+        if primary:
+            raise ValueError("Segmentation expects region masks only")
+        image = segmentation_image(Extent(meta["width"], meta["height"]), layers)
+        if request.match_info["output"] == "png":
+            return web.Response(body=bytes(image.to_bytes()), content_type="image/png")
+        return web.Response(body=result_pixels(image), content_type="application/octet-stream")
+
     async def job(request):
         key = request.match_info["id"]
         item = engine.jobs.get(key)
@@ -177,6 +198,7 @@ def application(engine):
     app.router.add_get("/styles", edit_styles)
     app.router.add_post("/styles", edit_styles)
     app.router.add_post("/jobs", create)
+    app.router.add_post("/segmentation/{output:png|pixels}", segmentation)
     async def retained(request):
         return web.json_response({"ids": list(engine.jobs)})
     app.router.add_get("/jobs", retained)

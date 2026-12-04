@@ -11,9 +11,10 @@ type Imaging = {
   createImageDataFromBuffer(data: Uint8Array, options: Options): Promise<PixelData>;
   putPixels(options: Options): Promise<void>;
 };
-type Layer = { id: number; delete(): Promise<void> };
+export type Layer = { id: number; name: string; kind: string; bounds: Bounds; visible: boolean;
+  layers?: Layer[]; delete(): Promise<void> };
 type Document = {
-  id: number; width: number; height: number; resolution: number; activeLayers: Layer[];
+  id: number; width: number; height: number; resolution: number; activeLayers: Layer[]; layers: Layer[];
   createLayer(options: { name: string }): Promise<Layer>;
 };
 export type Host = {
@@ -138,7 +139,7 @@ export async function apply(host: Host, frame: Capture, pixels: Uint8Array, name
     colorSpace: "RGB", colorProfile: profile
   });
   try {
-    await host.core.executeAsModal(async () => {
+    return await host.core.executeAsModal(async () => {
       const doc = host.app.activeDocument;
       if (!doc || doc.id !== frame.id || doc.width !== frame.docWidth || doc.height !== frame.docHeight) {
         throw new Error("Return to the original document with its original canvas dimensions / 请切回原文档并确认画布尺寸");
@@ -148,6 +149,7 @@ export async function apply(host: Host, frame: Capture, pixels: Uint8Array, name
         await api.putPixels({ documentID: doc.id, layerID: layer.id, imageData: image, replace: true,
           targetBounds: { left: frame.area.left, top: frame.area.top } });
       } catch (error) { await layer.delete(); throw error; }
+      return layer.id;
     }, { commandName: name });
   } finally { image.dispose(); }
 }

@@ -1,0 +1,81 @@
+import struct
+import unittest
+from types import SimpleNamespace
+from PyQt5.QtGui import QColor
+from bridge.conditioning import build_conditioning, control_catalog, split_layers
+from bridge.engine import image_from_pixels, prepare_work
+from bridge.server import unpack
+from ai_diffusion.backend import workflow
+from ai_diffusion.backend.client import ClientModels, CheckpointInfo
+from ai_diffusion.backend.resources import Arch
+from ai_diffusion.files import FileCollection, FileLibrary
+from ai_diffusion.style import Styles
+from test_bridge import packet
+
+
+class LayerConditioningTests(unittest.TestCase):
+    def setUp(self):
+        self.meta = dict(width=8, height=8, components=0, prompt="scene", negative="", style="s", strength=1)
+        self.client = SimpleNamespace(models=ClientModels(), features=SimpleNamespace(ip_adapter=True, max_control_layers=4))
+        self.region = dict(kind="region", layer=11, x=0, y=0, width=4, height=8, components=1, prompt="blue")
+        self.control = dict(kind="control", mode="reference", layer=23, region=11, width=4, height=3,
+                            components=3, strength=.8, start=.1, end=.9)
+
+    def test_layer_packet_preserves_main_selection_and_rejects_invalid_links(self):
+        layers = [self.region, self.control]
+        meta = self.meta | dict(layers=layers, mask=[1,2,2,2], components=3)
+        primary = bytes(8*8*3) + bytes([50,100,150,255])
+        data = primary + bytes([255])*32 + bytes(36)
+        header, payload = unpack(packet(meta, data))
+        main, parts = split_layers(header, payload)
+        self.assertEqual(main, primary)
+        self.assertEqual([len(buf) for _,buf in parts], [32,36])
+        for broken in [self.region | {"x": 6}, self.control | {"start": 1}, self.control | {"mode": "inpaint"}]:
+            with self.assertRaises(ValueError):
+                unpack(packet(meta | {"layers":[broken]}, data))
+        with self.assertRaisesRegex(ValueError, "unbound region"):
+            build_conditioning(self.meta, [(self.control,bytes(36))], self.client, Arch.flux2_4b)
+
+    def test_png_alpha_offset_overlap_background_and_region_scoped_control(self):
+        image = image_from_pixels(bytes([10,20,30,255])*16, 2, 8, 4)
+        png = bytes(image.to_bytes())
+        top = self.region | dict(layer=12, x=2, width=2, prompt="gold", encoding="png", bytes=len(png), weight=.5)
+        meta = self.meta | dict(layers=[self.region, top, self.control])
+        header, raw = unpack(packet(meta, bytes([255])*32 + png + bytes(36)))
+        main, parts = split_layers(header, raw)
+        self.assertFalse(main)
+        cond = build_conditioning(header, parts, self.client, Arch.flux2_4b)
+        self.assertEqual(len(cond.regions), 3)
+        bg, bottom, front = cond.regions
+        gray = lambda r, x: QColor(r.mask._qimage.pixel(x,0)).red()
+        self.assertEqual(gray(bg,7), 255)
+        self.assertEqual(gray(bottom,0), 255)
+        self.assertLess(gray(bottom,2), 255)
+        self.assertEqual(gray(front,0), 0)
+        self.assertEqual(gray(front,2), 128)
+        self.assertIn("gold", front.positive)
+        self.assertFalse(cond.control)
+        self.assertEqual(bottom.control[0].range, (.1,.9))
+        self.assertEqual(bottom.control[0].image.extent, (4,3))
+        with self.assertRaisesRegex(ValueError, "PNG layer"):
+            bad = bytearray(png); struct.pack_into(">I", bad, 16, 10)
+            unpack(packet(meta, bytes(32) + bad + bytes(36)))
+
+    def test_region_coverage_graph_and_resource_gates(self):
+        style = Styles.list().find("built-in/digital-artwork-xl.json")
+        cp = style.checkpoints[0]
+        self.client.models.checkpoints[cp] = CheckpointInfo(cp, Arch.sdxl)
+        meta = self.meta | dict(width=512, height=512)
+        region = self.region | dict(width=256,height=512)
+        cond = build_conditioning(meta, [(region,bytes([255])*(256*512))], self.client, Arch.sdxl)
+        work = prepare_work(style, self.client.models, FileLibrary(FileCollection(),FileCollection()),
+                            512,512,"scene","",1,conditioning=cond)
+        graph = workflow.create(work,self.client.models)
+        self.assertTrue(any("Region" in n["class_type"] for n in graph.root.values()))
+        full = build_conditioning(self.meta, [(self.region | {"width":8},bytes([255])*64)], self.client, Arch.sdxl)
+        self.assertFalse(full.regions); self.assertIn("blue", full.positive)
+        modes = control_catalog(self.client, Arch.sdxl)
+        self.assertEqual(len(modes),15)
+        self.assertFalse(modes["reference"]["supported"])
+        self.assertTrue(modes["line_art"]["preprocessor"])
+        self.assertEqual(len(modes["depth"]["presets"]),5)

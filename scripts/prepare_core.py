@@ -8,6 +8,24 @@ REF = ROOT / "reference/krita-ai-diffusion"
 PIN = "0217cd2197fcadbd70d7e63af25e29cc21cb7c8b"
 
 
+def prepare_control_presets(src, dst):
+    # The preset reader and mode labels share a module with Krita's QObject layer adapters.
+    # Keep the pinned implementation, including its interpolation and user overrides.
+    source = (src / "model/control.py").read_text(encoding="utf-8")
+    imports = """from __future__ import annotations
+import json
+from pathlib import Path
+from typing import Any, NamedTuple
+from .. import util
+from ..backend.resources import Arch, ControlMode
+from ..localization import translate as _
+from ..util import PluginError, client_logger as log
+"""
+    presets = source[source.index("class ControlParams("):].replace(
+        'return json.load(path.open("r"))', 'return json.loads(path.read_text(encoding="utf-8"))')
+    (dst / "model/control.py").write_text(imports + "\n" + presets,
+                                         encoding="utf-8")
+
 def prepare():
     revision = check_output(["git", "-C", str(REF), "rev-parse", "HEAD"], text=True).strip()
     if revision != PIN:
@@ -33,6 +51,7 @@ def prepare():
     util = util[:start] + paths + util[end:]
     (dst / "util.py").write_text(util.replace("log_dir = _get_log_dir()\n", ""), encoding="utf-8")
     copy2(REF / "LICENSE", dst.parent / "LICENSE")
+    prepare_control_presets(src, dst)
     print(f"Krita AI Diffusion v1.53.0 {revision}")
 
 

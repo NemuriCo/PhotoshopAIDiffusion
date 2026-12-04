@@ -82,6 +82,15 @@ class TransportTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual((preset["checkpoint"], preset["sampler"], preset["steps"], preset["cfg"]),
                                      (style_checkpoint, "dpmpp_2m", 20, 7))
                     self.assertIsInstance(catalog["loras"], list)
+                    self.assertEqual(len(preset["controls"]), 15)
+                    parts = [dict(kind="region", layer=i+1, x=i*2, y=0, width=2, height=2, components=1, prompt="")
+                             for i in range(2)]
+                    mask_packet = packet(dict(width=4, height=2, components=0, prompt="", negative="", style="",
+                                              strength=1, layers=parts), bytes([255])*8)
+                    segmentation = await client.post("/segmentation/pixels", data=mask_packet)
+                    self.assertEqual(segmentation.status, 200)
+                    self.assertEqual(await segmentation.read(), (bytes([255,255,255,255])*2 + bytes([255,0,0,255])*2)*2)
+                    self.assertFalse(observed)
                     meta = dict(width=512, height=512, components=3, style="built-in/digital-artwork-xl.json",
                                 prompt="hills", negative="", strength=.5)
                     r = await client.post("/jobs", data=packet(meta, bytes(512*512*3)))

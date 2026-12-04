@@ -1,4 +1,4 @@
-import { Capture, frameBounds, Host } from "./host.js";
+import { Bounds, Capture, frameBounds, Host, Layer } from "./host.js";
 
 type Entry = {
   read(options: { format: symbol }): Promise<ArrayBuffer>;
@@ -8,12 +8,12 @@ type Entry = {
 type Folder = { nativePath: string; createFile(name: string, options: {overwrite: false}): Promise<Entry> };
 type Uxp = { storage: { formats: { binary: symbol }; localFileSystem: { getFolder(): Promise<Folder | null> } } };
 declare function require(name: "uxp"): Uxp;
-type Layer = { id: number; name: string; delete(): Promise<void> };
 type PngDoc = Host["app"]["activeDocument"] & {
   bitsPerChannel: string; colorProfileName: string;
   saveAs: { png(file: Entry, options: object, asCopy: boolean): Promise<void> };
   duplicateLayers(layers: Layer[], destination: PngDoc): Promise<Layer[]>;
   duplicate(name: string): Promise<PngDoc>;
+  crop(bounds: Bounds): Promise<void>;
   layers: Layer[]; closeWithoutSaving(): Promise<void>;
 };
 export type PngHost = Host & {
@@ -59,6 +59,35 @@ export async function capturePng(host: PngHost, read: boolean, layerOnly: boolea
   return frame;
 }
 
+export async function readLayerPng(host: PngHost, frame: Capture, layerId: number, indices: number[], area: Bounds) {
+  return temporary(async (file, binary) => {
+    await host.core.executeAsModal(async () => {
+      const doc = host.app.activeDocument;
+      if (doc.id !== frame.id || doc.width !== frame.docWidth || doc.height !== frame.docHeight)
+        throw new Error("Source document changed");
+      if (doc.bitsPerChannel !== host.constants.BitsPerChannelType.EIGHT || doc.colorProfileName !== "sRGB IEC61966-2.1")
+        throw new Error("PNG layer capture requires an 8-bit sRGB document");
+      let siblings = doc.layers;
+      let original: Layer | undefined;
+      for (const index of indices) { original = siblings[index]; siblings = original?.kind === "group" ? original.layers || [] : []; }
+      if (original?.id !== layerId) throw new Error("Source layer moved; retry capture");
+      const copy = await doc.duplicate("AI layer capture");
+      try {
+        siblings = copy.layers;
+        for (const index of indices) {
+          const chosen = siblings[index];
+          if (!chosen) throw new Error("Could not locate layer in temporary document");
+          for (const layer of siblings) layer.visible = layer.id === chosen.id;
+          siblings = chosen.kind === "group" ? chosen.layers || [] : [];
+        }
+        if (area.left || area.top || area.right !== copy.width || area.bottom !== copy.height) await copy.crop(area);
+        await copy.saveAs.png(file, {}, true);
+      } finally { await copy.closeWithoutSaving(); }
+    }, {commandName: "Read Photoshop conditioning layer"});
+    return new Uint8Array(await file.read({format: binary}));
+  });
+}
+
 export async function openUpscaledPng(host: PngHost, frame: Capture, data: ArrayBuffer,
   width: number, height: number, name: string) {
   await temporary(async (file, binary) => {
@@ -78,9 +107,9 @@ export async function openUpscaledPng(host: PngHost, frame: Capture, data: Array
 }
 
 export async function applyPng(host: PngHost, frame: Capture, data: ArrayBuffer, name: string) {
-  await temporary(async (file, binary) => {
+  return temporary(async (file, binary) => {
     await file.write(data, {format: binary});
-    await host.core.executeAsModal(async () => {
+    return host.core.executeAsModal(async () => {
       const target = host.app.activeDocument;
       if (target.id !== frame.id || target.width !== frame.docWidth || target.height !== frame.docHeight) {
         throw new Error("Return to the original document / 请切回原文档");
@@ -93,6 +122,7 @@ export async function applyPng(host: PngHost, frame: Capture, data: ArrayBuffer,
         const [layer] = await source.duplicateLayers([source.layers[0]], target);
         if (!layer) throw new Error("Photoshop did not return the new layer");
         try { layer.name = name; } catch (err) { await layer.delete(); throw err; }
+        return layer.id;
       } finally { await source.closeWithoutSaving(); }
     }, {commandName: name});
   });

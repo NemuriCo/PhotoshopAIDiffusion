@@ -14,6 +14,7 @@ from ai_diffusion.files import File, FileCollection, FileFormat, FileLibrary
 from ai_diffusion.image import Bounds, Extent, Image, Mask
 from ai_diffusion.settings import PerformanceSettings, settings
 from ai_diffusion.style import Styles
+from .conditioning import build_conditioning, control_catalog, split_layers
 
 
 MAX_PIXELS = 8 * 1024 * 1024
@@ -28,15 +29,17 @@ def available_upscalers(models):
                   key=lambda m: (preferred.index(m) if m in preferred else len(preferred), m))
 
 
-def prepare_upscale(options, image, models, files, style, prompt, negative, strength):
+def prepare_upscale(options, image, models, files, style, prompt, negative, strength, conditioning=None):
     factor, model = options["factor"], options["model"]
     if model not in models.upscalers and not (options["refine"] and factor == 1 and not model):
         raise ValueError("Upscale model unavailable: " + model)
     if not options["refine"]:
         return workflow.prepare_upscale_simple(image, model, factor)
     arch = resolve_arch(style, models)
-    conditioning = ConditioningInput(prompt, negative) if options["use_prompt"] else ConditioningInput(
-        "Enhance image quality. Preserve original content." if arch.is_edit else "4k uhd")
+    if not options["use_prompt"]:
+        conditioning = ConditioningInput("Enhance image quality. Preserve original content." if arch.is_edit else "4k uhd")
+    elif conditioning is None:
+        conditioning = ConditioningInput(prompt, negative)
     guidance = options["guidance"]
     if not arch.is_edit and guidance and models.for_arch(arch).find_control(ControlMode.blur):
         conditioning.control.append(ControlInput(ControlMode.blur, None, guidance))
@@ -60,12 +63,12 @@ def result_pixels(image):
 
 
 def prepare_work(style, models, files, width, height, prompt, negative, strength, image=None,
-                 mask=None, mode=InpaintMode.automatic):
+                 mask=None, mode=InpaintMode.automatic, conditioning=None):
     seed = workflow.generate_seed()
     arch = resolve_arch(style, models)
     if mask and mode is InpaintMode.automatic:
         mode = workflow.detect_inpaint_mode(Extent(width, height), mask.bounds)
-    cond = workflow.prepare_prompts(ConditioningInput(prompt, negative), style, seed, arch,
+    cond = workflow.prepare_prompts(conditioning or ConditioningInput(prompt, negative), style, seed, arch,
                                     inpaint=mode if mask else None, files=files)
     kind = WorkflowKind.generate if strength == 1 else WorkflowKind.refine
     inpaint = None
@@ -157,7 +160,8 @@ class Engine:
             result.append({"id": style.filename, "name": style.name, "checkpoint": cp,
                            "sampler": sampling.sampler, "scheduler": sampling.scheduler,
                            "steps": sampling.total_steps, "cfg": sampling.cfg_scale, "edit": arch.is_edit,
-                           "unblur": bool(self.client.models.for_arch(arch).find_control(ControlMode.blur))})
+                           "unblur": bool(self.client.models.for_arch(arch).find_control(ControlMode.blur)),
+                           "controls": control_catalog(self.client, arch)})
         return result
 
     async def submit(self, meta, data):
@@ -168,10 +172,14 @@ class Engine:
             raise ValueError("A generation is already in progress")
         style = Styles.list().find(meta["style"])
         upscale = meta.get("upscale")
-        if (not upscale or upscale["refine"]) and (
+        if not meta.get("preprocessor") and (not upscale or upscale["refine"]) and (
                 not style or style.preferred_checkpoint(client.models.checkpoints) == "not-found"):
             raise ValueError("Style checkpoint is unavailable")
         w, h, c = meta["width"], meta["height"], meta["components"]
+        data, layers = split_layers(meta, data)
+        if layers and upscale and not (upscale["refine"] and upscale["use_prompt"]):
+            raise ValueError("Layer conditioning requires tiled refinement with prompts")
+        conditioning = build_conditioning(meta, layers, client, resolve_arch(style, client.models)) if layers else None
         canvas_size = w * h * c
         image = None
         if meta.get("encoding") == "png":
@@ -182,14 +190,23 @@ class Engine:
         if selection := meta.get("mask"):
             bounds = Bounds(*selection)
             mask = Mask(bounds, QByteArray(bytes(data[canvas_size:])))
-        if upscale:
+        if meta.get("preprocessor"):
+            extent = Extent(w, h)
+            bounds = None
+            if meta.get("selection"):
+                selection = Bounds(*meta["selection"])
+                if selection.extent != extent:
+                    bounds = Bounds.clamp(Bounds.pad(selection, int(.25 * selection.extent.diagonal), multiple=64), extent)
+            work = workflow.prepare_create_control_image(image, ControlMode[meta["preprocessor"]],
+                                                         PerformanceSettings(batch_size=1), bounds)
+        elif upscale:
             work = prepare_upscale(upscale, image, client.models, self.files, style, meta["prompt"],
-                                   meta["negative"], meta["strength"])
+                                   meta["negative"], meta["strength"], conditioning)
             extent = work.extent.target
         else:
             work = prepare_work(style, client.models, self.files, w, h, meta["prompt"],
                                 meta["negative"], meta["strength"], image, mask,
-                                InpaintMode[meta.get("mode", "automatic")])
+                                InpaintMode[meta.get("mode", "automatic")], conditioning)
             extent = mask.bounds.extent if mask else Extent(w, h)
         job_id = await client.enqueue(work)
         self.jobs[job_id] = Job(*extent)
