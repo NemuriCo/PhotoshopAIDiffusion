@@ -6,7 +6,7 @@
 
 在工程根目录双击 `install-ccx.cmd`。它校验与工程版本匹配的 CCX，调用本机已有的 Adobe Unified Plugin Installer Agent（UPIA）安装或更新，再查询 Photoshop 2023 的注册列表。双击运行会保留窗口，按键后关闭。仅查询注册情况可在 PowerShell 执行 `.\install-ccx.cmd --verify-only`。[Adobe 命令行安装说明](https://helpx.adobe.com/creative-cloud/apps/integration-with-other-apps/manage-plugins/install-plugins-using-upia-tool.html)
 
-本机 Photoshop 24.7 已由用户安装并打开 0.1.0 面板，Photoshop UXP 日志确认插件已启用。当前更新包位于 `dist/packages/PhotoshopAIDiffusion-0.4.0.ccx`。可沿用安装 0.1.0 时成功的方式更新。若 UPIA 返回 `-631`，安装器缺少登录会话。[Adobe 错误码说明](https://helpx.adobe.com/uk/creative-cloud/apps/troubleshoot/plugin-installation-issues/plugin-installation-errors-using-exman-or-upia.html)
+本机 Photoshop 24.7 已由用户安装并打开 0.1.0 面板，Photoshop UXP 日志确认插件已启用。当前更新包位于 `dist/packages/PhotoshopAIDiffusion-0.5.0.ccx`。可沿用安装 0.1.0 时成功的方式更新。若 UPIA 返回 `-631`，安装器缺少登录会话。[Adobe 错误码说明](https://helpx.adobe.com/uk/creative-cloud/apps/troubleshoot/plugin-installation-issues/plugin-installation-errors-using-exman-or-upia.html)
 
 更新后重新打开 Photoshop 2023，在「增效工具／插件」菜单选择 **Photoshop AI Diffusion → AI 图像生成**（英文标签 **AI Image Generation**）。
 
@@ -18,6 +18,8 @@
 
 **只读核验**可直接执行 `.venv\Scripts\python.exe -m bridge.inspect_models`。它查询真实模型、节点和 WebSocket 连通性，在 CPU 上构建工作流，不向 ComfyUI 提交任务。「连接」同样不会触发生成。
 
+默认采用上游简体中文词表。齿轮打开设置，可重连、编辑风格或显示负面提示词。每次发布时保存相同工作区和宽度的对比图。逐版中文界面对照
+
 ## 绘画流程
 
 使用 0.4.0 时，项目运行副本需包含原版 Control 预设读取器。首次从旧工作区升级可运行 `.venv\Scripts\python.exe scripts\prepare_core.py` 并启动新版 Bridge。本机已更新运行副本。
@@ -28,7 +30,7 @@
 
 待 GPU 可用时，打开文档并选择风格、输入提示词。无选区时，强度 100% 按文档尺寸文生图，低于 100% 时读取合成画布或当前图层进行优化。有选区时，Imaging 路径读取选区灰度值，按上游规则计算上下文并进入填充或局部优化。扩展模式作用于已扩大的画布上的选区，面板不会自动更改文档尺寸。
 
-生成期间可以继续使用 Photoshop。收到结果后，选择当前文档的历史缩略图可预览和再次应用。「应用到新图层」将结果写回发起任务时的文档与坐标。应用后保留历史，丢弃则删除对应结果。Bridge 按上游内存预算淘汰较旧的图像。面板关闭后不能恢复缩略图索引；Bridge 重启后清空内存结果。当前面板一次执行一个生成任务。
+生成期间可以继续使用 Photoshop。收到结果后，选择当前文档的历史缩略图可预览和再次应用。「应用到新图层」将结果写回发起任务时的文档与坐标。应用后保留历史，丢弃则删除对应结果。Bridge 按上游内存预算淘汰较旧的图像。面板关闭后不能恢复缩略图索引；Bridge 重启后清空内存结果。可继续提交不同文档的任务。点击生成按钮右侧的队列按钮可设置批次、固定种子、分辨率及加入队列的位置，也可取消本面板发起的任务。
 
 单次取样上下文上限为 8,388,608 像素。Imaging 路径按 8 位 sRGB 交换，优先读取选区上下文；PNG 兼容路径支持无选区的 8 位 sRGB 合成画布。完整画布的 16/32 位 HDR 保真、复杂颜色配置和大画布分块仍待实现或实测。
 

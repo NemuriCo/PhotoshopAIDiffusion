@@ -85,7 +85,7 @@ export class ConditioningLayers {
   private draw() {
     const tr = this.tr, bound = this.bindings();
     const addControl = this.el("addControl") as HTMLButtonElement, addRegion = this.el("addRegion") as HTMLButtonElement;
-    addControl.textContent = tr("+ 控制图层", "+ Control Layer"); addRegion.textContent = tr("+ 区域", "+ Region");
+    addControl.title = tr("添加控制层", "Add Control Layer"); addRegion.title = tr("添加区域", "Add Region");
     addControl.disabled = !this.entries.length;
     const newRegion = this.el("newRegionLayer") as HTMLButtonElement;
     newRegion.disabled = !bound; newRegion.textContent = tr("新建区域图层", "New region layer");
@@ -134,7 +134,7 @@ export class ConditioningLayers {
         bound.controls = bound.controls.filter(c => c.region !== region);
       });
       const prompt = document.createElement("textarea"); prompt.value = region.prompt;
-      prompt.placeholder = tr("区域提示词", "Region prompt");
+      prompt.placeholder = tr("区域文本提示词", "Regional text prompt");
       prompt.addEventListener("input", () => region.prompt = prompt.value); box.appendChild(prompt);
     }
     for (const control of bound.controls) {

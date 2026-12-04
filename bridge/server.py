@@ -55,6 +55,18 @@ def unpack(body):
         raise ValueError("Unknown inpaint mode")
     upscale = meta.get("upscale")
     preprocessor = meta.get("preprocessor")
+    batches, seed, resolution = meta.get("batches", 1), meta.get("seed"), meta.get("resolution", 1.0)
+    if type(batches) is not int or not 1 <= batches <= (1 if upscale or preprocessor else 10):
+        raise ValueError("Invalid batch count")
+    if seed is not None and (type(seed) is not int or not 0 <= seed < 2**32):
+        raise ValueError("Invalid seed")
+    if type(resolution) not in (int, float) or not .3 <= resolution <= 1.5:
+        raise ValueError("Invalid resolution multiplier")
+    if type(meta.get("document", 0)) is not int or type(meta.get("front", False)) is not bool:
+        raise ValueError("Invalid queue settings")
+    replace = meta.get("replace", [])
+    if not isinstance(replace, list) or not all(isinstance(key, str) for key in replace):
+        raise ValueError("Invalid replacement queue")
     if preprocessor is not None:
         mode = ControlMode.__members__.get(preprocessor) if isinstance(preprocessor, str) else None
         if not mode or not mode.has_preprocessor or upscale or meta.get("layers") or meta.get("mask"):
@@ -117,12 +129,12 @@ def application(engine):
     exchange.mkdir(exist_ok=True)
 
     async def health(request):
-        return web.json_response({"bridge": "0.4.0", "upstream": "1.53.0", "comfy": engine.url,
+        return web.json_response({"bridge": "0.5.0", "upstream": "1.53.0", "comfy": engine.url,
                                   "connected": engine.connected.is_set(), "exchange": str(exchange)})
 
     async def catalog(request):
         await engine.connect()
-        return web.json_response({"styles": engine.styles(), "comfy": engine.url,
+        return web.json_response({"styles": engine.styles(), "comfy": engine.url, "queue": True,
                                   "models": list(engine.client.models.checkpoints),
                                   "loras": list(engine.client.models.loras),
                                   "upscalers": available_upscalers(engine.client.models)})
@@ -152,9 +164,10 @@ def application(engine):
     async def create(request):
         meta, pixels = unpack(await request.read())
         engine.expire()
-        key = await engine.submit(meta, pixels)
-        item = engine.jobs[key]
-        return web.json_response({"id": key, "width": item.width, "height": item.height}, status=202)
+        keys = await engine.submit(meta, pixels)
+        jobs = [dict(id=key, width=engine.jobs[key].width, height=engine.jobs[key].height,
+                     seed=engine.jobs[key].seed) for key in keys]
+        return web.json_response(jobs[0] | {"jobs": jobs}, status=202)
 
     async def segmentation(request):
         meta, payload = unpack(await request.read())
@@ -200,7 +213,15 @@ def application(engine):
     app.router.add_post("/jobs", create)
     app.router.add_post("/segmentation/{output:png|pixels}", segmentation)
     async def retained(request):
-        return web.json_response({"ids": list(engine.jobs)})
+        return web.json_response({"ids": list(engine.jobs), "jobs": {
+            key: dict(state=job.state, progress=job.progress, error=job.error)
+            for key, job in engine.jobs.items()}})
+    async def cancel(request):
+        key = request.match_info["id"]
+        if key not in engine.jobs:
+            raise web.HTTPNotFound(text="Generation expired or unknown")
+        return web.json_response({"cancelled": await engine.cancel_job(key, request.query.get("scope") == "queued")})
+    app.router.add_post("/jobs/{id}/cancel", cancel)
     app.router.add_get("/jobs", retained)
     app.router.add_get("/jobs/{id}", job)
     app.router.add_delete("/jobs/{id}", job)

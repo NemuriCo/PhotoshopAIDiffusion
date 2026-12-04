@@ -49,7 +49,8 @@ class ContractTests(unittest.TestCase):
         _, data = unpack(packet(meta, bytes(6)))
         self.assertEqual(len(data), 6)
         for changes in ({"width": True}, {"height": -1}, {"strength": float("nan")},
-                        {"components": 2}, {"width": 2**30}, {"strength": 1}):
+                        {"components": 2}, {"width": 2**30}, {"strength": 1}, {"seed": -1},
+                        {"seed": 2**32}, {"batches": 11}, {"resolution": .2}, {"replace": "all"}):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 unpack(packet(meta | changes, bytes(6)))
 

@@ -4,6 +4,10 @@ body { padding: 8px; color: var(--uxp-host-text-color); font-size: 12px; overflo
 #style, #strength, #generate, #apply { flex: 1; }
 #upscaler, #scaleSlider, #upStrength, #guidance { flex: 1; min-width: 30px; }
 #workspace { max-width: 130px; }
+#queueOptions { flex-direction: column; padding: 5px; border: 1px solid var(--uxp-host-border-color); }
+#queueCounts { margin-bottom: 4px; }
+#batches, #resolution, #seed, #enqueue { flex: 1; min-width: 0; }
+#queueToggle { display: flex; flex-direction: row; align-items: center; }
 #upscaleOptions, #tileOptions { flex-direction: column; }
 #factor, #overlap { width: 56px; }
 .condition-row { flex-wrap: wrap; }
@@ -20,9 +24,19 @@ body { padding: 8px; color: var(--uxp-host-text-color); font-size: 12px; overflo
 #styleEditor input[type=number] { min-width: 35px; width: 54px; }
 #styleEditor .row { flex-wrap: wrap; }
 textarea { width: 100%; margin-bottom: 4px; }
-#positive { min-height: 70px; }
+#positive { min-height: 40px; }
+#mainStyleSlot, #tileStyleSlot { flex: 1; min-width: 0; }
+#tileOptions { border: 1px solid var(--uxp-host-border-color); padding: 4px; }
+#toolbar #styleRow { flex: 1; min-width: 0; margin-bottom: 0; }
+#workspace, #queueToggle, #addControl, #addRegion, #settingsToggle { min-width: 22px; padding: 2px; }
+#strengthValue, #generate { display: flex; flex-direction: row; align-items: center; }
+#generate { justify-content: center; min-height: 30px; }
+#strengthNumber { width: 54px; min-width: 0; }
+#toolbar select { min-width: 0; }
+body { padding: 3px; }
+#preferences { margin-bottom: 6px; }
 #negative { min-height: 40px; }
-#progress { width: 100%; }
+#progress { width: 100%; height: 6px; }
 #preview { object-fit: contain; max-height: 220px; width: 100%; margin-top: 8px; }
 #status { white-space: pre-wrap; margin: 6px 0; }
 footer { justify-content: space-between; margin-top: 12px; opacity: .85; }

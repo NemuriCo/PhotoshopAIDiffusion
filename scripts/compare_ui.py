@@ -1,0 +1,224 @@
+"""Compare shipped panels with the screenshot in the pinned Krita tree without inference."""
+import argparse
+import asyncio
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+from zipfile import ZipFile
+
+from aiohttp import ClientSession, web
+from aiohttp.test_utils import TestServer
+from PyQt5.QtCore import Qt
+from PyQt5.QtGui import QColor, QFont, QFontDatabase, QGuiApplication, QImage, QPainter
+import sys
+
+
+ROOT = Path(__file__).resolve().parents[1]
+WORK = ROOT / ".runtime/ui-review"
+STYLE = "built-in/digital-artwork-xl.json"
+BROWSER_CSS = """
+:root {color-scheme:dark;--uxp-host-text-color:#eee;--uxp-host-border-color:#555}
+html {background:#464646;font:12px 'Microsoft YaHei UI',sans-serif} body {margin:0}
+button, input, select, textarea {font:inherit;color:inherit;box-sizing:border-box}
+button, select, input[type=number] {min-height:24px} button img {vertical-align:middle}
+sp-slider {display:block} sp-slider input {margin:0}
+sp-progressbar {display:block;background:#333;min-height:6px}
+"""
+
+
+def compose(reference, capture, version, width, output):
+    panel = QImage.fromData(capture, "PNG")
+    if panel.isNull() or panel.width() != width:
+        raise ValueError("Unexpected panel capture dimensions")
+    gap = 20
+    result = QImage(reference.width() + width + 3*gap, max(reference.height(),panel.height())+112,
+                    QImage.Format_RGB32)
+    result.fill(QColor("#242424"))
+    p = QPainter(result)
+    p.setPen(Qt.white)
+    p.setFont(QFont("Microsoft YaHei UI", 12))
+    p.drawText(gap, 26, "Krita AI Diffusion  v1.53.0")
+    right = reference.width() + 2*gap
+    p.drawText(right, 26, "Photoshop 移植版  " + version)
+    p.setFont(QFont("Microsoft YaHei UI", 9))
+    p.setPen(QColor("#c3c3c3"))
+    p.drawText(gap, 49, f"原版 Qt 控件 · 上游测试宿主 · 简体中文 · {reference.width()} px")
+    p.drawText(right, 49, f"安装包浏览器渲染 · 中文 · {width} px")
+    p.drawImage(gap, 66, reference)
+    p.drawImage(right, 66, panel)
+    p.drawText(gap, result.height()-16, "原图按实际像素并排。右侧使用浏览器控件替代宿主控件，未在 Photoshop 截屏。")
+    p.end()
+    if not result.save(str(output)):
+        raise OSError(output)
+
+
+class DevTools:
+    def __init__(self, socket):
+        self.socket = socket
+        self.sequence = 0
+
+    async def call(self, method, **params):
+        self.sequence += 1
+        await self.socket.send_json(dict(id=self.sequence, method=method, params=params))
+        while True:
+            message = await asyncio.wait_for(self.socket.receive_json(), 15)
+            if message.get("id") == self.sequence:
+                if "error" in message:
+                    raise RuntimeError(message["error"])
+                return message["result"]
+
+    async def evaluate(self, expression):
+        data = await self.call("Runtime.evaluate", expression=expression, returnByValue=True, awaitPromise=True)
+        if "exceptionDetails" in data:
+            raise ValueError(data["exceptionDetails"])
+        return data["result"].get("value")
+
+
+async def compare(widths, versions):
+    subprocess.run([sys.executable, "-B", str(ROOT / "scripts/capture_krita_ui.py"), *map(str,widths)],check=True)
+    sources = {}
+    for archive in sorted((ROOT / "dist/packages").glob("PhotoshopAIDiffusion-*.ccx")):
+        with ZipFile(archive) as z:
+            version = json.loads(z.read("manifest.json"))["version"]
+            if not versions or version in versions:
+                sources[version] = (archive, {name:z.read(name) for name in z.namelist()})
+    if not sources or set(versions) - set(sources):
+        raise ValueError("Build the requested CCX first")
+    browser = next((p for env, exe in [("ProgramFiles","Google/Chrome/Application/chrome.exe"),
+                                        ("ProgramFiles(x86)","Microsoft/Edge/Application/msedge.exe")]
+                    if (p := Path(os.environ[env]) / exe).is_file()), None)
+    if not browser:
+        raise ValueError("Chrome or Edge is required for offline layout review")
+    if WORK.resolve() != WORK:
+        raise ValueError("Unexpected linked review directory")
+    WORK.mkdir(parents=True, exist_ok=True)
+    # Use a unique profile. Keep browser state in the project, outside the release archive.
+    profile_dir = TemporaryDirectory(prefix="chromium-",dir=WORK,ignore_cleanup_errors=True)
+    profile = Path(profile_dir.name)
+    shim = (ROOT / "scripts/ui_review_host.js").read_text("utf-8")
+    async with ClientSession() as session:
+        responses = {}
+        for method,path in [("GET","/health"),("POST","/connect"),("GET","/jobs")]:
+            async with session.request(method, "http://127.0.0.1:7823"+path, headers={"X-Photoshop-AI":"1"}) as r:
+                r.raise_for_status()
+                responses[method+" "+path] = await r.json()
+        if not any(s["id"] == STYLE for s in responses["POST /connect"]["styles"]):
+            raise ValueError("The baseline style is unavailable")
+
+        async def asset(request):
+            version, name = request.match_info["version"], request.match_info["name"]
+            files = sources[version][1]
+            if name == "index.html":
+                code = {k:v.decode() for k,v in files.items() if k.endswith((".js",".json"))}
+                bootstrap = "window.panelSources="+json.dumps(code)+";window.panelResponses="+json.dumps(responses)+";"
+                html = files[name].decode().replace("<head>", "<head><style>"+BROWSER_CSS+"</style>")
+                html = html.replace('<script src="entry.js">', "<script>"+bootstrap.replace("</","<\\/")+shim+"</script>"+'<script src="entry.js">')
+                return web.Response(text=html,content_type="text/html")
+            if name not in files:
+                raise web.HTTPNotFound()
+            kind = "image/svg+xml" if name.endswith(".svg") else "text/css" if name.endswith(".css") else "text/javascript"
+            return web.Response(body=files[name],content_type=kind)
+
+        app = web.Application()
+        app.router.add_get("/{version}/{name:.*}",asset)
+        async with TestServer(app) as server:
+            flags = ["--headless","--disable-gpu","--disable-background-networking","--disable-extensions",
+                     "--no-first-run","--no-default-browser-check","--remote-debugging-port=0",
+                     "--user-data-dir="+str(profile),"about:blank"]
+            process = subprocess.Popen([str(browser),*flags], env=os.environ | {"TEMP":str(WORK),"TMP":str(WORK)},
+                                       creationflags=subprocess.CREATE_NO_WINDOW, stderr=subprocess.DEVNULL)
+            try:
+                async with asyncio.timeout(20):
+                    while not (profile / "DevToolsActivePort").exists():
+                        if process.poll() is not None:
+                            raise RuntimeError(f"Browser exited with {process.returncode}")
+                        await asyncio.sleep(.1)
+                port = (profile/"DevToolsActivePort").read_text().splitlines()[0]
+                async with session.get("http://127.0.0.1:"+port+"/json/list") as r:
+                    tab = next(t for t in await r.json() if t["type"]=="page")
+                async with session.ws_connect(tab["webSocketDebuggerUrl"],max_msg_size=8*1024**2) as socket:
+                    dev = DevTools(socket)
+                    for version,(archive,files) in sources.items():
+                        await dev.call("Page.navigate", url=str(server.make_url("/"+version+"/index.html")))
+                        async with asyncio.timeout(12):
+                            while not await dev.evaluate("location.pathname === '/"+version+"/index.html' && document.readyState === 'complete' && !!document.getElementById('connect')"):
+                                await asyncio.sleep(.1)
+                        await dev.evaluate("""(async () => {
+                          const el = id => document.getElementById(id);
+                          el('lang').value='zh'; el('lang').dispatchEvent(new Event('change'));
+                          if (!el('style').value && !el('connect').disabled) el('connect').click();
+                        })()""")
+                        async with asyncio.timeout(10):
+                            while not await dev.evaluate(f"Array.from(document.getElementById('style').options).some(o => o.value === '{STYLE}')"):
+                                await asyncio.sleep(.1)
+                        await dev.evaluate(f"document.getElementById('style').value='{STYLE}';document.getElementById('style').dispatchEvent(new Event('change'))")
+                        directory = ROOT / "docs/ui" / version
+                        if directory.resolve() != directory:
+                            raise ValueError("Unexpected linked output directory")
+                        directory.mkdir(parents=True,exist_ok=True)
+                        scenes = ["generation"]
+                        if "queue.js" in files:
+                            scenes.append("queue")
+                        if "upscale.js" in files:
+                            scenes.append("upscale")
+                        for scene in scenes:
+                            if scene == "queue":
+                                await dev.evaluate("""(() => {
+                                  document.getElementById('queueToggle').click();
+                                  const seed = document.getElementById('seed');
+                                  document.getElementById('fixedSeed').click();
+                                  seed.value = '42'; seed.dispatchEvent(new Event('change'));
+                                })()""")
+                            if scene == "upscale":
+                                await dev.evaluate("""(() => {
+                                  const el = id => document.getElementById(id);
+                                  if (el('queueOptions')?.style.display === 'flex') el('queueToggle').click();
+                                  if (el('chooseUpscale')) {el('workspace').click(); el('chooseUpscale').click();}
+                                  else {el('workspace').value = 'upscale'; el('workspace').dispatchEvent(new Event('change'));}
+                                })()""")
+                            for width in widths:
+                                reference = QImage(str(WORK / "krita-1.53.0" / f"{scene}-{width}.png"))
+                                if reference.isNull():
+                                    raise ValueError("Invalid original Qt capture")
+                                await dev.call("Emulation.setDeviceMetricsOverride",width=width,height=700,deviceScaleFactor=1,mobile=False)
+                                await dev.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+                                selector = "#queueOptions" if scene == "queue" else "body"
+                                state = await dev.evaluate(f"""(() => {{
+                                  const rect = document.querySelector('{selector}').getBoundingClientRect();
+                                  return {{top:Math.floor(rect.top),height:Math.ceil(rect.height),
+                                    overflow:document.documentElement.scrollWidth>innerWidth,
+                                    style:document.getElementById('style').value, action:document.getElementById('generate').textContent,
+                                    enabled:!document.getElementById('generate').disabled}};
+                                }})()""")
+                                if state["style"] != STYLE or not state["action"] or state["height"] < 25:
+                                    raise ValueError(f"Panel did not reach comparison state: {state}")
+                                clip = dict(x=0,y=state["top"],width=width,height=min(700,max(100,state["height"])),scale=1)
+                                png = await dev.call("Page.captureScreenshot",format="png",clip=clip)
+                                output = directory / f"{scene}-{width}.png"
+                                compose(reference,base64.b64decode(png["data"]),version,width,output)
+                                print(version,scene,width,state,hashlib.sha256(archive.read_bytes()).hexdigest(),flush=True)
+                    await socket.send_json(dict(id=dev.sequence+1,method="Browser.close"))
+            finally:
+                try:
+                    process.wait(timeout=4)
+                except subprocess.TimeoutExpired:
+                    process.terminate()
+                    process.wait(timeout=5)
+                profile_dir.cleanup()
+
+
+if __name__ == "__main__":
+    args = argparse.ArgumentParser()
+    args.add_argument("--width", type=int, action="append")
+    args.add_argument("--version", action="append", default=[])
+    args.add_argument("--current", action="store_true", help="Compare only the version declared by the panel")
+    options = args.parse_args()
+    qt = QGuiApplication(["ui-review","-platform","offscreen"])
+    if QFontDatabase.addApplicationFont("C:/Windows/Fonts/msyh.ttc") < 0:
+        raise ValueError("Chinese font unavailable")
+    versions = [json.loads((ROOT/"plugin/manifest.json").read_bytes())["version"]] if options.current else options.version
+    asyncio.run(compare(options.width or [300,360,400,432], versions))

@@ -29,7 +29,8 @@ def available_upscalers(models):
                   key=lambda m: (preferred.index(m) if m in preferred else len(preferred), m))
 
 
-def prepare_upscale(options, image, models, files, style, prompt, negative, strength, conditioning=None):
+def prepare_upscale(options, image, models, files, style, prompt, negative, strength, conditioning=None,
+                    seed=None, resolution=1.0):
     factor, model = options["factor"], options["model"]
     if model not in models.upscalers and not (options["refine"] and factor == 1 and not model):
         raise ValueError("Upscale model unavailable: " + model)
@@ -43,8 +44,9 @@ def prepare_upscale(options, image, models, files, style, prompt, negative, stre
     guidance = options["guidance"]
     if not arch.is_edit and guidance and models.for_arch(arch).find_control(ControlMode.blur):
         conditioning.control.append(ControlInput(ControlMode.blur, None, guidance))
-    return workflow.prepare(WorkflowKind.upscale_tiled, image, conditioning, style, workflow.generate_seed(),
-                            models, files, PerformanceSettings(batch_size=1),
+    return workflow.prepare(WorkflowKind.upscale_tiled, image, conditioning, style,
+                            workflow.generate_seed() if seed is None else seed,
+                            models, files, PerformanceSettings(batch_size=1, resolution_multiplier=resolution),
                             strength=1.0 if arch.is_edit else strength, upscale_factor=factor,
                             upscale=UpscaleInput(model, options["overlap"]))
 
@@ -63,8 +65,8 @@ def result_pixels(image):
 
 
 def prepare_work(style, models, files, width, height, prompt, negative, strength, image=None,
-                 mask=None, mode=InpaintMode.automatic, conditioning=None):
-    seed = workflow.generate_seed()
+                 mask=None, mode=InpaintMode.automatic, conditioning=None, seed=None, resolution=1.0):
+    seed = workflow.generate_seed() if seed is None else seed
     arch = resolve_arch(style, models)
     if mask and mode is InpaintMode.automatic:
         mode = workflow.detect_inpaint_mode(Extent(width, height), mask.bounds)
@@ -79,11 +81,64 @@ def prepare_work(style, models, files, width, height, prompt, negative, strength
         raise ValueError("Refine needs canvas pixels")
     return workflow.prepare(kind, image if image is not None else Extent(width, height),
                             cond.conditioning, style, seed, models, files,
-                            PerformanceSettings(batch_size=1), strength=strength, loras=cond.loras,
+                            PerformanceSettings(batch_size=1, resolution_multiplier=resolution),
+                            strength=strength, loras=cond.loras,
                             mask=mask, inpaint=inpaint)
 
 
 class PhotoshopComfyClient(ComfyClient):
+    def __init__(self, url):
+        super().__init__(url)
+        self.submission_lock = asyncio.Lock()
+        self.local_ids = set()
+
+    async def enqueue(self, work, front=False):
+        key = await super().enqueue(work, front)
+        self.local_ids.add(key)
+        return key
+
+    async def _run_job(self, job):
+        # Upload and acknowledge a prompt before processing a racing cancellation.
+        async with self.submission_lock:
+            if job.id in self.local_ids:
+                self.local_ids.remove(job.id)
+                await super()._run_job(job)
+
+    async def _start_job(self, job_id):
+        job = await super()._start_job(job_id)
+        if job:
+            await self._report(ClientEvent.progress, job_id, 0)
+        return job
+
+    async def cancel_one(self, key, queued_only=False):
+        async with self.submission_lock:
+            if key in self.local_ids:
+                self.local_ids.remove(key)
+                self._queue.remove_if(lambda job: job.id == key)
+                return True
+            waiting, active = self._waiting_job.peek(), self._active_job
+            if queued_only and active and active.id == key:
+                return False
+            if not ((waiting and waiting.id == key) or (active and active.id == key)):
+                return False
+            if queued_only:
+                await self._post("queue", {"delete": [key]})
+                queue = await self._get("queue")
+                if any(row[1] == key for row in queue["queue_running"] + queue["queue_pending"]):
+                    return False
+                if (await self._get("history/" + key)).get(key):
+                    return False
+            else:
+                reply = await self._post(f"api/jobs/{key}/cancel", {})
+                if not isinstance(reply, dict) or type(reply.get("cancelled")) is not bool:
+                    raise ValueError("ComfyUI did not acknowledge targeted cancellation")
+                if not reply["cancelled"]:
+                    return False
+            waiting = self._waiting_job.peek()
+            if waiting and waiting.id == key:
+                self._waiting_job.clear()
+            return True
+
     async def upload_loras(self, work, local_job_id):
         # The shared ComfyUI model directories are managed outside this project.
         missing = [file.name for file in loras_to_upload(work, self.models)]
@@ -103,6 +158,8 @@ class PhotoshopComfyClient(ComfyClient):
 class Job:
     width: int
     height: int
+    seed: int | None = None
+    document: int = 0
     state: str = "queued"
     progress: float = 0
     error: str = ""
@@ -168,8 +225,10 @@ class Engine:
         await self.connect()
         client = self.client
         assert client is not None
-        if any(j.state in ("queued", "running") for j in self.jobs.values()):
-            raise ValueError("A generation is already in progress")
+        resolution = meta.get("resolution", 1.0)
+        seed = meta.get("seed")
+        if seed is None:
+            seed = workflow.generate_seed()
         style = Styles.list().find(meta["style"])
         upscale = meta.get("upscale")
         if not meta.get("preprocessor") and (not upscale or upscale["refine"]) and (
@@ -190,6 +249,7 @@ class Engine:
         if selection := meta.get("mask"):
             bounds = Bounds(*selection)
             mask = Mask(bounds, QByteArray(bytes(data[canvas_size:])))
+        works = []
         if meta.get("preprocessor"):
             extent = Extent(w, h)
             bounds = None
@@ -198,19 +258,42 @@ class Engine:
                 if selection.extent != extent:
                     bounds = Bounds.clamp(Bounds.pad(selection, int(.25 * selection.extent.diagonal), multiple=64), extent)
             work = workflow.prepare_create_control_image(image, ControlMode[meta["preprocessor"]],
-                                                         PerformanceSettings(batch_size=1), bounds)
+                                                         PerformanceSettings(batch_size=1, resolution_multiplier=resolution), bounds)
+            works.append(work)
         elif upscale:
             work = prepare_upscale(upscale, image, client.models, self.files, style, meta["prompt"],
-                                   meta["negative"], meta["strength"], conditioning)
+                                   meta["negative"], meta["strength"], conditioning, seed, resolution)
+            works.append(work)
             extent = work.extent.target
         else:
-            work = prepare_work(style, client.models, self.files, w, h, meta["prompt"],
-                                meta["negative"], meta["strength"], image, mask,
-                                InpaintMode[meta.get("mode", "automatic")], conditioning)
+            for offset in range(meta.get("batches", 1)):
+                works.append(prepare_work(style, client.models, self.files, w, h, meta["prompt"],
+                                          meta["negative"], meta["strength"], image, mask,
+                                          InpaintMode[meta.get("mode", "automatic")], conditioning,
+                                          seed + offset, resolution))
             extent = mask.bounds.extent if mask else Extent(w, h)
-        job_id = await client.enqueue(work)
-        self.jobs[job_id] = Job(*extent)
-        return job_id
+        document = meta.get("document", 0)
+        for key in meta.get("replace", []):
+            prior = self.jobs.get(key)
+            if prior and prior.state == "queued" and prior.document == document:
+                await self.cancel_job(key, queued_only=True)
+        keys = []
+        for work in works:
+            key = await client.enqueue(work, front=meta.get("front", False))
+            self.jobs[key] = Job(*extent, seed=work.sampling.seed if work.sampling else None, document=document)
+            keys.append(key)
+        return keys
+
+    async def cancel_job(self, key, queued_only=False):
+        job = self.jobs[key]
+        if job.state not in ("queued", "running"):
+            return False
+        if not self.client:
+            raise ValueError("ComfyUI is disconnected")
+        cancelled = await self.client.cancel_one(key, queued_only)
+        if cancelled and job.state != "done":
+            job.state, job.error, job.touched = "cancelled", "", monotonic()
+        return cancelled
 
     async def listen(self, client):
         try:
@@ -221,6 +304,8 @@ class Engine:
                     self.connected.clear()
                     self.fail_pending("ComfyUI WebSocket disconnected")
                 elif job := self.jobs.get(msg.job_id):
+                    if job.state not in ("queued", "running"):
+                        continue
                     if msg.event == ClientEvent.progress:
                         job.state, job.progress = "running", min(1, max(0, msg.progress))
                     elif msg.event in (ClientEvent.error, ClientEvent.interrupted):
@@ -250,9 +335,9 @@ class Engine:
                     total += job.image.size
         for key, job in list(self.jobs.items()):
             age = monotonic() - job.touched
-            if job.state == "error" and age > 300:
+            if job.state in ("error", "cancelled") and age > 300:
                 del self.jobs[key]
-            elif job.state in ("queued", "running") and age > 1800:
+            elif job.state == "running" and age > 1800:
                 job.fail("Timed out waiting for ComfyUI")
                 job.touched = monotonic()
 

@@ -20,7 +20,7 @@ test("offline startup, reconnect and style changes work without requesting PNG f
     getElementById: id => elements[id], createElement: () => new Element()
   });
   const host = {app: {version: "24.7", documents: {length: 0}}, action: {}};
-  const catalog = {models: ["a", "b"], loras: [], upscalers: ["real-upscaler.pth"], styles: [
+  const catalog = {queue:true, models: ["a", "b"], loras: [], upscalers: ["real-upscaler.pth"], styles: [
     {id: "one", name: "One", sampler: "euler", scheduler: "normal", steps: 10, cfg: 4, controls:{reference:{supported:true}}},
     {id: "two", name: "Two", sampler: "dpmpp_2m", scheduler: "karras", steps: 20, cfg: 7, controls:{reference:{supported:true}}}
   ]};
@@ -29,7 +29,7 @@ test("offline startup, reconnect and style changes work without requesting PNG f
   async function fetch(url) {
     const path = new URL(url).pathname; calls.push(path);
     if (offline) throw Error("ECONNREFUSED");
-    const data = {"/health": {exchange: "folder"}, "/connect": catalog, "/jobs": {ids: []}}[path];
+    const data = {"/health": {exchange: "folder", bridge:"0.5.0"}, "/connect": catalog, "/jobs": {ids: []}}[path];
     assert.ok(data);
     return { ok: true, json: async () => data };
   }
@@ -37,7 +37,9 @@ test("offline startup, reconnect and style changes work without requesting PNG f
   runInNewContext(readFileSync("dist/plugin/style-editor.js", "utf8"), {document, exports: styleEditor});
   const upscale = {};
   runInNewContext(readFileSync("dist/plugin/upscale.js", "utf8"), {document, exports: upscale});
-  const modules = {
+  const queue = {};
+  runInNewContext(readFileSync("dist/plugin/queue.js", "utf8"), {document, exports: queue});
+  const modules = {"./queue.js": queue,
     "photoshop": host, "uxp": {host: {version: "24.7", uiLocale: "en_US"}},
     "./zh-cn.json": {translations: {}}, "./host.js": require("../dist/plugin/host.js"),
     "./png-host.js": {chooseExchange: () => assert.fail("PNG access requested during connection")},
@@ -53,6 +55,7 @@ test("offline startup, reconnect and style changes work without requesting PNG f
   assert.match(elements.status.textContent, /ECONNREFUSED/);
   assert.equal(elements.connect.disabled, false);
   assert.equal(elements.style.disabled, true);
+  assert.equal(elements.lang.value,"zh");
   elements.lang.value = "zh";
   elements.lang.handlers.change();
   assert.equal(elements.connect.textContent, "连接");
@@ -65,15 +68,40 @@ test("offline startup, reconnect and style changes work without requesting PNG f
   elements.style.handlers.change();
   assert.match(elements.sampling.textContent, /dpmpp_2m.*20.*CFG 7/);
   assert.equal(elements.generate.disabled, true); // no host document
-  elements.workspace.value = "upscale";
-  elements.workspace.handlers.change();
+  elements.workspace.handlers.click();
+  assert.equal(elements.workspaceMenu.style.display, "flex");
+  elements.chooseUpscale.handlers.click();
+  assert.equal(elements.workspaceMenu.style.display, "none");
   assert.equal(elements.upscaler.value, "real-upscaler.pth");
   assert.equal(elements.upscaleOptions.style.display, "flex");
   assert.equal(elements.sourceRow.style.display, "none");
   elements.refineUpscale.checked = true;
   elements.refineUpscale.handlers.change();
   assert.equal(elements.tileOptions.style.display, "flex");
-  assert.equal(elements.generate.textContent, "放大");
+  assert.equal(elements.generateLabel.textContent, "放大");
+});
+
+test("queue settings keep the original Chinese entries and replacement is document-scoped", () => {
+  const html = readFileSync("dist/plugin/index.html","utf8");
+  const elements = Object.fromEntries([...html.matchAll(/id="([^"]+)"/g)].map(m=>[m[1],new Element()]));
+  const document = {getElementById:id=>elements[id],createElement:()=>new Element()};
+  const exports = {};
+  runInNewContext(readFileSync("dist/plugin/queue.js","utf8"),{document,exports});
+  const dict = JSON.parse(readFileSync("dist/plugin/zh-cn.json","utf8")).translations;
+  const queue = new exports.QueueOptions((zh,en)=>dict[en] || zh, assert.fail);
+  const jobs = [[1,"queued","first"],[1,"running","active"],[2,"queued","other"]]
+    .map(([id,state,key])=>({id:key,state,frame:{id}}));
+  queue.refresh(1,"zh",true,jobs);
+  assert.deepEqual(elements.enqueue.children.map(x=>x.textContent),["at the Back","in Front (new jobs first)","Replace Queue"].map(k=>dict[k]));
+  elements.fixedSeed.checked = true; elements.seed.value = "0"; elements.batches.value = "3";
+  elements.enqueue.value = "replace"; elements.enqueue.handlers.change();
+  const options = queue.settings(1,true,jobs);
+  assert.equal(options.seed,0); assert.equal(options.batches,3);
+  assert.deepEqual([...options.replace],["first"]);
+  queue.refresh(2,"zh",true,jobs);
+  assert.equal(queue.settings(2,true,jobs).seed,undefined);
+  queue.refresh(1,"zh",false,jobs);
+  assert.equal(elements.seed.value,"0"); assert.equal(queue.settings(1,false,jobs).batches,1);
 });
 
 test("region capture keeps document bindings, layer offsets, alpha and stacking order", async () => {

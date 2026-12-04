@@ -1,0 +1,81 @@
+type Translate = (zh: string, en: string) => string;
+type Policy = "back" | "front" | "replace";
+type Settings = {batches: number; fixed: boolean; seed: number; resolution: number; policy: Policy};
+export type QueueItem = {id: string; state: string; frame: {id: number}};
+const input = (id: string) => document.getElementById(id) as HTMLInputElement;
+const randomSeed = () => Math.floor(Math.random() * 2**32);
+
+export class QueueOptions {
+  private documents = new Map<number, Settings>();
+  private documentId?: number;
+  private locale = "";
+  private opened = false;
+  constructor(private tr: Translate, private cancel: (scope: string) => void) {
+    input("queueToggle").addEventListener("click", () => {
+      this.opened = !this.opened;
+      input("queueOptions").style.display = this.opened ? "flex" : "none";
+    });
+    for (const [id, scope] of [["cancelActive","running"],["cancelQueued","queued"],["cancelAll","all"]] as const)
+      input(id).addEventListener("click", () => this.cancel(scope));
+    const update = () => {
+      const settings = this.documents.get(this.documentId!);
+      if (!settings) return;
+      const seed = Number(input("seed").value);
+      if (input("seed").value.trim() && Number.isInteger(seed) && seed >= 0 && seed < 2**32) settings.seed = seed;
+      settings.batches = Math.round(Number(input("batches").value));
+      settings.resolution = Number(input("resolution").value)/10;
+      settings.fixed = input("fixedSeed").checked;
+      settings.policy = input("enqueue").value as Policy;
+      this.write(settings);
+    };
+    for (const id of ["fixedSeed","seed","batches","resolution","enqueue"]) input(id).addEventListener("change", update);
+    input("randomSeed").addEventListener("click", () => { input("seed").value = String(randomSeed()); update(); });
+  }
+  private write(s: Settings) {
+    input("seed").value = String(s.seed);
+    input("fixedSeed").checked = s.fixed;
+    input("seed").disabled = input("randomSeed").disabled = !s.fixed;
+    input("batches").value = String(s.batches); input("batchCount").textContent = String(s.batches);
+    input("resolution").value = String(Math.round(s.resolution*10));
+    input("resolutionValue").textContent = s.resolution.toFixed(1) + "×";
+    input("enqueue").setAttribute("value", s.policy);
+  }
+  refresh(id: number | undefined, locale: string, supportsBatch: boolean, all: QueueItem[]) {
+    const tr = this.tr;
+    if (locale !== this.locale) {
+      for (const [element,zh,en] of [
+        ["batchLabel","批次数","Batches"],["seedLabel","种子","Seed"],["fixedLabel","固定","Fixed"],["resolutionLabel","分辨率","Resolution"],
+        ["enqueueLabel","加入队列","Enqueue"],["cancelLabel","取消","Cancel"],["cancelActive","执行中","Active"],
+        ["cancelQueued","排队中","Queued"],["cancelAll","全部","All"]
+      ] as const) input(element).textContent = tr(zh,en);
+      input("randomSeed").title = tr("随机种子","Randomize seed");
+      input("queueToggle").title = tr("任务队列","Job Queue");
+      const menu = input("enqueue"); menu.innerHTML = "";
+      for (const [value,zh,en] of [["back","队尾","at the Back"],["front","队首","in Front (new jobs first)"],["replace","替换排队任务","Replace Queue"]]) {
+        const option = document.createElement("option"); option.setAttribute("value",value!);
+        option.textContent = tr(zh!,en!); menu.appendChild(option);
+      }
+    }
+    if (id !== undefined && (id !== this.documentId || this.locale !== locale)) {
+      if (!this.documents.has(id)) this.documents.set(id,{batches:1,fixed:false,seed:randomSeed(),resolution:1,policy:"back"});
+      this.write(this.documents.get(id)!);
+    }
+    this.documentId = id; this.locale = locale;
+    input("queueToggle").disabled = !id;
+    input("batchRow").style.display = supportsBatch ? "flex" : "none";
+    const local = all.filter(item => item.frame.id === id);
+    const running = local.some(item => item.state === "running");
+    const queued = local.some(item => item.state === "queued");
+    input("queueCount").textContent = String(local.length);
+    input("queueCounts").textContent = tr("任务数","Jobs") + "　" + tr("当前文档:","Document:") + " " + local.length + " · " + tr("总计:","Total:") + " " + all.length;
+    input("queueIcon").setAttribute("src","assets/queue-" + (running ? "active" : queued ? "waiting" : "inactive") + "-dark.svg");
+    input("cancelActive").disabled = !running; input("cancelQueued").disabled = !queued; input("cancelAll").disabled = !local.length;
+  }
+  settings(id: number, supportsBatch: boolean, all: QueueItem[]) {
+    const s = this.documents.get(id);
+    if (!s) throw new Error("Source document changed");
+    return {document:id, batches:supportsBatch ? s.batches : 1, seed:s.fixed ? s.seed : undefined,
+      resolution:s.resolution, front:s.policy === "front", replace:s.policy === "replace" ?
+        all.filter(j=>j.frame.id === id && j.state === "queued").map(j=>j.id) : []};
+  }
+}

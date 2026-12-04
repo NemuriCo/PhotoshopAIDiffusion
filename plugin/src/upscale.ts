@@ -14,7 +14,9 @@ function choices(id: string, entries: [string, string][], fallback: string) {
   menu.setAttribute("value", entries.some(([value]) => value === old) ? old : fallback);
 }
 export function upscaleLabels(tr: Translator) {
-  choices("workspace", [["generation", tr("生成", "Generation")], ["upscale", tr("放大", "Upscaling")]], "generation");
+  get("workspace").title = tr("切换工作区","Switch between workspaces: image generation, upscaling, live preview and animation.");
+  get("chooseGeneration").textContent = tr("生成","Generate");
+  get("chooseUpscale").textContent = tr("放大","Upscale");
   choices("overlapMode", [["auto", tr("自动", "Automatic")], ["custom", tr("自定义", "Custom")]], "auto");
   for (const [id, zh, en] of [
     ["scaleLabel", "倍率", "Scale"], ["refineLabel", "细化放大后的图像", "Refine upscaled image"],
@@ -23,7 +25,9 @@ export function upscaleLabels(tr: Translator) {
   ] as const) get(id).textContent = tr(zh, en);
 }
 export function loadUpscalers(names: string[], tr: Translator) {
-  choices("upscaler", names.length ? names.map(name => [name, name]) : [["", tr("无放大模型", "No upscale models")]], names[0] || "");
+  const labels: Record<string,string> = {"4x_NMKD-Superscale-SP_178000_G.pth":"Default",
+    "OmniSR_X4_DIV2K.safetensors":"Fast","HAT_SRx4_ImageNet-pretrain.pth":"Quality","Real_HAT_GAN_sharper.pth":"Sharp"};
+  choices("upscaler", names.length ? names.map(name => [name, labels[name] ? labels[name] + " (" + name.replace(/\.(pth|safetensors)$/, "") + ")" : name]) : [["", tr("无放大模型", "No upscale models")]], names[0] || "");
 }
 export const inUpscale = () => select("workspace").value === "upscale";
 export function upscaleSettings() {
@@ -34,10 +38,15 @@ export function upscaleSettings() {
 export const upscaleStrength = () => Number(input("upStrength").value) / 100;
 export function updateUpscale(preset: StyleCapability | undefined, tr: Translator, width: number, height: number) {
   const active = inUpscale(), settings = upscaleSettings(), tiled = active && settings.refine;
+  const slot = get(tiled ? "tileStyleSlot" : "mainStyleSlot"), styleRow = get("styleRow");
+  if (styleRow.parentElement !== slot) slot.appendChild(styleRow);
+  get("mainStyleSlot").style.display = active ? "none" : "flex";
+  get("generateIcon").style.display = active ? "none" : "block";
   for (const [id, visible, display] of [
     ["upscaleOptions", active, "flex"], ["upscaler", active, "flex"], ["tileOptions", tiled, "flex"],
     ["styleRow", !active || tiled, "flex"], ["sampling", !active || tiled, "block"],
-    ["prompts", !active || (tiled && settings.use_prompt), "block"], ["strengthRow", !active, "flex"],
+    ["prompts", !active || (tiled && settings.use_prompt), "block"], ["strengthRow", !active || (tiled && settings.use_prompt), "flex"],
+    ["strength", !active, "flex"], ["strengthValue", !active, "flex"],
     ["sourceRow", !active, "flex"]
   ] as const) get(id).style.display = visible ? display : "none";
   input("upStrength").disabled = !!preset?.edit;
@@ -57,6 +66,16 @@ export function updateUpscale(preset: StyleCapability | undefined, tr: Translato
   return valid && (!!settings.model || (settings.refine && settings.factor === 1)) && (!settings.refine || !!preset);
 }
 export function bindUpscale(changed: () => void) {
+  get("workspace").addEventListener("click", () => {
+    const menu = get("workspaceMenu"); menu.style.display = menu.style.display === "flex" ? "none" : "flex";
+  });
+  for (const [id,value] of [["chooseGeneration","generation"],["chooseUpscale","upscale"]] as const) {
+    get(id).addEventListener("click", () => {
+      input("workspace").value = value;
+      get("workspaceIcon").setAttribute("src","assets/workspace-" + (value === "upscale" ? "upscaling" : value) + "-dark.svg");
+      get("workspaceMenu").style.display = "none"; changed();
+    });
+  }
   for (const id of ["workspace", "upscaler", "refineUpscale", "upStrength", "guidance", "overlapMode", "usePrompt"])
     get(id).addEventListener("change", changed);
   for (const id of ["upStrength", "guidance"]) get(id).addEventListener("input", changed);

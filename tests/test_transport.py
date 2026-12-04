@@ -19,6 +19,12 @@ class TransportTest(unittest.IsolatedAsyncioTestCase):
         images = {"fixture": output(512), "upscaled": output(1024)}
         observed = []
         pending = []
+        hold = False
+        prompts = {}
+        running = set()
+        waiting = set()
+        cancellations = []
+        posted = asyncio.Queue()
         async def ws(request):
             socket = web.WebSocketResponse()
             await socket.prepare(request)
@@ -34,6 +40,11 @@ class TransportTest(unittest.IsolatedAsyncioTestCase):
                 msg = await request.json()
                 observed.append(msg["prompt"])
                 key, socket = msg["prompt_id"], sockets[msg["client_id"]]
+                if hold:
+                    prompts[key] = msg
+                    waiting.add(key)
+                    posted.put_nowait(key)
+                    return web.json_response({"prompt_id": key})
                 result_id = "upscaled" if any(n["class_type"] == "ImageUpscaleWithModel" for n in msg["prompt"].values()) else "fixture"
                 async def finish():
                     for event, data in [
@@ -43,6 +54,23 @@ class TransportTest(unittest.IsolatedAsyncioTestCase):
                         await socket.send_json({"type": event, "data": {"prompt_id": key, **data}})
                 pending.append(asyncio.create_task(finish()))
                 return web.json_response({"prompt_id": key})
+            if path == "/queue":
+                if request.method == "POST":
+                    waiting.difference_update((await request.json())["delete"])
+                    return web.json_response({})
+                return web.json_response({"queue_running": [[0,k] for k in running],
+                                          "queue_pending": [[0,k] for k in waiting]})
+            if path.startswith("/api/jobs/") and path.endswith("/cancel"):
+                key = path.split("/")[3]
+                cancellations.append(key)
+                if key in running:
+                    running.remove(key)
+                    await sockets[prompts[key]["client_id"]].send_json({
+                        "type":"execution_interrupted","data":{"prompt_id":key}})
+                    return web.json_response({"cancelled":True})
+                cancelled = key in waiting
+                waiting.discard(key)
+                return web.json_response({"cancelled":cancelled})
             if path == "/system_stats":
                 return web.json_response({"devices": [{"type": "cpu", "name": "fixture", "vram_total": 0}]})
             if path == "/object_info":
@@ -131,3 +159,35 @@ class TransportTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(status["state"], "done", status)
                     self.assertEqual(len(await (await client.get(path + "/pixels")).read()), 1024*1024*4)
                     await asyncio.gather(*pending)
+
+                    hold = True
+                    async def enqueue(doc, **settings):
+                        request = meta | {"document":doc, "components":0, "strength":1} | settings
+                        response = await client.post("/jobs", data=packet(request))
+                        self.assertEqual(response.status, 202, await response.text())
+                        return (await response.json())["jobs"]
+
+                    jobs = await enqueue(1, batches=3, seed=0, resolution=.8)
+                    first, second, third = [j["id"] for j in jobs]
+                    self.assertEqual([j["seed"] for j in jobs], [0,1,2])
+                    self.assertEqual(await posted.get(), first)
+                    noise = next(n["inputs"] for n in prompts[first]["prompt"].values() if n["class_type"] == "RandomNoise")
+                    self.assertEqual(noise["noise_seed"], 0)
+                    running.add(first)
+                    waiting.remove(first)
+                    await sockets[prompts[first]["client_id"]].send_json({"type":"execution_start","data":{"prompt_id":first}})
+                    self.assertEqual(await posted.get(), second)
+                    other, = await enqueue(2)
+                    priority, = await enqueue(2, front=True)
+                    replacement, = await enqueue(1, replace=[first, second, third, other["id"]])
+                    self.assertEqual(await posted.get(), priority["id"])
+                    states = (await (await client.get("/jobs")).json())["jobs"]
+                    self.assertEqual([states[k]["state"] for k in [first, second, third, other["id"], replacement["id"]]],
+                                     ["running","cancelled","cancelled","queued","queued"])
+                    cancel = await client.post("/jobs/" + first + "/cancel")
+                    self.assertEqual(await cancel.json(), {"cancelled":True})
+                    self.assertEqual(cancellations, [first])
+                    self.assertEqual((await (await client.get("/jobs/" + first)).json())["state"], "cancelled")
+                    cancel = await client.post("/jobs/" + first + "/cancel")
+                    self.assertEqual(await cancel.json(), {"cancelled":False})
+                    self.assertEqual((await client.post("/jobs/foreign/cancel")).status, 404)
