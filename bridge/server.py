@@ -11,6 +11,8 @@ from aiohttp import web
 from PyQt5.QtCore import QCoreApplication
 
 from .engine import Engine, MAX_PIXELS, result_pixels
+from .style_editor import describe, update_style
+from ai_diffusion.style import SamplerPresets, Styles
 from ai_diffusion.backend.api import InpaintMode, WorkflowKind
 from ai_diffusion.backend.resolution import compute_bounds
 from ai_diffusion.image import Bounds, Extent, Image
@@ -91,13 +93,14 @@ def application(engine):
     exchange.mkdir(exist_ok=True)
 
     async def health(request):
-        return web.json_response({"bridge": "0.1.0", "upstream": "1.53.0", "comfy": engine.url,
+        return web.json_response({"bridge": "0.2.0", "upstream": "1.53.0", "comfy": engine.url,
                                   "connected": engine.connected.is_set(), "exchange": str(exchange)})
 
     async def catalog(request):
         await engine.connect()
         return web.json_response({"styles": engine.styles(), "comfy": engine.url,
-                                  "models": list(engine.client.models.checkpoints)})
+                                  "models": list(engine.client.models.checkpoints),
+                                  "loras": list(engine.client.models.loras)})
 
     async def context(request):
         query = await request.json()
@@ -111,11 +114,19 @@ def application(engine):
             raise ValueError("Inpaint context exceeds 8 Mi pixels")
         return web.json_response(dict(left=x, top=y, right=x+w, bottom=y+h))
 
+    async def edit_styles(request):
+        await engine.connect()
+        if request.method == "POST":
+            entry = update_style(await request.json(), engine.client.models)
+            return web.json_response({"style": entry})
+        return web.json_response({"styles": [describe(s) for s in Styles.list()],
+                                  "samplers": SamplerPresets.instance().names(),
+                                  "models": list(engine.client.models.checkpoints),
+                                  "loras": list(engine.client.models.loras)})
+
     async def create(request):
         meta, pixels = unpack(await request.read())
         engine.expire()
-        if len(engine.jobs) >= 4:
-            raise web.HTTPTooManyRequests(text="Apply or discard a previous result")
         key = await engine.submit(meta, pixels)
         return web.json_response({"id": key}, status=202)
 
@@ -148,7 +159,12 @@ def application(engine):
     app.router.add_post("/context", context)
     app.router.add_get("/health", health)
     app.router.add_post("/connect", catalog)
+    app.router.add_get("/styles", edit_styles)
+    app.router.add_post("/styles", edit_styles)
     app.router.add_post("/jobs", create)
+    async def retained(request):
+        return web.json_response({"ids": list(engine.jobs)})
+    app.router.add_get("/jobs", retained)
     app.router.add_get("/jobs/{id}", job)
     app.router.add_delete("/jobs/{id}", job)
     app.router.add_get("/jobs/{id}/{output:preview|pixels|png}", job)

@@ -1,7 +1,17 @@
-body { padding: 8px; color: var(--uxp-host-text-color); font-size: 12px; }
+body { padding: 8px; color: var(--uxp-host-text-color); font-size: 12px; overflow-y: auto; }
 .row, footer { display: flex; flex-direction: row; align-items: center; margin-bottom: 6px; }
 .row > * { margin-right: 4px; }
 #style, #strength, #generate, #apply { flex: 1; }
+#style, #strength { min-width: 0; }
+#connection, #sampling { font-size: 11px; white-space: pre-wrap; margin-bottom: 4px; }
+#history { display: flex; flex-direction: row; flex-wrap: wrap; }
+.history-item { width: 64px; height: 64px; margin: 2px; padding: 2px; }
+.history-item img { width: 56px; height: 56px; object-fit: contain; }
+.history-selected { border: 2px solid var(--uxp-host-text-color); }
+#styleEditor { padding: 5px; border: 1px solid var(--uxp-host-border-color); margin-bottom: 6px; }
+#styleEditor select, #styleEditor input[type=text] { min-width: 0; flex: 1; }
+#styleEditor input[type=number] { min-width: 35px; width: 54px; }
+#styleEditor .row { flex-wrap: wrap; }
 textarea { width: 100%; margin-bottom: 4px; }
 #positive { min-height: 70px; }
 #negative { min-height: 40px; }

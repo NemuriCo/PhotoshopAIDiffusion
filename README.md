@@ -2,12 +2,19 @@
 
 面向 Photoshop 2023–2025 的 Krita AI Diffusion v1.53.0 移植工程。当前提供生成面板、选区绘画、风格匹配、结果预览和应用的第一版实现。已连接本机 ComfyUI 并核验工作流，Photoshop 面板加载和真实扩散出图仍待验收。[功能对照与测试记录](docs/STATUS.md)
 
-## 在当前机器启动
+## 安装到 Photoshop 2023
+
+在工程根目录双击 `install-ccx.cmd`。它校验与工程版本匹配的 CCX，调用本机已有的 Adobe Unified Plugin Installer Agent（UPIA）安装或更新，再查询 Photoshop 2023 的注册列表。双击运行会保留窗口，按键后关闭。仅查询注册情况可在 PowerShell 执行 `.\install-ccx.cmd --verify-only`。[Adobe 命令行安装说明](https://helpx.adobe.com/creative-cloud/apps/integration-with-other-apps/manage-plugins/install-plugins-using-upia-tool.html)
+
+本机 Photoshop 24.7 已由用户安装并打开 0.1.0 面板，Photoshop UXP 日志确认插件已启用。当前更新包位于 `dist/packages/PhotoshopAIDiffusion-0.2.0.ccx`。可沿用安装 0.1.0 时成功的方式更新。若 UPIA 返回 `-631`，安装器缺少登录会话。[Adobe 错误码说明](https://helpx.adobe.com/uk/creative-cloud/apps/troubleshoot/plugin-installation-issues/plugin-installation-errors-using-exman-or-upia.html)
+
+更新后重新打开 Photoshop 2023，在「增效工具／插件」菜单选择 **Photoshop AI Diffusion → AI 图像生成**（英文标签 **AI Image Generation**）。
+
+## 连接本地 Bridge
 
 1. 保持现有 ComfyUI 运行。项目默认连接 `http://127.0.0.1:8188`。
 2. 在项目根目录执行 `.venv\Scripts\python.exe -m bridge.server`。Bridge 在 `127.0.0.1:7823` 监听。若已有 ComfyUI 使用其他端口，可传 `--comfy-port 端口号`。
-3. 在 UXP Developer Tool 中使用 **Add Plugin** 选择 `dist/plugin/manifest.json`，Load 后从 Photoshop 的「插件」菜单打开 **AI 图像生成**。本机尚未确认有可用的 UXP Developer Tool。
-4. 点击「连接」查询节点、模型和预设。面板底部显示当前 Photoshop 版本和像素路径。显示 PNG 时，选择工程内的 `.runtime/exchange` 作为交换目录。
+3. 0.2.0 面板打开时自动连接，失败后可点击「连接」重试。面板分别显示 Bridge、ComfyUI 状态及模型、LoRA、风格数量。切换风格可查看采样器、调度器、步数和 CFG。齿轮按钮打开风格编辑器。保存的用户风格位于本项目的 `.runtime/data/styles`。使用 PNG 路径的宿主只在需要读写像素时请求选择 `.runtime/exchange`。CCX 仅包含面板，Bridge 从项目独立启动。
 
 **只读核验**可直接执行 `.venv\Scripts\python.exe -m bridge.inspect_models`。它查询真实模型、节点和 WebSocket 连通性，在 CPU 上构建工作流，不向 ComfyUI 提交任务。「连接」同样不会触发生成。
 
@@ -15,7 +22,7 @@
 
 待 GPU 可用时，打开文档并选择风格、输入提示词。无选区时，强度 100% 按文档尺寸文生图，低于 100% 时读取合成画布或当前图层进行优化。有选区时，Imaging 路径读取选区灰度值，按上游规则计算上下文并进入填充或局部优化。扩展模式作用于已扩大的画布上的选区，面板不会自动更改文档尺寸。
 
-生成期间可以继续使用 Photoshop。收到结果后，预览下方的「应用到新图层」将结果写回发起任务时的文档与坐标。切换文档或改变画布尺寸后，应用会要求回到原文档及原尺寸。Bridge 保留完成结果五分钟，应用或丢弃后释放结果。当前面板一次处理一个任务。
+生成期间可以继续使用 Photoshop。收到结果后，选择当前文档的历史缩略图可预览和再次应用。「应用到新图层」将结果写回发起任务时的文档与坐标。应用后保留历史，丢弃则删除对应结果。Bridge 按上游内存预算淘汰较旧的图像。面板关闭后不能恢复缩略图索引；Bridge 重启后清空内存结果。当前面板一次执行一个生成任务。
 
 单次取样上下文上限为 8,388,608 像素。Imaging 路径按 8 位 sRGB 交换，优先读取选区上下文；PNG 兼容路径支持无选区的 8 位 sRGB 合成画布。完整画布的 16/32 位 HDR 保真、复杂颜色配置和大画布分块仍待实现或实测。
 
@@ -24,6 +31,12 @@
 在工程根目录运行 `scripts\setup.cmd`。需要 Git（含 Git LFS）、Node.js/npm 与 Python 3.11 或 3.12。可通过 `PSAI_PYTHON` 指定解释器的绝对路径。本机已建立项目内的 Python 3.12 虚拟环境。
 
 脚本获取完整的 v1.53.0 参考仓库及子模块，校验 Git 提交，安装独立依赖，生成上游核心的运行副本，并编译面板。后续只改面板时执行 `npm run build` 即可。开发服务器和插件均使用本机回环地址。
+
+### 一键构建 CCX
+
+在已完成上述环境准备的工程中，双击根目录的 `package-ccx.cmd`，或在 PowerShell 执行 `.\package-ccx.cmd`。脚本重建面板，检查插件 ID、版本、单宿主声明、权限和运行文件，再输出 `dist/packages/PhotoshopAIDiffusion-<版本>.ccx`。若只需打包已有构建，可运行 `.venv\Scripts\python.exe scripts\package_ccx.py`。两个入口均无需 UXP Developer Tool 或 Photoshop 开发者模式。
+
+安装包遵循 Adobe Developer Distribution 文档的 ZIP 兼容方式，将插件目录的内容直接置于归档根目录。打包脚本重新读取归档，逐文件比对构建内容并输出 SHA-256。[Adobe 插件包结构说明](https://developer.adobe.com/developer-distribution/creative-cloud/docs/guides/submission/overview) · [Adobe 单宿主分发要求](https://developer.adobe.com/uxp/guides/how-to/distribution/package/)
 
 | 目录 | 内容 |
 | --- | --- |

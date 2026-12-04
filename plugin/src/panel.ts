@@ -1,5 +1,6 @@
-import { apply, Bounds, capture, Capture, imagingAPI } from "./host";
-import { applyPng, capturePng, chooseExchange, PngHost } from "./png-host";
+import { apply, Bounds, capture, Capture, frameBounds, imagingAPI } from "./host.js";
+import { applyPng, capturePng, chooseExchange, PngHost } from "./png-host.js";
+import { bindStyleEditor } from "./style-editor.js";
 declare function require(name: "photoshop"): PngHost;
 declare function require(name: "uxp"): {host: {version: string; uiLocale?: string}};
 declare function require(name: "./zh-cn.json"): {translations: Record<string, string>};
@@ -15,7 +16,17 @@ const strength = el<HTMLElement & { value: number }>("strength");
 const generate = el<HTMLButtonElement>("generate"), connect = el<HTMLButtonElement>("connect");
 const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 let busy = false;
-let pending: { frame: Capture; id: string; name: string; done: boolean } | undefined;
+type Preset = { id: string; name: string; checkpoint: string; sampler: string; scheduler: string; steps: number; cfg: number };
+let presets: Preset[] = [];
+let link: "untried" | "bridge" | "catalog" | "offline" | "comfyError" = "untried";
+let modelCount = 0, loraCount = 0;
+let exchange = "";
+type ResultItem = { frame: Capture; id: string; name: string; done: boolean; preview: string; settings: string };
+let pending: ResultItem | undefined;
+let history: ResultItem[] = [];
+let documentId: number | undefined;
+let selectionMode: "fill" | "expand" | undefined;
+let documentError = "";
 const say = (s: string) => { el("status").textContent = s; };
 const tr = (zh: string, en: string) => lang.value === "zh" ? translations[en] || zh : en;
 
@@ -24,16 +35,35 @@ function option(menu: HTMLSelectElement, value: string, label: string) {
   e.setAttribute("value", value); e.textContent = label; menu.appendChild(e);
 }
 function controls() {
-  generate.disabled = busy || !style.value || !!pending;
+  const preset = presets.find(s => s.id === style.value);
+  generate.disabled = busy || !preset || !documentId || !!documentError || (!!pending && !pending.done);
   connect.disabled = busy;
-  el("result").hidden = !pending;
+  el("result").style.display = pending?.frame.id === documentId && pending ? "flex" : "none";
   el<HTMLButtonElement>("apply").disabled = busy || !pending?.done;
   el<HTMLButtonElement>("discard").disabled = busy;
   el<HTMLButtonElement>("apply").textContent = tr("应用到新图层", "Apply to New Layer");
   el("discard").textContent = tr("丢弃", "Discard");
-  el("generate").textContent = Number(strength.value) < 100 ? tr("优化", "Refine") : tr("生成", "Generate");
+  const mode = el<HTMLSelectElement>("mode");
+  const refine = Number(strength.value) < 100;
+  const showModes = !!selectionMode && !refine;
+  mode.style.display = showModes ? "flex" : "none";
+  const selectedMode = mode.value || "automatic";
+  const activeMode = selectedMode === "automatic" ? selectionMode : selectedMode;
+  el("generate").textContent = refine ? tr("优化", "Refine") : !showModes ? tr("生成", "Generate") :
+    activeMode === "fill" ? tr("填充", "Fill") : activeMode === "expand" ? tr("扩图", "Expand") :
+    activeMode === "add_object" ? tr("添加内容", "Add Content") :
+    activeMode === "remove_object" ? tr("移除内容", "Remove Content") : tr("替换背景", "Replace Background");
   source.disabled = busy;
   el("percent").textContent = strength.value + "%";
+  el("sampling").textContent = preset ? [preset.sampler, preset.scheduler, preset.steps + tr(" 步", " steps"), "CFG " + preset.cfg].join(" · ") : "";
+  const unknown = tr("待检查", "unchecked");
+  const available = tr("已连接", "connected");
+  const offline = tr("不可用", "unavailable");
+  const bridgeState = link === "untried" ? unknown : link === "offline" ? offline : available;
+  const comfyState = link === "catalog" ? available : link === "comfyError" ? offline : unknown;
+  el("connection").textContent = "Bridge: " + bridgeState + " · ComfyUI: " + comfyState +
+    (link === "catalog" ? "\n" + modelCount + tr(" 个模型", " models") + " · " + loraCount + " LoRA · " + presets.length + tr(" 个风格", " styles") : "");
+  el("documentState").textContent = documentError || (documentId ? "" : tr("请打开 Photoshop 文档", "Open a Photoshop document"));
 }
 function labels() {
   const selected = source.value;
@@ -52,6 +82,11 @@ function labels() {
   el<HTMLTextAreaElement>("positive").placeholder = tr("正向提示词", "Positive prompt");
   el<HTMLTextAreaElement>("negative").placeholder = tr("负向提示词", "Negative Prompt");
   el("strengthLabel").textContent = tr("强度", "Strength");
+  if (!presets.length) {
+    style.innerHTML = "";
+    option(style, "", link === "catalog" ? tr("没有匹配的风格", "No matching styles") : tr("连接后读取风格", "Connect to load styles"));
+    style.disabled = true;
+  }
   controls();
 }
 async function api(path: string, method = "GET", body?: ArrayBuffer | string) {
@@ -74,7 +109,51 @@ async function run(fn: () => Promise<void>) {
 }
 function clearResult() {
   pending = undefined;
-  const preview = el<HTMLImageElement>("preview"); preview.hidden = true; preview.removeAttribute("src");
+  const preview = el<HTMLImageElement>("preview"); preview.style.display = "none"; preview.removeAttribute("src");
+}
+function renderHistory() {
+  const list = el("history");
+  list.innerHTML = "";
+  for (const item of history.filter(result => result.frame.id === documentId)) {
+    const button = document.createElement("button");
+    button.className = "history-item" + (item === pending ? " history-selected" : "");
+    button.title = item.settings;
+    const thumbnail = document.createElement("img");
+    thumbnail.setAttribute("src", item.preview);
+    thumbnail.setAttribute("alt", item.name);
+    button.appendChild(thumbnail);
+    button.addEventListener("click", () => {
+      if (busy || (pending && !pending.done)) return;
+      pending = item;
+      const preview = el<HTMLImageElement>("preview");
+      preview.src = item.preview; preview.style.display = "block";
+      say(item.settings); controls(); renderHistory();
+    });
+    list.appendChild(button);
+  }
+}
+let documentRevision = 0;
+let refreshTimer: ReturnType<typeof setTimeout>;
+function scheduleDocumentRefresh() {
+  const revision = ++documentRevision;
+  clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(async () => {
+    let id: number | undefined;
+    let selection: typeof selectionMode;
+    let error = "";
+    try {
+      if (host.app.documents.length) {
+        const {frame, selected} = await frameBounds(host);
+        id = frame.id;
+        if (selected) selection = frame.width >= frame.docWidth || frame.height >= frame.docHeight ? "expand" : "fill";
+      }
+    } catch (e) { error = String(e); }
+    if (revision !== documentRevision) return;
+    documentId = id; selectionMode = selection; documentError = error;
+    const preview = el<HTMLImageElement>("preview");
+    preview.style.display = pending && pending.preview && pending.frame.id === id ? "block" : "none";
+    controls(); renderHistory();
+  }, 120);
 }
 async function observe() {
   if (!pending) return;
@@ -89,40 +168,71 @@ async function observe() {
     say(status.state === "queued" ? tr("排队中", "Queued") : tr("正在生成", "Generating"));
     await delay(600);
   }
-  pending.done = true;
   say(tr("生成完成，可以应用到原文档。", "Ready to apply to the source document."));
   const bytes = new Uint8Array(await (await api(path + "/preview")).arrayBuffer());
   let binary = "";
   for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
   const img = el<HTMLImageElement>("preview");
-  img.src = "data:image/png;base64," + btoa(binary); img.hidden = false;
+  pending.preview = "data:image/png;base64," + btoa(binary);
+  img.src = pending.preview; img.style.display = "block";
+  pending.done = true;
+  if (!history.some(item => item.id === pending!.id)) history.push(pending);
+  renderHistory();
+  await syncHistory();
+}
+async function syncHistory() {
+  const {ids} = await (await api("/jobs")).json() as {ids: string[]};
+  history = history.filter(item => ids.includes(item.id));
+  if (pending?.done && !ids.includes(pending.id)) clearResult();
+  renderHistory();
 }
 
-connect.onclick = () => run(async () => {
-  if (pending) { await observe(); return; }
-  if (!nativePixels) {
-    const {exchange} = await (await api("/health")).json();
-    say(tr("请选择项目交换目录 ", "Select the project exchange directory ") + exchange);
-    await chooseExchange(exchange);
+function connectPanel(preferred?: string) { return run(async () => {
+  if (pending && !pending.done) { await observe(); return; }
+  const old = preferred || style.value;
+  presets = [];
+  link = "untried";
+  labels();
+  say(tr("正在连接本地 Bridge…", "Connecting to local Bridge…"));
+  try {
+    const health = await (await api("/health")).json();
+    exchange = health.exchange;
+  } catch (e) {
+    link = "offline";
+    throw new Error(tr("无法连接 Bridge。请在项目目录启动 .venv\\Scripts\\python.exe -m bridge.server。", "Bridge unavailable. Start .venv\\Scripts\\python.exe -m bridge.server in the project directory.") + " " + String(e));
   }
-  const old = style.value;
-  style.innerHTML = "";
+  link = "bridge"; controls();
   say(tr("正在检查 ComfyUI 节点、模型和风格…", "Checking ComfyUI nodes, models and styles…"));
-  const data: { styles: { id: string; name: string }[]; models: string[] } = await (await api("/connect", "POST")).json();
-  for (const s of data.styles) option(style, s.id, s.name);
-  if (data.styles.length) style.setAttribute("value", data.styles.some(s => s.id === old) ? old : data.styles[0]!.id);
-  say(data.styles.length ? tr("已连接", "Connected") : tr("当前模型没有匹配的风格", "No style matches the installed models"));
-});
-generate.onclick = () => run(async () => {
+  let data: {styles: Preset[]; models: string[]; loras: string[]};
+  try {
+    data = await (await api("/connect", "POST")).json();
+    if (!Array.isArray(data.loras)) throw new Error(tr("请重启项目的新版 Bridge", "Restart the updated project Bridge"));
+  } catch (e) {
+    link = "comfyError";
+    throw e;
+  }
+  link = "catalog"; presets = data.styles; modelCount = data.models.length; loraCount = data.loras.length;
+  style.innerHTML = "";
+  for (const s of presets) option(style, s.id, s.name);
+  if (presets.length) style.setAttribute("value", presets.some(s => s.id === old) ? old : presets[0]!.id);
+  style.disabled = !presets.length;
+  labels();
+  await syncHistory();
+  say(presets.length ? tr("已连接", "Connected") : tr("当前模型没有匹配的风格", "No style matches the installed models"));
+}); }
+connect.addEventListener("click", () => connectPanel());
+bindStyleEditor(el("editStyles"), el("styleEditor"), api, tr, () => style.value, connectPanel);
+style.addEventListener("change", controls);
+generate.addEventListener("click", () => run(async () => {
   const amount = Number(strength.value) / 100;
+  if (!nativePixels && amount < 1) await chooseExchange(exchange);
   const prompt = el<HTMLTextAreaElement>("positive").value;
   const frame = nativePixels ? await capture(host, amount < 1, source.value === "layer", async f => {
     const result = await api("/context", "POST", JSON.stringify({width: f.docWidth, height: f.docHeight,
       mask: [f.area.left, f.area.top, f.width, f.height], strength: amount}));
     return await result.json() as Bounds;
   }) : await capturePng(host, amount < 1, source.value === "layer");
-  let mode = el<HTMLSelectElement>("mode").value;
-  if (!frame.mask && mode !== "automatic") throw new Error(tr("此模式需要选区", "This mode requires a selection"));
+  let mode = frame.mask && amount === 1 ? el<HTMLSelectElement>("mode").value || "automatic" : "automatic";
   if (frame.mask && mode === "automatic") {
     mode = frame.width >= frame.docWidth || frame.height >= frame.docHeight ? "expand" : "fill";
   }
@@ -141,33 +251,44 @@ generate.onclick = () => run(async () => {
   if (frame.mask) body.set(frame.mask, 4 + utf8.length + pixelCount);
   delete frame.pixels;
   const { id } = await (await api("/jobs", "POST", body.buffer)).json();
-  pending = { frame, id, name: "AI · " + (prompt.slice(0, 72) || "Generation"), done: false };
+  clearResult();
+  const settings = [style.value, prompt, mode, amount * 100 + "%", frame.width + "×" + frame.height].join(" · ");
+  pending = { frame, id, name: "AI · " + (prompt.slice(0, 72) || "Generation"), done: false, preview: "", settings };
   await observe();
-});
-el("apply").onclick = () => run(async () => {
+}));
+el("apply").addEventListener("click", () => run(async () => {
   if (!pending?.done) return;
   const path = "/jobs/" + pending.id;
   if (nativePixels) {
     const rgba = new Uint8Array(await (await api(path + "/pixels")).arrayBuffer());
     await apply(host, pending.frame, rgba, pending.name);
   } else {
+    await chooseExchange(exchange);
     const png = await (await api(path + "/png")).arrayBuffer();
     await applyPng(host, pending.frame, png, pending.name);
   }
-  clearResult(); say(tr("已写入新图层", "Applied to a new layer"));
-  await api(path, "DELETE");
-});
-el("discard").onclick = () => run(async () => {
+  say(tr("已写入新图层", "Applied to a new layer"));
+}));
+el("discard").addEventListener("click", () => run(async () => {
   if (!pending) return;
   const r = await fetch("http://127.0.0.1:7823/jobs/" + pending.id, {
     method: "DELETE", headers: { "X-Photoshop-AI": "1" }
   });
   if (!r.ok && r.status !== 404) throw new Error(await r.text());
-  clearResult(); say("");
-});
+  history = history.filter(item => item.id !== pending!.id);
+  clearResult(); renderHistory(); say("");
+}));
 strength.addEventListener("input", controls);
 strength.addEventListener("change", controls);
+el("mode").addEventListener("change", controls);
 lang.setAttribute("value", (runtime.uiLocale || navigator.language || "").startsWith("zh") ? "zh" : "en");
-lang.onchange = labels;
+lang.addEventListener("change", labels);
 el("version").textContent = "Photoshop " + runtime.version + (nativePixels ? " · Imaging" : " · PNG");
 labels();
+scheduleDocumentRefresh();
+document.addEventListener("pointerenter", scheduleDocumentRefresh);
+if (host.action.addNotificationListener) {
+  Promise.resolve().then(() => host.action.addNotificationListener!(["select", "set", "make", "open", "close", "delete", "historyStateChanged"], scheduleDocumentRefresh))
+    .catch(error => console.warn("Photoshop AI Diffusion: document notifications", error));
+}
+void connectPanel();

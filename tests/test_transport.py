@@ -72,6 +72,11 @@ class TransportTest(unittest.IsolatedAsyncioTestCase):
                 async with asyncio.timeout(30):
                     r = await client.post("/connect")
                     self.assertEqual(r.status, 200, await r.text())
+                    catalog = await r.json()
+                    preset = next(s for s in catalog["styles"] if s["id"] == "built-in/digital-artwork-xl.json")
+                    self.assertEqual((preset["checkpoint"], preset["sampler"], preset["steps"], preset["cfg"]),
+                                     (style_checkpoint, "dpmpp_2m", 20, 7))
+                    self.assertIsInstance(catalog["loras"], list)
                     meta = dict(width=512, height=512, components=3, style="built-in/digital-artwork-xl.json",
                                 prompt="hills", negative="", strength=.5)
                     r = await client.post("/jobs", data=packet(meta, bytes(512*512*3)))
@@ -83,6 +88,11 @@ class TransportTest(unittest.IsolatedAsyncioTestCase):
                             break
                         await asyncio.sleep(.03)
                     self.assertEqual(state["state"], "done", state)
+                    job = engine.jobs[path.split("/")[-1]]
+                    job.touched -= 2000
+                    engine.expire()
+                    retained = await (await client.get("/jobs")).json()
+                    self.assertIn(path.split("/")[-1], retained["ids"])
                     self.assertTrue(uploaded)
                     self.assertTrue(observed)
                     pixels = await (await client.get(path + "/pixels")).read()

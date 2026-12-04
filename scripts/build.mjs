@@ -5,7 +5,7 @@ await mkdir(dest + "/assets", { recursive: true });
 for (const file of ["manifest.json", "index.html", "panel.css", "entry.js"]) {
   await copyFile("plugin/" + file, dest + "/" + file);
 }
-for (const icon of ["generate-dark.svg", "apply-dark.svg", "discard-dark.svg"]) {
+for (const icon of ["generate-dark.svg", "apply-dark.svg", "discard-dark.svg", "settings-dark.svg"]) {
   await copyFile("reference/krita-ai-diffusion/ai_diffusion/icons/" + icon, dest + "/assets/" + icon);
 }
 await copyFile("LICENSE", dest + "/LICENSE");

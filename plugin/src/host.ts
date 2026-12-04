@@ -20,7 +20,8 @@ export type Host = {
   app: { version: string; activeDocument: Document; documents: { length: number } };
   imaging?: Imaging; imaging_beta?: Imaging;
   core: { executeAsModal<T>(fn: () => Promise<T>, options: { commandName: string }): Promise<T> };
-  action: { batchPlay(actions: Options[], options: Options): Promise<Options[]> };
+  action: { batchPlay(actions: Options[], options: Options): Promise<Options[]>;
+    addNotificationListener?(events: string[], handler: () => void): Promise<void> };
 };
 export type Capture = {
   id: number; docWidth: number; docHeight: number; area: Bounds;

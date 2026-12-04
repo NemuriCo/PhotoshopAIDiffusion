@@ -119,9 +119,16 @@ class Engine:
     def styles(self):
         if not self.client:
             return []
-        return [{"id": s.filename, "name": s.name, "checkpoint": cp}
-                for s in Styles.list()
-                if (cp := s.preferred_checkpoint(self.client.models.checkpoints)) != "not-found"]
+        result = []
+        for style in Styles.list():
+            cp = style.preferred_checkpoint(self.client.models.checkpoints)
+            if cp == "not-found":
+                continue
+            sampling = workflow.sampling_from_style(style, 1.0, False)
+            result.append({"id": style.filename, "name": style.name, "checkpoint": cp,
+                           "sampler": sampling.sampler, "scheduler": sampling.scheduler,
+                           "steps": sampling.total_steps, "cfg": sampling.cfg_scale})
+        return result
 
     async def submit(self, meta, data):
         await self.connect()
@@ -179,11 +186,18 @@ class Engine:
                 job.fail(message)
 
     def expire(self):
+        total = 0
+        for key, job in reversed(list(self.jobs.items())):
+            if job.image is not None:
+                if total and total + job.image.size > settings.history_size * 1024**2:
+                    del self.jobs[key]
+                else:
+                    total += job.image.size
         for key, job in list(self.jobs.items()):
             age = monotonic() - job.touched
-            if job.state in ("done", "error") and age > 300:
+            if job.state == "error" and age > 300:
                 del self.jobs[key]
-            elif age > 1800:
+            elif job.state in ("queued", "running") and age > 1800:
                 job.fail("Timed out waiting for ComfyUI")
                 job.touched = monotonic()
 

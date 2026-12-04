@@ -1,4 +1,4 @@
-import { Capture, frameBounds, Host } from "./host";
+import { Capture, frameBounds, Host } from "./host.js";
 
 type Entry = {
   read(options: { format: symbol }): Promise<ArrayBuffer>;
