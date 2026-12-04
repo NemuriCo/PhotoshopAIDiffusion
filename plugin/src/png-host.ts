@@ -1,0 +1,80 @@
+import { Capture, frameBounds, Host } from "./host";
+
+type Entry = {
+  read(options: { format: symbol }): Promise<ArrayBuffer>;
+  write(data: ArrayBuffer, options: { format: symbol }): Promise<void>;
+  delete(): Promise<void>;
+};
+type Folder = { nativePath: string; createFile(name: string, options: {overwrite: false}): Promise<Entry> };
+type Uxp = { storage: { formats: { binary: symbol }; localFileSystem: { getFolder(): Promise<Folder | null> } } };
+declare function require(name: "uxp"): Uxp;
+type Layer = { id: number; name: string; delete(): Promise<void> };
+type PngDoc = Host["app"]["activeDocument"] & {
+  bitsPerChannel: string; colorProfileName: string;
+  saveAs: { png(file: Entry, options: object, asCopy: boolean): Promise<void> };
+  duplicateLayers(layers: Layer[], destination: PngDoc): Promise<Layer[]>;
+  layers: Layer[]; closeWithoutSaving(): Promise<void>;
+};
+export type PngHost = Host & {
+  constants: { BitsPerChannelType: { EIGHT: string } };
+  app: { activeDocument: PngDoc; open(entry: Entry): Promise<PngDoc> };
+};
+let folder: Folder | undefined;
+function normalized(path: string) { return path.replace(/\\/g, "/").replace(/\/$/, "").toLowerCase(); }
+
+export async function chooseExchange(path: string) {
+  if (folder && normalized(folder.nativePath) === normalized(path)) return;
+  const selected = await require("uxp").storage.localFileSystem.getFolder();
+  if (!selected || normalized(selected.nativePath) !== normalized(path)) {
+    throw new Error("Select the project exchange folder / 请选择项目交换目录 " + path);
+  }
+  folder = selected;
+}
+async function temporary<T>(fn: (file: Entry, binary: symbol) => Promise<T>): Promise<T> {
+  if (!folder) throw new Error("Connect and select the project exchange folder");
+  const name = "ps-" + Date.now() + "-" + Math.random().toString(36).slice(2) + ".png";
+  const file = await folder.createFile(name, {overwrite: false});
+  try { return await fn(file, require("uxp").storage.formats.binary); }
+  finally { await file.delete(); }
+}
+
+export async function capturePng(host: PngHost, read: boolean, layerOnly: boolean) {
+  const { frame, selected } = await frameBounds(host);
+  if (selected || (read && layerOnly)) throw new Error("PNG mode requires the composite canvas without a selection / PNG 兼容模式需要无选区的合成画布");
+  const doc = host.app.activeDocument;
+  if (doc.colorProfileName !== "sRGB IEC61966-2.1" || doc.bitsPerChannel !== host.constants.BitsPerChannelType.EIGHT) {
+    throw new Error("PNG mode requires an 8-bit sRGB document / PNG 兼容模式需要 8 位 sRGB 文档");
+  }
+  if (read) {
+    frame.pixels = await temporary(async (file, binary) => {
+      await host.core.executeAsModal(async () => {
+        if (host.app.activeDocument.id !== frame.id) throw new Error("Document changed");
+        await doc.saveAs.png(file, {}, true);
+      }, {commandName: "Export Canvas Copy"});
+      return new Uint8Array(await file.read({format: binary}));
+    });
+    frame.encoding = "png";
+  }
+  return frame;
+}
+
+export async function applyPng(host: PngHost, frame: Capture, data: ArrayBuffer, name: string) {
+  await temporary(async (file, binary) => {
+    await file.write(data, {format: binary});
+    await host.core.executeAsModal(async () => {
+      const target = host.app.activeDocument;
+      if (target.id !== frame.id || target.width !== frame.docWidth || target.height !== frame.docHeight) {
+        throw new Error("Return to the original document / 请切回原文档");
+      }
+      const source = await host.app.open(file);
+      try {
+        if (source.width !== target.width || source.height !== target.height || !source.layers[0]) {
+          throw new Error("Unexpected result dimensions");
+        }
+        const [layer] = await source.duplicateLayers([source.layers[0]], target);
+        if (!layer) throw new Error("Photoshop did not return the new layer");
+        try { layer.name = name; } catch (err) { await layer.delete(); throw err; }
+      } finally { await source.closeWithoutSaving(); }
+    }, {commandName: name});
+  });
+}

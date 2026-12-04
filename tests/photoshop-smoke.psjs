@@ -1,0 +1,36 @@
+// Run using Photoshop > File > Scripts > Browse after building the plugin.
+const ps = require("photoshop");
+const result = { host: require("uxp").host.version, pixels: false, selection: false, error: "" };
+async function check() {
+  let doc;
+  try {
+    const { apply, capture } = require("../dist/plugin/host.js");
+    doc = await ps.app.createDocument({ width: 16, height: 12, resolution: 72, fill: "white" });
+    const frame = await capture(ps, true);
+    if (frame.width !== 16 || frame.height !== 12 || frame.mask) throw Error("Unexpected initial frame");
+    const rgba = new Uint8Array(16 * 12 * 4);
+    for (let i = 0; i < rgba.length; i += 4) { rgba[i] = 215; rgba[i + 1] = 31; rgba[i + 2] = 64; rgba[i + 3] = 255; }
+    await apply(ps, frame, rgba, "Pixel round trip");
+    const read = await capture(ps, true, true);
+    if (read.pixels[0] !== 215 || read.pixels[1] !== 31 || read.pixels[2] !== 64) throw Error("Layer RGB mismatch");
+    result.pixels = true;
+    await ps.action.batchPlay([{ _obj: "set", _target: [{ _ref: "channel", _property: "selection" }],
+      to: { _obj: "rectangle", top: { _unit: "pixelsUnit", _value: 2 }, left: { _unit: "pixelsUnit", _value: 3 },
+        bottom: { _unit: "pixelsUnit", _value: 9 }, right: { _unit: "pixelsUnit", _value: 11 } }
+    }], {});
+    const selected = await capture(ps, true);
+    if (!selected.mask || selected.area.left !== 3 || selected.area.top !== 2 ||
+        selected.width !== 8 || selected.height !== 7 || selected.mask[0] !== 255) throw Error("Selection mismatch");
+    result.selection = true;
+  } catch (error) {
+    result.error = String(error);
+  } finally {
+    if (doc) await doc.closeWithoutSaving();
+    const directory = require("uxp").storage.localFileSystem;
+    const folder = await directory.getPluginFolder();
+    const path = require("path");
+    if (path.basename(folder.nativePath) !== "tests") throw Error("Run the script from the project tests directory");
+    require("fs").writeFileSync(path.join(folder.nativePath, "photoshop-smoke-result.json"), JSON.stringify(result, null, 2));
+  }
+}
+check();

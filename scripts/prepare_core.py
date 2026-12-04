@@ -1,0 +1,40 @@
+"""Materialize the pinned GPL core. All host adaptations live in the project copy."""
+from pathlib import Path
+from shutil import copy2, copytree, ignore_patterns
+from subprocess import check_output
+
+ROOT = Path(__file__).resolve().parents[1]
+REF = ROOT / "reference/krita-ai-diffusion"
+PIN = "0217cd2197fcadbd70d7e63af25e29cc21cb7c8b"
+
+
+def prepare():
+    revision = check_output(["git", "-C", str(REF), "rev-parse", "HEAD"], text=True).strip()
+    if revision != PIN:
+        raise RuntimeError(f"Expected v1.53.0 ({PIN}), found {revision}")
+    src = REF / "ai_diffusion"
+    dst = ROOT / ".runtime/core/ai_diffusion"
+    dst.mkdir(parents=True, exist_ok=True)
+    for name in ("backend", "presets", "styles", "language", "websockets/src"):
+        copytree(src / name, dst / name, dirs_exist_ok=True,
+                 ignore=ignore_patterns("__pycache__", "*.pyc"))
+    for name in ("platform_tools", "style", "text", "image", "settings", "files", "localization",
+                 "model/jobs", "model/properties", "model/__init__"):
+        path = dst / f"{name}.py"
+        path.parent.mkdir(exist_ok=True)
+        copy2(src / f"{name}.py", path)
+    # The Krita extension entry point and user-profile logging are host-specific.
+    (dst / "__init__.py").write_text('__version__ = "1.53.0"\n', encoding="utf-8")
+    util = (src / "util.py").read_text(encoding="utf-8")
+    start, end = util.index("def _get_user_data_dir():"), util.index("def create_logger(")
+    paths = ('user_data_dir = plugin_dir.parents[1] / "data"\n'
+             'log_dir = user_data_dir / "logs"\n'
+             'log_dir.mkdir(parents=True, exist_ok=True)\n\n\n')
+    util = util[:start] + paths + util[end:]
+    (dst / "util.py").write_text(util.replace("log_dir = _get_log_dir()\n", ""), encoding="utf-8")
+    copy2(REF / "LICENSE", dst.parent / "LICENSE")
+    print(f"Krita AI Diffusion v1.53.0 {revision}")
+
+
+if __name__ == "__main__":
+    prepare()

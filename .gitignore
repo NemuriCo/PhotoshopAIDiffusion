@@ -1,0 +1,9 @@
+.venv/
+.cache/
+.runtime/
+reference/
+__pycache__/
+*.pyc
+node_modules/
+dist/
+tests/photoshop-smoke-result.json

@@ -1,0 +1,185 @@
+import argparse
+import asyncio
+import json
+import logging
+import math
+import struct
+from contextlib import suppress
+from pathlib import Path
+
+from aiohttp import web
+from PyQt5.QtCore import QCoreApplication
+
+from .engine import Engine, MAX_PIXELS, result_pixels
+from ai_diffusion.backend.api import InpaintMode, WorkflowKind
+from ai_diffusion.backend.resolution import compute_bounds
+from ai_diffusion.image import Bounds, Extent, Image
+
+MAX_HEADER = 65536
+MAX_BODY = 5 * MAX_PIXELS + MAX_HEADER + 4
+
+
+def selection_bounds(value, width, height):
+    if not isinstance(value, list) or len(value) != 4 or any(type(n) is not int for n in value):
+        raise ValueError("Invalid selection rectangle")
+    x, y, w, h = value
+    if min(x, y) < 0 or min(w, h) < 1 or x+w > width or y+h > height:
+        raise ValueError("Selection outside the image")
+    return Bounds(x, y, w, h)
+
+
+def unpack(body):
+    if len(body) < 4:
+        raise ValueError("Missing generation header")
+    size, = struct.unpack_from(">I", body)
+    if not 0 < size <= MAX_HEADER or len(body) < size + 4:
+        raise ValueError("Invalid generation header length")
+    meta = json.loads(body[4:4 + size])
+    pixels = memoryview(body)[4 + size:]
+    if not isinstance(meta, dict):
+        raise ValueError("Expected generation settings")
+    for key in ("prompt", "negative", "style"):
+        if not isinstance(meta.get(key), str):
+            raise ValueError(f"Invalid {key}")
+    w, h, c = (meta.get(k) for k in ("width", "height", "components"))
+    if any(type(n) is not int for n in (w, h, c)) or min(w, h) < 1 or w*h > MAX_PIXELS:
+        raise ValueError("Invalid image extent or pixel budget exceeded")
+    strength = meta.get("strength")
+    if type(strength) not in (float, int) or not math.isfinite(strength) or not 0 < strength <= 1:
+        raise ValueError("Strength must be between 0 and 100 percent (exclusive of zero)")
+    if meta.get("mode", "automatic") not in {m.name for m in InpaintMode if m is not InpaintMode.custom}:
+        raise ValueError("Unknown inpaint mode")
+    if meta.get("encoding") == "png":
+        # Inspect IHDR before letting Qt allocate a decoded image.
+        if (len(pixels) < 33 or bytes(pixels[:8]) != b"\x89PNG\r\n\x1a\n"
+                or bytes(pixels[12:16]) != b"IHDR" or struct.unpack_from(">II", pixels, 16) != (w, h)
+                or pixels[24] != 8 or c != 0 or strength == 1 or meta.get("mask") is not None):
+            raise ValueError("Invalid PNG canvas")
+    elif meta.get("mask") is not None:
+        rect = selection_bounds(meta["mask"], w, h)
+        if c not in (3, 4) or len(pixels) != w*h*c + rect.width*rect.height:
+            raise ValueError("Invalid canvas or selection mask data")
+    elif strength == 1:
+        if c or pixels:
+            raise ValueError("Generate expects dimensions only")
+    elif c not in (3, 4) or len(pixels) != w*h*c:
+        raise ValueError("Refine expects tightly packed RGB or RGBA pixels")
+    return meta, pixels
+
+
+@web.middleware
+async def local_api(request, handler):
+    # Browser forms cannot submit this header. Never opt into cross-origin browser access.
+    if request.headers.get("X-Photoshop-AI") != "1" or request.host.split(":")[0] != "127.0.0.1":
+        raise web.HTTPForbidden(text="Local plugin requests only")
+    try:
+        return await handler(request)
+    except web.HTTPException:
+        raise
+    except (ValueError, KeyError, UnicodeError) as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+    except Exception as exc:
+        logging.exception("Request failed")
+        return web.json_response({"error": str(exc) or type(exc).__name__}, status=502)
+
+
+def application(engine):
+    app = web.Application(middlewares=[local_api], client_max_size=MAX_BODY + 1)
+    exchange = Path(__file__).resolve().parents[1] / ".runtime/exchange"
+    if exchange.resolve() != exchange:
+        raise ValueError("Exchange directory must be inside the project")
+    exchange.mkdir(exist_ok=True)
+
+    async def health(request):
+        return web.json_response({"bridge": "0.1.0", "upstream": "1.53.0", "comfy": engine.url,
+                                  "connected": engine.connected.is_set(), "exchange": str(exchange)})
+
+    async def catalog(request):
+        await engine.connect()
+        return web.json_response({"styles": engine.styles(), "comfy": engine.url,
+                                  "models": list(engine.client.models.checkpoints)})
+
+    async def context(request):
+        query = await request.json()
+        width, height = query["width"], query["height"]
+        if any(type(n) is not int or not 1 <= n <= 300000 for n in (width, height)):
+            raise ValueError("Invalid Photoshop canvas")
+        mask = selection_bounds(query["mask"], width, height)
+        kind = WorkflowKind.inpaint if query["strength"] == 1 else WorkflowKind.refine_region
+        x, y, w, h = compute_bounds(Extent(width, height), mask, kind)
+        if w*h > MAX_PIXELS:
+            raise ValueError("Inpaint context exceeds 8 Mi pixels")
+        return web.json_response(dict(left=x, top=y, right=x+w, bottom=y+h))
+
+    async def create(request):
+        meta, pixels = unpack(await request.read())
+        engine.expire()
+        if len(engine.jobs) >= 4:
+            raise web.HTTPTooManyRequests(text="Apply or discard a previous result")
+        key = await engine.submit(meta, pixels)
+        return web.json_response({"id": key}, status=202)
+
+    async def job(request):
+        key = request.match_info["id"]
+        item = engine.jobs.get(key)
+        if not item:
+            raise web.HTTPNotFound(text="Generation expired or unknown")
+        if request.method == "DELETE":
+            if item.state in ("queued", "running"):
+                raise web.HTTPConflict(text="Generation is still running")
+            del engine.jobs[key]
+            return web.Response(status=204)
+        output = request.match_info.get("output")
+        if output:
+            if item.image is None:
+                raise web.HTTPConflict(text=item.error or "Result not ready")
+            if output == "preview":
+                preview = Image.scale(item.image, item.image.extent.scale_keep_aspect(thumb))
+                return web.Response(body=bytes(preview.to_bytes()), content_type="image/png")
+            if output == "png":
+                from PyQt5.QtGui import QColorSpace
+                image = Image.copy(item.image)
+                image._qimage.setColorSpace(QColorSpace(QColorSpace.SRgb))
+                return web.Response(body=bytes(image.to_bytes()), content_type="image/png")
+            return web.Response(body=result_pixels(item.image), content_type="application/octet-stream")
+        return web.json_response({"state": item.state, "progress": item.progress, "error": item.error})
+
+    thumb = Extent(256, 256)
+    app.router.add_post("/context", context)
+    app.router.add_get("/health", health)
+    app.router.add_post("/connect", catalog)
+    app.router.add_post("/jobs", create)
+    app.router.add_get("/jobs/{id}", job)
+    app.router.add_delete("/jobs/{id}", job)
+    app.router.add_get("/jobs/{id}/{output:preview|pixels|png}", job)
+
+    async def lifecycle(app):
+        qt = QCoreApplication.instance() or QCoreApplication([])
+        async def pump():
+            while True:
+                qt.processEvents()
+                engine.expire()
+                await asyncio.sleep(0.015)
+        timer = asyncio.create_task(pump())
+        yield
+        try:
+            await engine.close()
+        finally:
+            timer.cancel()
+            with suppress(asyncio.CancelledError):
+                await timer
+    app.cleanup_ctx.append(lifecycle)
+    return app
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--comfy-port", type=int, default=8188)
+    args = parser.parse_args()
+    if not 1 <= args.comfy_port <= 65535:
+        parser.error("ComfyUI port must be 1..65535")
+    web.run_app(application(Engine(f"http://127.0.0.1:{args.comfy_port}")), host="127.0.0.1", port=7823)
+
+
+if __name__ == "__main__":
+    main()

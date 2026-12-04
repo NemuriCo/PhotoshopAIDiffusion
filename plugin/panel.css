@@ -1,0 +1,12 @@
+body { padding: 8px; color: var(--uxp-host-text-color); font-size: 12px; }
+.row, footer { display: flex; flex-direction: row; align-items: center; margin-bottom: 6px; }
+.row > * { margin-right: 4px; }
+#style, #strength, #generate, #apply { flex: 1; }
+textarea { width: 100%; margin-bottom: 4px; }
+#positive { min-height: 70px; }
+#negative { min-height: 40px; }
+#progress { width: 100%; }
+#preview { object-fit: contain; max-height: 220px; width: 100%; margin-top: 8px; }
+#status { white-space: pre-wrap; margin: 6px 0; }
+footer { justify-content: space-between; margin-top: 12px; opacity: .85; }
+[hidden] { display: none; }
