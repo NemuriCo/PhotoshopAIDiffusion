@@ -528,13 +528,13 @@ test("preprocessing binds the returned layer and respects a newer layer choice",
   const row = () => ids.conditioning.children[0].children;
   const change = (field, value) => { field.value = value; field.handlers.change(); };
   change(row()[0],"canny");
-  row().find(item=>item.textContent === "Generate control image").handlers.click();
+  row().flatMap(item=>item.children).find(item=>item.title === "Generate control layer from current image").handlers.click();
   const [id,mode,bind] = requests[0];
   assert.equal(id,91); assert.equal(mode,"canny");
   doc.layers.unshift({id:8,name:"Canny result"});
   bind(8);
   assert.equal(row()[1].value,"8");
-  row().find(item=>item.textContent === "Generate control image").handlers.click();
+  row().flatMap(item=>item.children).find(item=>item.title === "Generate control layer from current image").handlers.click();
   change(row()[1],"4");
   requests[1][2](9);
   assert.equal(row()[1].value,"4");

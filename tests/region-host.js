@@ -1,7 +1,7 @@
 // Exercise the installed bundle's controls in the script's disposable Photoshop document.
 async function reviewRegions(folder) {
   const box=entry("conditioning"), all=selector=>Array.from(box.querySelectorAll(selector));
-  const prompts=()=>all("textarea"), selects=()=>all("select"), numbers=()=>all("input");
+  const prompts=()=>all("textarea"), selects=()=>all("select"), numbers=()=>all('input[type="number"]');
   const change=(field,value,type="change")=>{
     if(!field)throw Error("未找到区域或控制层字段");
     field.value=String(value);
@@ -39,10 +39,22 @@ async function reviewRegions(folder) {
   }
   change(numbers()[1],.25);
   click(entry("addControl"));
-  if(selects()[2].value!=="scribble" || selects()[4].value!==String(ids[1]))throw Error("新控制层没有使用活动区域或原版涂鸦默认值");
+  if(selects()[2].value!=="scribble")throw Error("新控制层没有使用涂鸦默认值");
+  const more=()=>box.querySelector(".controlMore");
+  const expand=()=>{if(more()?.getAttribute("aria-expanded")==="false")click(more());};
+  const preset=()=>box.querySelector(".controlPreset");
   change(selects()[2],"segmentation");
   change(selects()[3],ids[0]);
-  change(selects()[5],"custom");
+  if(more().getAttribute("aria-expanded")!=="false")throw Error("高级设置应默认收拢");
+  change(preset(),4);
+  await saved(s=>s.normal.controls[0]?.preset===4);
+  expand();
+  if(selects()[4].value!==String(ids[1]))throw Error("新控制层没有使用活动区域");
+  const custom=box.querySelector(".controlCustom");
+  custom.checked=true;
+  custom.dispatchEvent(new Event("input",{bubbles:true}));
+  await waitFor(()=>preset().disabled,3,"勾选自定义强度后预设滑块未禁用");
+  if(!preset().disabled)throw Error("自定义强度时预设滑块仍可用");
   change(numbers()[2],.75);change(numbers()[3],.1);change(numbers()[4],.8);
   const checkControl=c=>c?.mode==="segmentation" && c.region===ids[1] && c.custom &&
     c.strength===.75 && c.start===.1 && c.end===.8;
@@ -62,10 +74,13 @@ async function reviewRegions(folder) {
   await waitFor(()=>!prompts().length && !selects().length,6,"空白文档继承了区域");
   await source.closeWithoutSaving();source=undefined;
   source=await ps.app.open(psd);document.dispatchEvent(new Event("pointerenter"));
-  await waitFor(()=>prompts().length===2 && selects().length===6,8,"重开后未显示区域与控制层");
+  await waitFor(()=>prompts().length===2 && !!more(),8,"重开后未显示区域与控制层");
+  if(more().getAttribute("aria-expanded")!=="false")throw Error("重开后高级设置未收拢");
+  expand();
+  if(!box.querySelector(".controlCustom")?.checked || !preset().disabled || Number(preset().value)!==4)throw Error("强度预设或自定义状态未恢复");
   const restored=await metadata(), linked=selects().map(s=>s.value);
   if(source.id===originalId || prompts().map(p=>p.value).join()!=="石桥,流水" ||
-     linked.join()!==[ids[0],ids[1],"segmentation",ids[0],ids[1],"custom"].join() ||
+     linked.join()!==[ids[0],ids[1],"segmentation",ids[0],ids[1]].join() ||
      numbers().map(n=>Number(n.value)).join()!=="1,0.25,0.75,0.1,0.8" || !checkControl(restored.normal.controls[0]))
     throw Error("重开后图层、区域作用范围或参数不符："+JSON.stringify({ids,linked,restored,values:numbers().map(n=>n.value)}));
   await selectMode(1);
@@ -73,6 +88,7 @@ async function reviewRegions(folder) {
   await selectMode(0);
   await source.saveAs.png(await folder.createFile("before.png",{overwrite:false}),{},true);
   const count=source.layers.length;
+  expand();
   const button=all("button").find(b=>b.title==="Generate segmentation control layer from current regions");
   click(button);
   await waitFor(()=>source.layers.length===count+1,12,"从区域生成分割图失败");
@@ -82,6 +98,6 @@ async function reviewRegions(folder) {
   await source.saveAs.png(await folder.createFile("photoshop.png",{overwrite:false}),{},true);
   await saveMaskedLayers(source,folder);
   report.bindings={newDocument:source.id!==originalId,layerIds:ids,layerNames:ids.map(id=>Array.from(source.layers).find(l=>l.id===id)?.name),
-    normal:restored.normal,edit:restored.edit,generatedLayer:newLayer.id,generatedName:newLayer.name,button:button.textContent};
+    normal:restored.normal,edit:restored.edit,generatedLayer:newLayer.id,generatedName:newLayer.name,button:button.title,preset:Number(preset().value),custom:checkControl(restored.normal.controls[0])};
   report.passed=true;
 }

@@ -17,7 +17,7 @@ from zipfile import ZipFile
 
 from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QColor, QFont, QFontDatabase, QGuiApplication, QImage, QPainter
-from check_ui_icons import toolbar_icons
+from check_ui_icons import icon_similarity, toolbar_icons
 from graph_review import graph_responses
 from history_review import history_fixture, render_export
 
@@ -58,6 +58,18 @@ def publish(directory, archive, scene):
             data["iconScores"] = toolbar_icons(raw, data["rects"], package.read, scale)
         if min(data["iconScores"].values()) < .7:
             raise ValueError(f"Photoshop toolbar artwork mismatch: {data['iconScores']}")
+    if region_scene:
+        icons = data["regionUI"]["icons"]
+        expected = {"more-dark.png", "remove-dark.png"}
+        if width >= 420:
+            expected.update(("region-prompt-dark.png", "control-generate-dark.png"))
+        if set(icons) != expected or data["regionUI"]["fromRegionsInDetails"] != (width < 420):
+            raise ValueError(f"控制层操作与宽度不匹配：{icons}")
+        with ZipFile(archive) as package:
+            data["controlIconScores"] = {name: icon_similarity(raw, rect, package.read("assets/"+name), 16, scale)
+                                         for name, rect in icons.items()}
+        if min(data["controlIconScores"].values()) < .7:
+            raise ValueError(f"控制层图标与原版图像不符：{data['controlIconScores']}")
     if scene == "frame":
         x, y, w, h = data["rects"]["animationTarget"]
         if (y+h)*scale > raw.height()+1:

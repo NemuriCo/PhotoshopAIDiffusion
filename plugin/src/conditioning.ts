@@ -69,6 +69,8 @@ export class ConditioningLayers {
   private loading = new Map<number,Promise<void>>();
   private editing = false;
   private editModel = false;
+  private expanded = new WeakSet<Control>();
+  private narrow = false;
   private lastControlMode = new WeakMap<Bindings|Region,string>();
   private get activeDocuments() { return this.editing ? this.editDocuments : this.documents; }
   private id?: number;
@@ -161,15 +163,18 @@ export class ConditioningLayers {
     const doc = id === undefined ? undefined : this.host.app.activeDocument;
     const entries = doc && doc.id === id ? stack(doc.layers) : [];
     const signature = JSON.stringify(entries.map(e => [e.layer.id, e.name]));
-    if (id === this.id && signature === this.signature && this.editing === editing) return;
+    const width = this.el("conditioning").getBoundingClientRect?.().width;
+    const narrow = width ? width < 420 : this.narrow;
+    if (id === this.id && signature === this.signature && this.editing === editing && this.narrow === narrow) return;
+    this.narrow = narrow;
     this.editing = editing;
     this.id = id; this.signature = signature; this.entries = entries;
     if (!this.storage && id !== undefined && !this.activeDocuments.has(id)) this.activeDocuments.set(id, emptyBindings());
     this.draw();
   }
   setModes(modes: Modes | undefined, locale: string, editModel=false) {
+    if (this.editModel===editModel && ((modes === this.modes || (!modes && !Object.keys(this.modes).length)) && locale === this.locale)) return;
     this.editModel=editModel;
-    if ((modes === this.modes || (!modes && !Object.keys(this.modes).length)) && locale === this.locale) return;
     this.locale = locale; this.modes = modes || {}; this.draw();
   }
   private draw() {
@@ -228,15 +233,46 @@ export class ConditioningLayers {
       prompt.placeholder = tr("区域文本提示词", "Regional text prompt");
       prompt.addEventListener("input", () => {region.prompt = prompt.value;this.persist(docId);}); box.appendChild(prompt);
     }
+    const action = (parent: HTMLElement, icon: string, title: string, fn: () => void, caption = "") => {
+      const button = document.createElement("button");
+      const face = document.createElement("div"), art = document.createElement("div");
+      face.className = "commandFace " + (caption ? "controlActionText" : "controlAction");
+      art.className = "commandArt";
+      art.setAttribute("aria-hidden","true");
+      button.className = "commandHit";
+      button.title = title;
+      button.setAttribute("aria-label", title);
+      const image = document.createElement("img");
+      image.setAttribute("src", "assets/"+icon+"-dark.png");
+      image.setAttribute("alt", "");
+      art.appendChild(image);
+      if (caption) {
+        const text = document.createElement("span");
+        text.textContent = caption;
+        art.appendChild(text);
+      }
+      button.addEventListener("click", fn);
+      face.appendChild(button); face.appendChild(art); parent.appendChild(face);
+      return button;
+    };
     for (const control of bound.controls) {
       const line = row(box);
+      line.className = "row controlBar";
+      const spec = this.modes[control.mode];
+      const supported = !!spec?.supported;
+      const adjustable = supported && !this.editModel;
+      const open = adjustable && this.expanded.has(control);
+      const advanced = document.createElement("div");
+      advanced.className = "controlAdvanced";
+      const actions = row(advanced);
       const specs = Object.entries(this.modes);
-      const options: [string, string][] = specs.map(([id, s]) => [id, tr(s.label, s.label) + (s.supported ? "" : " ⚠")]);
-      if (!options.length) options.push([control.mode, control.mode]);
-      menu(line, options, control.mode, v => { control.mode = v; this.lastControlMode.set(control.region || bound,v); this.draw(); }); layerMenu(line, control);
-      if (this.modes[control.mode]?.preprocessor) {
-        const create = document.createElement("button");
-        create.textContent = tr("生成控制图", "Generate control image"); create.disabled = !this.modes[control.mode]?.supported;
+      const options: [string, string][] = specs.map(([id, s]) => [id, tr(s.label, s.label)]);
+      if (!options.some(([id]) => id===control.mode)) options.push([control.mode, control.mode]);
+      menu(line, options, control.mode, v => { control.mode = v; this.lastControlMode.set(control.region || bound,v); this.draw(); });
+      if (supported) layerMenu(line, control);
+      if (supported) {
+        const inDetails = this.narrow && adjustable;
+        const target = inDetails ? actions : line;
         const requestMap = (fromRegions = false) => {
           const docId = this.id!, capturedMode = control.mode, capturedLayer = control.layer;
           this.preprocess(docId, capturedMode, id => {
@@ -246,42 +282,95 @@ export class ConditioningLayers {
             this.setDocument(this.host.app.documents.length ? this.host.app.activeDocument.id : undefined); this.draw();
           }, fromRegions);
         };
-        create.addEventListener("click", () => requestMap());
-        line.appendChild(create);
-        if (control.mode === "segmentation" && bound.regions.length) {
-          const fromRegions = document.createElement("button");
-          fromRegions.textContent = tr("From Regions", "From Regions");
-          fromRegions.title = tr("Generate segmentation control layer from current regions", "Generate segmentation control layer from current regions");
-          fromRegions.disabled = !this.modes[control.mode]?.supported;
-          fromRegions.addEventListener("click", () => requestMap(true)); line.appendChild(fromRegions);
+        if (spec.preprocessor) action(target,"control-generate",tr("Generate control layer from current image","Generate control layer from current image"),
+          () => requestMap(),inDetails ? tr("From Image","From Image") : "");
+        if (control.mode==="segmentation") action(target,"region-prompt",tr("Generate segmentation control layer from current regions","Generate segmentation control layer from current regions"),
+          () => requestMap(true),inDetails ? tr("From Regions","From Regions") : "");
+      } else {
+        const warning = document.createElement("span");
+        warning.className = "controlWarning";
+        warning.textContent = spec?.reason || tr("当前资源不支持此控制模式","Control unavailable with installed resources");
+        warning.title = warning.textContent;
+        line.appendChild(warning);
+      }
+      if (adjustable) {
+        const slider = document.createElement("sp-slider") as HTMLInputElement;
+        const track = document.createElement("div"), groove = document.createElement("div");
+        const travel = document.createElement("div"), handle = document.createElement("div");
+        track.className = "controlTrack";
+        groove.className = "controlGroove";
+        travel.className = "controlTravel";
+        handle.className = "controlHandle";
+        handle.style.left = control.preset*25+"%";
+        for (let position=0; position<=4; position+=2) {
+          const tick = document.createElement("div");
+          tick.className = "controlTick";
+          tick.style.left = position*25+"%";
+          travel.appendChild(tick);
         }
+        travel.appendChild(handle); track.appendChild(groove); track.appendChild(travel);
+        slider.className = "controlPreset";
+        slider.title = tr("Control strength: how much the layer affects the image","Control strength: how much the layer affects the image");
+        slider.setAttribute("aria-label",slider.title);
+        for (const [key,value] of [["min","0"],["max","4"],["step","1"],["value",String(control.preset)]] as const) slider.setAttribute(key,value);
+        slider.disabled = control.custom;
+        const setPreset = () => {
+          const value = Number(slider.value);
+          if (control.custom || value===control.preset || !Number.isInteger(value) || value<0 || value>4) return;
+          handle.style.left = value*25+"%";
+          control.preset = value;
+          [control.strength,control.start,control.end] = spec.presets[value]!;
+          this.persist(docId);
+        };
+        slider.addEventListener("input",setPreset);
+        slider.addEventListener("change",setPreset);
+        track.appendChild(slider);
+        track.style.opacity = control.custom ? ".5" : "1";
+        line.appendChild(track);
+        const more = action(line,"more",tr("Show/hide advanced settings","Show/hide advanced settings"),() => {
+          if (open) this.expanded.delete(control); else this.expanded.add(control);
+          this.draw();
+        });
+        more.className += " controlMore";
+        more.setAttribute("aria-expanded",String(open));
+        const label = document.createElement("label");
+        const checkbox = document.createElement("input");
+        checkbox.setAttribute("type","checkbox");
+        checkbox.className = "controlCustom";
+        checkbox.checked = control.custom;
+        const setCustom = () => {
+          if (control.custom === checkbox.checked) return;
+          control.custom = checkbox.checked;
+          [control.strength,control.start,control.end] = spec.presets[control.preset]!;
+          this.persist(docId);
+          this.draw();
+        };
+        checkbox.addEventListener("input",setCustom);
+        checkbox.addEventListener("change",setCustom);
+        const caption = document.createElement("span");
+        caption.textContent = tr("Use custom values","Use custom values");
+        label.appendChild(checkbox); label.appendChild(caption);
+        if (actions.firstChild) actions.insertBefore(label,actions.firstChild);
+        else actions.appendChild(label);
       }
-      remove(line, () => bound.controls.splice(bound.controls.indexOf(control), 1));
-      const spec = this.modes[control.mode];
-      if (spec && !spec.supported) {
-        const warning = document.createElement("div");
-        warning.textContent = tr("当前资源不支持此控制模式", "Control unavailable with installed resources") + " · " + spec.reason;
-        box.appendChild(warning);
-      }
-      const params = row(box);
+      action(line,"remove",tr("Remove control layer","Remove control layer"),() => {
+        bound.controls.splice(bound.controls.indexOf(control),1);
+        this.persist(docId);
+        this.draw();
+      });
+      if (!open && !(supported && this.editModel && bound.regions.length)) continue;
+      box.appendChild(advanced);
+      const params = row(advanced);
       if (bound.regions.length) {
         const scopes: [string, string][] = [["0", tr("整张画布", "Entire canvas")],
           ...bound.regions.map((r): [string, string] => [String(r.layer), this.entries.find(e => e.layer.id === r.layer)?.name || "#" + r.layer])];
         menu(params, scopes, String(control.region?.layer || 0), v => control.region = bound.regions.find(r => r.layer === Number(v)));
       }
-      const levels: [string, string][] = [0,1,2,3,4].map(i => [String(i), tr("预设", "Preset") + " " + (i+1)]);
-      levels.push(["custom", tr("自定义", "Custom")]);
-      menu(params, levels, control.custom ? "custom" : String(control.preset), v => {
-        if (v === "custom" && !control.custom) {
-          [control.strength, control.start, control.end] = this.modes[control.mode]?.presets[control.preset] || [1,0,1];
-        } else if (v !== "custom") control.preset = Number(v);
-        control.custom = v === "custom"; this.draw();
-      });
-      if (control.custom) {
-        const sliders = row(box);
-        number(sliders, tr("强度", "Strength"), control.strength, 0, 4, .05, v => control.strength = v);
-        number(sliders, tr("起点", "Start"), control.start, 0, 1, .05, v => control.start = v);
-        number(sliders, tr("终点", "End"), control.end, 0, 1, .05, v => control.end = v);
+      if (control.custom && adjustable) {
+        const sliders = row(advanced);
+        number(sliders, tr("强度", "Strength"), control.strength, 0, 1.5, .02, v => control.strength = v);
+        number(sliders, tr("起点", "Start"), control.start, 0, control.end, .05, v => {control.start=v;this.draw();});
+        number(sliders, tr("终点", "End"), control.end, control.start, 1, .05, v => {control.end=v;this.draw();});
       }
     }
   }

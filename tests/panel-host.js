@@ -99,9 +99,27 @@ try {
     await click(el("addControl"));
     const menus=()=>Array.from(box.querySelectorAll("select"));
     const mode=menus()[1];mode.value="segmentation";mode.dispatchEvent(new Event("change",{bubbles:true}));
-    const from=Array.from(box.querySelectorAll("button")).find(b=>b.textContent==="From Regions");
+    const more=()=>box.querySelector(".controlMore");
+    const expanded=()=>more().getAttribute("aria-expanded");
+    if(expanded()!=="false" || box.querySelector(".controlAdvanced"))throw Error("高级设置应默认收拢");
+    await click(more());
+    const from=Array.from(box.querySelectorAll("button")).find(b=>b.title==="Generate segmentation control layer from current regions");
     if(!from || from.disabled || menus()[3].value!==String(doc.activeLayers[0].id))throw Error("区域分割控制层的按钮或作用范围不符");
-    result.regionUI={prompt:box.querySelector("textarea").value,mode:menus()[1].value,scope:menus()[3].value,button:from.textContent};
+    const rect=node=>{const r=node.getBoundingClientRect();return [r.x,r.y,r.width,r.height].map(Math.round);};
+    result.regionUI={prompt:box.querySelector("textarea").value,mode:menus()[1].value,scope:menus()[3].value,
+      button:from.title,fromRegionsInDetails:!!box.querySelector(".controlAdvanced .controlActionText"),advancedOpened:expanded()==="true"};
+    await click(more());
+    result.regionUI.collapsed=expanded()==="false" && !box.querySelector(".controlAdvanced");
+    result.regionUI.bar=rect(box.querySelector(".controlBar"));
+    result.regionUI.preset=rect(box.querySelector(".controlPreset"));
+    result.regionUI.icons={};
+    for(const image of box.querySelector(".controlBar").querySelectorAll("img")){
+      const name=image.getAttribute("src").split("/").pop();
+      result.regionUI.icons[name]=rect(image);
+    }
+    const moreRect=rect(more()), sliderRect=result.regionUI.preset;
+    if(sliderRect[0]+sliderRect[2]>moreRect[0])throw Error("预设滑块遮挡了高级设置："+JSON.stringify({sliderRect,moreRect}));
+    if(!result.regionUI.collapsed || result.regionUI.preset[2]<40 || result.regionUI.bar[3]>36)throw Error("紧凑行或预设滑块尺寸不符："+JSON.stringify(result.regionUI));
   }
   if(historyScene){
     const history=el("history"),fixture=config.historyFixture;
