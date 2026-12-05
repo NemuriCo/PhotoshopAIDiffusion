@@ -6,7 +6,7 @@ import sys
 from time import monotonic, sleep
 
 from PyQt5.QtCore import QByteArray
-from PyQt5.QtGui import QColor, QFont, QFontDatabase, QPalette
+from PyQt5.QtGui import QColor, QFont, QFontDatabase, QFontMetrics, QPalette
 from PyQt5.QtWidgets import QApplication
 
 
@@ -73,6 +73,46 @@ def main(widths):
         if widget.style_select._combo.currentData() != model.style.filename:
             raise ValueError("Original style picker did not select the comparison preset")
         model.fixed_seed, model.seed = True, 42
+        combo = widget.style_select._combo
+        from ai_diffusion.ui import theme
+        icon_names = [p.stem.removesuffix("-dark") for p in (REF / "ai_diffusion/icons").glob("sd-version-*-dark.svg")]
+        icons = {name:theme.icon(name).pixmap(16,16).toImage() for name in [*icon_names,"warning"]}
+        rows = []
+        for i in range(combo.count()):
+            if not combo.itemData(i):
+                rows.append(None)
+                continue
+            image = combo.itemIcon(i).pixmap(16,16).toImage()
+            name = next(name for name, rendered in icons.items() if rendered == image)
+            rows.append([combo.itemData(i), combo.itemText(i), name])
+        (PREVIEW / "styles.json").write_text(json.dumps(rows, ensure_ascii=False), "utf-8")
+        widget.show()
+        for width in widths:
+            widget.resize(width,240)
+            qt.processEvents()
+            combo.showPopup()
+            qt.processEvents()
+            if not combo.view().window().grab().save(str(PREVIEW / f"styles-{width}.png")):
+                raise OSError("Writing original style picker screenshot failed")
+            combo.hidePopup()
+        prompt = widget.region_prompt._prompt
+        spacing = QFontMetrics(prompt.positive.document().defaultFont()).lineSpacing()
+        prompt.positive.handle_dragged.emit(4 * spacing + 5)
+        settings.show_negative_prompt = True
+        qt.processEvents()
+        if prompt.positive.line_count != 4 or not prompt.negative.is_resizable:
+            raise ValueError("Original prompt controls did not resize")
+        (PREVIEW / "prompts.json").write_text(json.dumps({
+            "lines":prompt.positive.line_count, "lineSpacing":spacing,
+            "positive":prompt.positive.height(), "negative":prompt.negative.height()}), "utf-8")
+        for width in widths:
+            widget.resize(width,240)
+            qt.processEvents()
+            if not widget.grab().save(str(PREVIEW / f"prompts-{width}.png")):
+                raise OSError("Writing original prompt screenshot failed")
+        settings.show_negative_prompt = False
+        settings.prompt_line_count = 2
+        widget.hide()
         for name, panel, height in [("generation",widget,240),("queue",widget.queue_button._popup,0),
                                     ("upscale",upscale,360)]:
             if name == "upscale":

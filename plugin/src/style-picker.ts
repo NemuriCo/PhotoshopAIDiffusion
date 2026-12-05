@@ -1,0 +1,110 @@
+export type PickerStyle = {id:string; name:string; icon:string};
+
+const element = (id:string) => document.getElementById(id)!;
+const storageKey = "krita.recentStyles";
+
+export class StylePicker {
+  private button = element("style") as HTMLButtonElement;
+  private menu = element("styleMenu");
+  private styles: PickerStyle[] = [];
+  private recent: string[] = [];
+  private limit = 0;
+  private defaultId = "";
+  private unavailableInitial?: PickerStyle;
+  private current = "";
+  private doc?: number;
+  private selections = new Map<number,string>();
+  get value() { return this.current; }
+
+  constructor(private changed:()=>void) {
+    this.button.addEventListener("click", () => this.toggle(this.menu.style.display !== "flex"));
+    document.addEventListener("pointerdown", event => {
+      if (this.menu.style.display === "flex" && !element("stylePicker").contains(event.target as Node)) this.toggle(false);
+    });
+    element("stylePicker").addEventListener("keydown", event => {
+      const items = Array.from(this.menu.querySelectorAll("button"));
+      if (event.key === "Escape") { this.toggle(false); this.button.focus(); }
+      else if ((event.key === "ArrowDown" || event.key === "ArrowUp") && items.length) {
+        event.preventDefault();
+        const index = items.indexOf(event.target as HTMLButtonElement);
+        this.toggle(true);
+        const next = index < 0 ? items.find(item => item.getAttribute("data-style-id") === this.value) :
+          items[(index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length];
+        (next || items[0])?.focus();
+      }
+    });
+  }
+  private toggle(open:boolean) {
+    this.menu.style.display = open ? "flex" : "none";
+    this.button.setAttribute("aria-expanded",String(open));
+  }
+  unavailable(label:string) {
+    this.styles = []; this.current = ""; this.button.disabled = true;
+    element("styleLabel").textContent = label;
+    element("styleIcon").style.display = "none";
+    this.menu.innerHTML = ""; this.toggle(false);
+  }
+  load(styles:PickerStyle[], defaults:string[], limit:number, initial:PickerStyle, preferred?:string) {
+    this.unavailableInitial = styles.some(s=>s.id===initial.id) ? undefined : initial;
+    this.styles = styles; this.limit = limit;
+    this.defaultId = this.unavailableInitial ? styles[0]?.id || "" : initial.id;
+    let recent:unknown = defaults;
+    try {
+      const saved = typeof localStorage === "undefined" ? null : localStorage.getItem(storageKey);
+      if (saved) recent = JSON.parse(saved);
+    } catch (error) { console.warn("Recent Styles",error); }
+    this.recent = (Array.isArray(recent) && recent.every(id => typeof id === "string") ? recent : defaults).slice(0,limit);
+    this.select(preferred || (this.doc === undefined ? "" : this.selections.get(this.doc)) || this.defaultId);
+  }
+  setDocument(id:number|undefined) {
+    if (id === this.doc) return;
+    this.doc = id; this.toggle(false);
+    if (this.styles.length) this.select(id === undefined ? this.defaultId : this.selections.get(id) || this.defaultId);
+  }
+  private select(id:string) {
+    const selected = (this.unavailableInitial?.id === id ? this.unavailableInitial : this.styles.find(s=>s.id===id))
+      || this.styles.find(s=>s.id===this.defaultId) || this.styles[0];
+    if (!selected) return;
+    this.current = selected.id;
+    if (this.doc !== undefined) this.selections.set(this.doc,selected.id);
+    this.button.disabled = false;
+    this.draw(selected);
+  }
+  used(id:string) {
+    if (!this.limit || !this.styles.some(style => style.id === id)) return;
+    this.recent = [id,...this.recent.filter(previous=>previous!==id)].slice(0,this.limit);
+    try {
+      if (typeof localStorage !== "undefined") localStorage.setItem(storageKey,JSON.stringify(this.recent));
+    } catch (error) { console.warn("Recent Styles",error); }
+    if (this.current !== this.unavailableInitial?.id) this.unavailableInitial = undefined;
+    const selected = this.styles.find(style=>style.id===this.current);
+    if (selected) this.draw(selected);
+  }
+  private draw(selected:PickerStyle) {
+    const label = (s:PickerStyle) => s.name + (s === this.unavailableInitial || this.recent.includes(s.id) ? " ★" : "");
+    const icon = (s:PickerStyle) => "assets/"+s.icon+"-dark.svg";
+    element("styleIcon").setAttribute("src",icon(selected));
+    element("styleIcon").style.display = "block";
+    element("styleLabel").textContent = label(selected);
+    this.button.setAttribute("data-selected-style",selected.id);
+    this.menu.innerHTML = "";
+    const recent = this.recent.map(id=>this.styles.find(s=>s.id===id)).filter((s):s is PickerStyle=>!!s);
+    if (this.unavailableInitial) recent.unshift(this.unavailableInitial);
+    const remaining = this.styles.filter(s=>!this.recent.includes(s.id));
+    for (const s of [...recent,...remaining]) {
+      if (recent.length && s === remaining[0]) {
+        const separator = document.createElement("div"); separator.setAttribute("role","separator"); this.menu.appendChild(separator);
+      }
+      const item = document.createElement("button");
+      item.setAttribute("role","option"); item.setAttribute("data-style-id",s.id);
+      item.setAttribute("aria-selected",String(s.id === selected.id));
+      const img = document.createElement("img"); img.setAttribute("src",icon(s)); img.setAttribute("alt","");
+      const text = document.createElement("span"); text.textContent = label(s);
+      item.appendChild(img); item.appendChild(text);
+      item.addEventListener("click",() => {
+        this.select(s.id); this.toggle(false); this.button.focus(); this.changed();
+      });
+      this.menu.appendChild(item);
+    }
+  }
+}

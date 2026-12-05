@@ -12,6 +12,7 @@ class Element {
   addEventListener(event, fn) { this.handlers[event] = fn; }
   setAttribute(key, value) { this[key] = value; }
   removeAttribute(key) { delete this[key]; }
+  focus() {}
 }
 test("offline startup, reconnect and style changes work without requesting PNG folder access", async () => {
   const html = readFileSync("dist/plugin/index.html", "utf8");
@@ -20,9 +21,10 @@ test("offline startup, reconnect and style changes work without requesting PNG f
     getElementById: id => elements[id], createElement: () => new Element()
   });
   const host = {app: {version: "24.7", documents: {length: 0}}, action: {}};
-  const catalog = {generation_modes:true,queue:true, models: ["a", "b"], loras: [], upscalers: ["real-upscaler.pth"], styles: [
-    {id: "one", name: "One", sampler: "euler", scheduler: "normal", steps: 10, cfg: 4, controls:{reference:{supported:true}}},
-    {id: "two", name: "Two", sampler: "dpmpp_2m", scheduler: "karras", steps: 20, cfg: 7, controls:{reference:{supported:true}}}
+  const catalog = {generation_modes:true,queue:true,recentStyles:["two"],recentStylesCount:4,initialStyle:{id:"one",name:"One",icon:"sd-version-xl"},
+    models: ["a", "b"], loras: [], upscalers: ["real-upscaler.pth"], styles: [
+    {id: "one", icon:"sd-version-xl", name: "One", sampler: "euler", scheduler: "normal", steps: 10, cfg: 4, controls:{reference:{supported:true}}},
+    {id: "two", icon:"sd-version-flux-2", name: "Two", sampler: "dpmpp_2m", scheduler: "karras", steps: 20, cfg: 7, controls:{reference:{supported:true}}}
   ]};
   const calls = [];
   let offline = true;
@@ -47,6 +49,12 @@ test("offline startup, reconnect and style changes work without requesting PNG f
     "./png-host.js": {chooseExchange: () => assert.fail("PNG access requested during connection")},
     "./style-editor.js": styleEditor, "./upscale.js": upscale
   };
+  const picker = {};
+  runInNewContext(readFileSync("dist/plugin/style-picker.js","utf8"),{document,exports:picker});
+  modules["./style-picker.js"] = picker;
+  const prompt = {};
+  runInNewContext(readFileSync("dist/plugin/prompt.js","utf8"),{document,exports:prompt});
+  modules["./prompt.js"] = prompt;
   const layerTools = {};
   runInNewContext(readFileSync("dist/plugin/conditioning.js", "utf8"), {document, exports: layerTools, require: id => modules[id]});
   modules["./conditioning.js"] = layerTools;
@@ -64,10 +72,12 @@ test("offline startup, reconnect and style changes work without requesting PNG f
   offline = false;
   await elements.connect.handlers.click();
   assert.deepEqual(calls, ["/health", "/health", "/connect", "/jobs"]);
-  assert.deepEqual(elements.style.children.map(o => o.value), ["one", "two"]);
+  assert.deepEqual(elements.styleMenu.children.map(o => o["data-style-id"] || o.role), ["two","separator","one"]);
   assert.match(elements.sampling.textContent, /euler/);
-  elements.style.value = "two";
-  elements.style.handlers.change();
+  elements.style.handlers.click();
+  elements.styleMenu.children[0].handlers.click();
+  assert.equal(elements.styleLabel.textContent,"Two ★");
+  assert.equal(elements.styleIcon.src,"assets/sd-version-flux-2-dark.svg");
   assert.match(elements.sampling.textContent, /dpmpp_2m.*20.*CFG 7/);
   assert.equal(elements.generate.disabled, true); // no host document
   elements.workspace.handlers.click();
@@ -81,6 +91,55 @@ test("offline startup, reconnect and style changes work without requesting PNG f
   elements.refineUpscale.handlers.change();
   assert.equal(elements.tileOptions.style.display, "flex");
   assert.equal(elements.generateLabel.textContent, "放大");
+});
+
+test("styles follow the active document and recent stars follow accepted work", () => {
+  const nodes = Object.fromEntries(["style","stylePicker","styleMenu","styleIcon","styleLabel"].map(id=>[id,new Element()]));
+  const document = Object.assign(new Element(),{getElementById:id=>nodes[id],createElement:()=>new Element()});
+  const values = new Map(), exports = {};
+  const localStorage = {getItem:key=>values.get(key) ?? null,setItem:(key,value)=>values.set(key,value)};
+  runInNewContext(readFileSync("dist/plugin/style-picker.js","utf8"),{document,exports,localStorage});
+  const picker = new exports.StylePicker(()=>{});
+  const styles = ["one","two","three"].map(id=>({id,name:id,icon:"sd-version-xl"}));
+  const missing = {id:"missing",name:"Missing",icon:"warning"};
+  picker.setDocument(12);
+  picker.load(styles,["two"],2,missing);
+  const choose = id => nodes.styleMenu.children.find(row=>row["data-style-id"]===id).handlers.click();
+  assert.equal(nodes.styleMenu.children[0]["data-style-id"],"missing");
+  choose("three");
+  picker.setDocument(15);
+  assert.equal(picker.value,"one");
+  choose("two");
+  picker.setDocument(12);
+  assert.equal(picker.value,"three");
+  assert.equal(nodes.styleLabel.textContent,"three");
+  picker.used("three");
+  assert.equal(nodes.styleLabel.textContent,"three ★");
+  assert.deepEqual(JSON.parse(values.get("krita.recentStyles")),["three","two"]);
+  assert.deepEqual(nodes.styleMenu.children.map(row=>row["data-style-id"] || row.role),["three","two","separator","one"]);
+});
+
+test("prompt resize retains text, uses the last visible editor and honors Shift+Enter", () => {
+  const nodes = Object.fromEntries(["positive","negative","positiveField","negativeField","promptGrip","showNegative"].map(id=>[id,new Element()]));
+  const document = Object.assign(new Element(),{getElementById:id=>nodes[id]});
+  const exports = {};
+  runInNewContext(readFileSync("dist/plugin/prompt.js","utf8"),{document,exports});
+  let activations = 0;
+  exports.bindPrompt(()=>activations++);
+  nodes.positive.value = "海岸";
+  assert.equal(nodes.positive.style.height,"44px");
+  nodes.promptGrip.handlers.pointerdown({button:0,pointerId:5,clientY:40,preventDefault() {}});
+  document.handlers.pointermove({pointerId:4,clientY:74});
+  assert.equal(nodes.positive.style.height,"44px");
+  document.handlers.pointermove({pointerId:5,clientY:74});
+  document.handlers.pointerup({pointerId:5});
+  assert.equal(nodes.positive.style.height,"78px");
+  assert.equal(nodes.positive.value,"海岸");
+  nodes.showNegative.checked = true; nodes.showNegative.handlers.change();
+  assert.equal(nodes.negativeField.children.at(-1),nodes.promptGrip);
+  nodes.negative.handlers.keydown({key:"Enter",shiftKey:true,isComposing:true});
+  nodes.positive.handlers.keydown({key:"Enter",shiftKey:true,preventDefault() {}});
+  assert.equal(activations,1);
 });
 
 test("queue settings keep the original Chinese entries and replacement is document-scoped", () => {

@@ -2,6 +2,8 @@ import { apply, inverseBounds, MaskPlan, capture, Capture, frameBounds, imagingA
 import { applyPng, capturePng, chooseExchange, openUpscaledPng, PngHost } from "./png-host.js";
 import { bindUpscale, inUpscale, loadUpscalers, updateUpscale, upscaleLabels, upscaleSettings, upscaleStrength } from "./upscale.js";
 import { bindStyleEditor } from "./style-editor.js";
+import { PickerStyle, StylePicker } from "./style-picker.js";
+import { bindPrompt } from "./prompt.js";
 import { ConditioningLayers, Modes } from "./conditioning.js";
 import { GenerationModes, ModeStyle } from "./generation.js";
 import { QueueOptions } from "./queue.js";
@@ -14,13 +16,13 @@ const translations = require("./zh-cn.json").translations;
 let nativePixels = true;
 try { imagingAPI(host); } catch { nativePixels = false; }
 const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
-const style = el<HTMLSelectElement>("style"), source = el<HTMLSelectElement>("source");
+const style = new StylePicker(controls), source = el<HTMLSelectElement>("source");
 const lang = el<HTMLSelectElement>("lang");
 const strength = el<HTMLElement & { value: number }>("strength");
 const generate = el<HTMLButtonElement>("generate"), connect = el<HTMLButtonElement>("connect");
 const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 let busy = false;
-type Preset = ModeStyle & { id: string; name: string; checkpoint: string; sampler: string; scheduler: string; steps: number; cfg: number; edit: boolean; unblur: boolean; controls: Modes };
+type Preset = ModeStyle & PickerStyle & { checkpoint: string; sampler: string; scheduler: string; steps: number; cfg: number; edit: boolean; unblur: boolean; controls: Modes };
 let presets: Preset[] = [];
 let link: "untried" | "bridge" | "catalog" | "offline" | "comfyError" = "untried";
 let modelCount = 0, loraCount = 0;
@@ -87,7 +89,8 @@ function controls() {
   const comfyState = link === "catalog" ? available : link === "comfyError" ? offline : unknown;
   el("connection").textContent = "Bridge: " + bridgeState + " · ComfyUI: " + comfyState +
     (link === "catalog" ? "\n" + modelCount + tr(" 个模型", " models") + " · " + loraCount + " LoRA · " + presets.length + tr(" 个风格", " styles") : "");
-  el("documentState").textContent = documentError || (documentId ? "" : tr("请打开 Photoshop 文档", "Open a Photoshop document"));
+  el("documentState").textContent = documentError || (!documentId ? tr("请打开 Photoshop 文档", "Open a Photoshop document") :
+    link === "catalog" && style.value && !preset ? tr("所选风格的模型不可用", "Style checkpoint is unavailable") : "");
 }
 function labels() {
   upscaleLabels(tr);
@@ -103,9 +106,7 @@ function labels() {
   el<HTMLTextAreaElement>("negative").placeholder = tr("描述你想避免的内容。", "Describe content you want to avoid.");
   el("strengthLabel").textContent = tr("强度", "Strength");
   if (!presets.length) {
-    style.innerHTML = "";
-    option(style, "", link === "catalog" ? tr("没有匹配的风格", "No matching styles") : tr("连接后读取风格", "Connect to load styles"));
-    style.disabled = true;
+    style.unavailable(link === "catalog" ? tr("没有匹配的风格", "No matching styles") : tr("连接后读取风格", "Connect to load styles"));
   }
   controls();
 }
@@ -173,6 +174,7 @@ function scheduleDocumentRefresh() {
     if (revision !== documentRevision) return;
     documentId = id; selectionMode = selection; documentError = error;
     documentWidth = width; documentHeight = height;
+    style.setDocument(id);
     conditioning.setDocument(id);
     const preview = el<HTMLImageElement>("preview");
     preview.style.display = pending && pending.preview && pending.frame.id === id ? "block" : "none";
@@ -226,6 +228,7 @@ async function syncHistory() {
 }
 
 function connectPanel(preferred?: string) { return run(async () => {
+  const origin = documentId;
   const old = preferred || style.value;
   presets = [];
   link = "untried";
@@ -241,10 +244,12 @@ function connectPanel(preferred?: string) { return run(async () => {
   }
   link = "bridge"; controls();
   say(tr("正在检查 ComfyUI 节点、模型和风格…", "Checking ComfyUI nodes, models and styles…"));
-  let data: {styles: Preset[]; models: string[]; loras: string[]; upscalers: string[]};
+  let data: {styles: Preset[]; models: string[]; loras: string[]; upscalers: string[];
+    recentStyles:string[]; recentStylesCount:number; initialStyle:PickerStyle};
   try {
     data = await (await api("/connect", "POST")).json();
-    if (!("generation_modes" in data) || !Array.isArray(data.upscalers) || !data.styles.every(s => s.controls?.reference))
+    if (!("generation_modes" in data) || !data.initialStyle?.id || !Array.isArray(data.recentStyles) || !Array.isArray(data.upscalers)
+        || !data.styles.every(s => s.controls?.reference && s.icon))
       throw new Error(tr("请重启项目的新版 Bridge", "Restart the updated project Bridge"));
   } catch (e) {
     link = "comfyError";
@@ -253,10 +258,7 @@ function connectPanel(preferred?: string) { return run(async () => {
   }
   link = "catalog"; presets = data.styles; modelCount = data.models.length; loraCount = data.loras.length;
   loadUpscalers(data.upscalers, tr);
-  style.innerHTML = "";
-  for (const s of presets) option(style, s.id, s.name);
-  if (presets.length) style.setAttribute("value", presets.some(s => s.id === old) ? old : presets[0]!.id);
-  style.disabled = !presets.length;
+  style.load(presets,data.recentStyles,data.recentStylesCount,data.initialStyle,origin === documentId ? old : undefined);
   labels();
   await syncHistory();
   for (const item of outstanding.values()) watch(item);
@@ -269,11 +271,8 @@ el("workspaceSettings").addEventListener("click", () => {
 el("settingsToggle").addEventListener("click", () => {
   const p = el("preferences"); p.style.display = p.style.display === "block" ? "none" : "block";
 });
-el("showNegative").addEventListener("change", () => {
-  el("negative").style.display = el<HTMLInputElement>("showNegative").checked ? "block" : "none";
-});
+bindPrompt(() => { if (!inUpscale() && !generate.disabled) void run(() => submitJob()); });
 bindStyleEditor(el("editStyles"), el("styleEditor"), api, tr, () => style.value, connectPanel);
-style.addEventListener("change", controls);
 bindUpscale(controls);
 async function submitJob(preprocessor?: {mode: string; bind: (id: number) => void; fromRegions?: boolean}, replace = false) {
   const upscale = !preprocessor && inUpscale() ? upscaleSettings() : undefined;
@@ -356,6 +355,7 @@ async function submitJob(preprocessor?: {mode: string; bind: (id: number) => voi
     watch(item);
   }
   say(tr("已加入队列", "Queued") + " · " + jobs.length);
+  if (!preprocessor && jobs.length) style.used(styleId);
 }
 generate.addEventListener("click", event => run(() => submitJob(undefined, event.ctrlKey)));
 el("apply").addEventListener("click", () => run(async () => {

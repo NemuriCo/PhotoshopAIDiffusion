@@ -77,6 +77,16 @@ class DevTools:
             raise ValueError(data["exceptionDetails"])
         return data["result"].get("value")
 
+    async def click_visible(self, selector):
+        point = await self.evaluate(f"""(() => {{
+          const el = document.querySelector({json.dumps(selector)});
+          const r = el.getBoundingClientRect(), x = r.left+r.width/2, y = r.top+r.height/2;
+          if (!el.contains(document.elementFromPoint(x,y))) throw Error('Control is obscured');
+          return {{x,y}};
+        }})()""")
+        for kind in ("mousePressed","mouseReleased"):
+            await self.call("Input.dispatchMouseEvent", type=kind,button="left",clickCount=1,**point)
+
 
 async def compare(widths, versions):
     subprocess.run([sys.executable, "-B", str(ROOT / "scripts/capture_krita_ui.py"), *map(str,widths)],check=True)
@@ -150,12 +160,23 @@ async def compare(widths, versions):
                         await dev.evaluate("""(async () => {
                           const el = id => document.getElementById(id);
                           el('lang').value='zh'; el('lang').dispatchEvent(new Event('change'));
-                          if (!el('style').value && !el('connect').disabled) el('connect').click();
+                          if (!el('styleMenu') && !el('style').value && !el('connect').disabled) el('connect').click();
                         })()""")
+                        style_picker = "style-picker.js" in files
+                        selector = f'#styleMenu [data-style-id="{STYLE}"]'
+                        ready = (f"!!document.querySelector('{selector}')" if style_picker else
+                                 f"Array.from(document.getElementById('style').options).some(o => o.value === '{STYLE}')")
                         async with asyncio.timeout(10):
-                            while not await dev.evaluate(f"Array.from(document.getElementById('style').options).some(o => o.value === '{STYLE}')"):
+                            while not await dev.evaluate(ready):
                                 await asyncio.sleep(.1)
-                        await dev.evaluate(f"document.getElementById('style').value='{STYLE}';document.getElementById('style').dispatchEvent(new Event('change'))")
+                        if style_picker:
+                            async with asyncio.timeout(8):
+                                while not await dev.evaluate("!document.getElementById('generate').disabled"):
+                                    await asyncio.sleep(.05)
+                            await dev.click_visible("#style")
+                            await dev.click_visible(selector)
+                        else:
+                            await dev.evaluate(f"document.getElementById('style').value='{STYLE}';document.getElementById('style').dispatchEvent(new Event('change'))")
                         if "generation.js" in files:
                             async with asyncio.timeout(8):
                                 while not await dev.evaluate("!document.getElementById('generate').disabled"):
@@ -165,6 +186,10 @@ async def compare(widths, versions):
                             raise ValueError("Unexpected linked output directory")
                         directory.mkdir(parents=True,exist_ok=True)
                         scenes = ["generation"]
+                        if style_picker:
+                            scenes.append("styles")
+                        if "prompt.js" in files:
+                            scenes.append("prompts")
                         if "queue.js" in files:
                             scenes.append("queue")
                         if "upscale.js" in files:
@@ -172,6 +197,34 @@ async def compare(widths, versions):
                         if "generation.js" in files:
                             scenes.extend(["modes", "custom"])
                         for scene in scenes:
+                            if scene == "prompts":
+                                prompt_ref = json.loads((WORK / "krita-1.53.0/prompts.json").read_text("utf-8"))
+                                point = await dev.evaluate("""(() => {
+                                  const r=document.getElementById('promptGrip').getBoundingClientRect();
+                                  return {x:r.left+r.width/2,y:r.top+r.height/2};
+                                })()""")
+                                await dev.call("Input.dispatchMouseEvent",type="mousePressed",button="left",clickCount=1,**point)
+                                point["y"] += 2 * prompt_ref["lineSpacing"]
+                                await dev.call("Input.dispatchMouseEvent",type="mouseMoved",buttons=1,**point)
+                                await dev.call("Input.dispatchMouseEvent",type="mouseReleased",button="left",**point)
+                                await dev.evaluate("document.getElementById('settingsToggle').click()")
+                                await dev.click_visible("#showNegative")
+                                await dev.evaluate("document.getElementById('settingsToggle').click()")
+                                if not await dev.evaluate("""document.getElementById('promptGrip').getAttribute('aria-valuenow') === '4'
+                                         && document.getElementById('promptGrip').parentElement.id === 'negativeField'"""):
+                                    raise ValueError("Prompt drag or negative prompt switch failed")
+                                heights = await dev.evaluate("['positive','negative'].map(id=>document.getElementById(id).getBoundingClientRect().height)")
+                                if heights != [prompt_ref["positive"],prompt_ref["negative"]]:
+                                    raise ValueError(f"Prompt heights differ from Krita: {heights!r} / {prompt_ref!r}")
+                            if scene == "styles":
+                                await dev.evaluate("document.getElementById('style').click()")
+                                actual = await dev.evaluate("""Array.from(document.getElementById('styleMenu').children,
+                                  item => item.getAttribute('role') === 'separator' ? null : [
+                                    item.getAttribute('data-style-id'),item.textContent,
+                                    item.querySelector('img').getAttribute('src').slice(7,-9)])""")
+                                expected = json.loads((WORK / "krita-1.53.0/styles.json").read_text("utf-8"))
+                                if actual != expected:
+                                    raise ValueError(f"Style list differs from Krita: {actual!r} / {expected!r}")
                             if scene == "modes":
                                 await dev.evaluate("""(async () => {
                                   const el = id => document.getElementById(id);
@@ -217,7 +270,7 @@ async def compare(widths, versions):
                                 })()""")
                             references = {width:QImage(str(WORK / "krita-1.53.0" / f"{scene}-{width}.png"))
                                           for width in widths}
-                            if "generation.js" in files:
+                            if "generation.js" in files and scene != "styles":
                                 for ref in list(references.values()):
                                     if not ref.isNull():
                                         references.setdefault(ref.width(), ref)
@@ -226,21 +279,33 @@ async def compare(widths, versions):
                                     raise ValueError("Invalid original Qt capture")
                                 await dev.call("Emulation.setDeviceMetricsOverride",width=width,height=700,deviceScaleFactor=1,mobile=False)
                                 await dev.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
-                                selector = {"queue":"#queueOptions", "modes":"#modeMenu"}.get(scene, "body")
+                                selector = {"queue":"#queueOptions", "modes":"#modeMenu", "styles":"#styleMenu"}.get(scene, "body")
                                 state = await dev.evaluate(f"""(() => {{
                                   const rect = document.querySelector('{selector}').getBoundingClientRect();
                                   return {{top:Math.floor(rect.top),height:Math.ceil(rect.height),
-                                    overflow:document.documentElement.scrollWidth>innerWidth,
-                                    style:document.getElementById('style').value, action:document.getElementById('generate').textContent,
+                                    left:Math.floor(rect.left),width:Math.ceil(rect.width),overflow:document.documentElement.scrollWidth>innerWidth,
+                                    style:document.getElementById('style').getAttribute('data-selected-style') || document.getElementById('style').value, action:document.getElementById('generate').textContent,
                                     enabled:!document.getElementById('generate').disabled}};
                                 }})()""")
                                 if state["style"] != STYLE or not state["action"] or state["height"] < 25:
                                     raise ValueError(f"Panel did not reach comparison state: {state}")
+                                if style_picker and (state["overflow"] or not state["enabled"]):
+                                    raise ValueError(f"Panel overflows or primary action is unavailable: {state}")
                                 clip = dict(x=0,y=state["top"],width=width,height=min(700,max(100,state["height"])),scale=1)
+                                if scene == "styles":
+                                    clip.update(x=state["left"], width=state["width"])
                                 png = await dev.call("Page.captureScreenshot",format="png",clip=clip)
                                 output = directory / f"{scene}-{width}.png"
-                                compose(reference,base64.b64decode(png["data"]),version,width,output)
+                                compose(reference,base64.b64decode(png["data"]),version,clip["width"],output)
                                 print(version,scene,width,state,hashlib.sha256(archive.read_bytes()).hexdigest(),flush=True)
+                            if scene == "styles":
+                                await dev.evaluate("document.getElementById('style').click()")
+                            if scene == "prompts":
+                                await dev.evaluate("""(() => {
+                                  const el=id=>document.getElementById(id);
+                                  el('showNegative').click();
+                                  for (let i=0;i<2;i++) el('promptGrip').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp'}));
+                                })()""")
                     await socket.send_json(dict(id=dev.sequence+1,method="Browser.close"))
             finally:
                 try:

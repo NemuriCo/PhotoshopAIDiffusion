@@ -23,6 +23,16 @@ MAX_PIXELS = 8 * 1024 * 1024
 MAX_UPSCALED_PIXELS = 32 * 1024 * 1024
 
 
+def checkpoint_icon(arch):
+    if arch.is_flux2:
+        return "sd-version-flux-2"
+    if arch.is_qwen_like:
+        return "sd-version-qwen"
+    versions = dict(sd15="15", sdxl="xl", sd3="3", flux="flux", flux_k="flux-k", illu="illu",
+                    illu_v="illu-v", chroma="chroma", zimage="z-image", anima="anima", ernie="ernie", krea2="krea2")
+    return "sd-version-" + versions[arch.name] if arch.name in versions else "warning"
+
+
 def available_upscalers(models):
     preferred = [m.value for m in (UpscalerName.default, UpscalerName.fast_4x, UpscalerName.quality,
                                     UpscalerName.sharp)]
@@ -228,7 +238,7 @@ class Engine:
                 continue
             sampling = workflow.sampling_from_style(style, 1.0, False)
             arch = resolve_arch(style, self.client.models)
-            result.append({"id": style.filename, "name": style.name, "checkpoint": cp,
+            result.append({"id": style.filename, "name": style.name, "checkpoint": cp, "icon": checkpoint_icon(arch),
                            "sampler": sampling.sampler, "scheduler": sampling.scheduler,
                            "steps": sampling.total_steps, "cfg": sampling.cfg_scale, "edit": arch.is_edit,
                            "edit_style": (style.filename if arch.supports_edit else style.linked_edit_style),

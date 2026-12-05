@@ -1,0 +1,55 @@
+export function bindPrompt(activate:()=>void) {
+  const field = (id:string) => document.getElementById(id) as HTMLTextAreaElement;
+  const positive = field("positive"), negative = field("negative");
+  const grip = field("promptGrip"), showNegative = document.getElementById("showNegative") as HTMLInputElement;
+  const lineHeight = 17, maxLines = 40;
+  let lines = 2;
+  let drag: {id:number; y:number; lines:number} | undefined;
+  try {
+    const saved = typeof localStorage === "undefined" ? null : localStorage.getItem("krita.promptLineCount");
+    if (saved && Number.isInteger(Number(saved)) && Number(saved) >= 1 && Number(saved) <= maxLines) lines = Number(saved);
+  } catch (error) { console.warn("Prompt Line Count",error); }
+  function resize(count:number) {
+    lines = Math.max(1,Math.min(maxLines,count));
+    positive.style.height = (lines * lineHeight + 10) + "px";
+    grip.setAttribute("aria-valuenow",String(lines));
+  }
+  function save() {
+    try { if (typeof localStorage !== "undefined") localStorage.setItem("krita.promptLineCount",String(lines)); }
+    catch (error) { console.warn("Prompt Line Count",error); }
+  }
+  function placeGrip() {
+    field("positiveField").style.marginBottom = showNegative.checked ? "0px" : "4px";
+    field("negativeField").style.display = showNegative.checked ? "block" : "none";
+    field(showNegative.checked ? "negativeField" : "positiveField").appendChild(grip);
+  }
+  showNegative.addEventListener("change",() => { negative.value = ""; placeGrip(); });
+  grip.addEventListener("pointerdown",event => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    drag = {id:event.pointerId,y:event.clientY,lines};
+    grip.setPointerCapture?.(event.pointerId);
+  });
+  document.addEventListener("pointermove",event => {
+    if (drag && event.pointerId === drag.id) resize(drag.lines + Math.round((event.clientY-drag.y)/lineHeight));
+  });
+  const finish = (event:PointerEvent) => {
+    if (drag && drag.id === event.pointerId) { drag = undefined; save(); }
+  };
+  document.addEventListener("pointerup",finish);
+  document.addEventListener("pointercancel",finish);
+  grip.addEventListener("keydown",event => {
+    if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+      event.preventDefault(); resize(lines+(event.key === "ArrowUp" ? -1 : 1)); save();
+    }
+  });
+  for (const input of [positive,negative]) {
+    input.addEventListener("keydown",event => {
+      if (event.key === "Enter" && event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey && !event.isComposing) {
+        event.preventDefault(); activate();
+      }
+    });
+    input.addEventListener("blur",() => { input.scrollTop = 0; });
+  }
+  resize(lines); placeGrip();
+}

@@ -10,11 +10,13 @@ from pathlib import Path
 from aiohttp import web
 from PyQt5.QtCore import QCoreApplication
 
-from .engine import Engine, MAX_PIXELS, MAX_UPSCALED_PIXELS, available_upscalers, result_pixels
+from .engine import Engine, MAX_PIXELS, MAX_UPSCALED_PIXELS, available_upscalers, checkpoint_icon, result_pixels
 from .style_editor import describe, update_style
 from .conditioning import MAX_LAYER_BYTES, segmentation_image, split_layers
 from ai_diffusion.style import SamplerPresets, Styles
+from ai_diffusion.settings import settings
 from ai_diffusion.backend.api import InpaintContext, InpaintMode, WorkflowKind
+from ai_diffusion.backend.client import resolve_arch
 from ai_diffusion.model.selection import get_selection_modifiers
 from ai_diffusion.backend.resources import ControlMode
 from ai_diffusion.backend.resolution import compute_bounds
@@ -144,12 +146,16 @@ def application(engine):
     exchange.mkdir(exist_ok=True)
 
     async def health(request):
-        return web.json_response({"bridge": "0.6.0", "upstream": "1.53.0", "comfy": engine.url,
+        return web.json_response({"bridge": "0.7.0", "upstream": "1.53.0", "comfy": engine.url,
                                   "connected": engine.connected.is_set(), "exchange": str(exchange)})
 
     async def catalog(request):
         await engine.connect()
+        initial = Styles.list().default
         return web.json_response({"styles": engine.styles(), "comfy": engine.url, "queue": True, "generation_modes": True,
+                                  "recentStyles": settings.recent_styles, "recentStylesCount": settings.recent_styles_count,
+                                  "initialStyle": {"id":initial.filename, "name":initial.name,
+                                                   "icon":checkpoint_icon(resolve_arch(initial, engine.client.models))},
                                   "models": list(engine.client.models.checkpoints),
                                   "loras": list(engine.client.models.loras),
                                   "upscalers": available_upscalers(engine.client.models)})

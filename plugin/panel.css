@@ -48,3 +48,24 @@ footer { justify-content: space-between; margin-top: 12px; opacity: .85; }
 #modeMenu button:hover, #modeMenu button:focus { background-color: var(--uxp-host-border-color); }
 #modeMenu img { margin-right: 6px; }
 #mode { min-width: 22px; padding: 2px; }
+#stylePicker { flex: 1; min-width: 0; position: relative; }
+#style { display: flex; flex-direction: row; align-items: center; width: 100%; padding: 1px 5px; min-height: 24px; }
+#styleLabel { flex: 1; min-width: 0; text-align: left; margin: 0 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#styleMenu { position: absolute; top: 100%; left: 0; right: 0; z-index: 10; max-height: 260px; overflow-y: auto;
+  flex-direction: column; background-color: var(--uxp-host-background-color, #464646); border: 1px solid var(--uxp-host-border-color); }
+#styleMenu button { display: flex; flex-direction: row; align-items: center; justify-content: flex-start; flex-shrink: 0;
+  border: 0; border-radius: 0; background: transparent; padding: 1px 10px; margin: 0; min-height: 26px; text-align: left; }
+#styleMenu button[aria-selected=true] { background-color: var(--uxp-host-selection-color, #5a829e); }
+#styleMenu button:hover, #styleMenu button:focus { background-color: var(--uxp-host-border-color); }
+#styleMenu img { width: 16px; height: 16px; margin-right: 8px; }
+#styleMenu [role=separator] { height: 1px; flex-shrink: 0; background-color: var(--uxp-host-border-color); }
+#positiveField, #negativeField { position: relative; margin-bottom: 4px; }
+#positive, #negative { display: block; box-sizing: border-box; border-radius: 0; resize: none; margin: 0; min-height: 0; line-height: 17px; padding: 4px; }
+#positive { border: 0; background-color: var(--uxp-host-input-background-color, #383838); }
+#negative { height: 27px; background-color: rgba(255,0,0,.06); }
+#promptGrip { position: absolute; left: 50%; margin-left: -11px; bottom: 0; width: 22px; height: 8px; display: flex; align-items: flex-start; cursor: ns-resize; touch-action: none; }
+#promptGrip i { width: 2px; height: 2px; margin: 4px 0 0 1px; background-color: var(--uxp-host-text-color); opacity: .6; border-radius: 1px; }
+#promptGrip i:nth-child(even) { margin-top: 2px; }
+#toolbar > #workspace { width: 37px; height: 26px; padding: 0; flex-shrink: 0; display: flex; flex-direction: row;
+  align-items: center; justify-content: center; white-space: nowrap; }
+#toolbar > #mainStyleSlot, #styleRow > #settingsToggle { margin-right: 0; }
