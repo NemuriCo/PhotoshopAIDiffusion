@@ -170,7 +170,7 @@ def application(engine, exchange=None):
     exchange.mkdir(exist_ok=True)
 
     async def health(request):
-        return web.json_response({"bridge": "0.10.0", "upstream": "1.53.0", "comfy": engine.url,
+        return web.json_response({"bridge": "0.11.0", "upstream": "1.53.0", "comfy": engine.url,
                                   "connected": engine.connected.is_set(), "exchange": str(exchange)})
 
     async def catalog(request):
@@ -284,6 +284,18 @@ def application(engine, exchange=None):
                 image = item.graph_images[index]
             if image is None:
                 raise web.HTTPConflict(text=item.error or "Result not ready")
+            if output == "graph-png":
+                if item.graph_info is None:
+                    raise ValueError("需要自定义工作流结果")
+                size = Extent(int(request.query["width"]), int(request.query["height"]))
+                if min(size) < 1 or size.pixel_count > MAX_UPSCALED_PIXELS:
+                    raise ValueError("工作流输出画布尺寸无效")
+                canvas = Image.create(size, fill=0)
+                from ai_diffusion.image import Point
+                canvas.draw_image(image, Point(*item.graph_info["offset"]))
+                from PyQt5.QtGui import QColorSpace
+                canvas._qimage.setColorSpace(QColorSpace(QColorSpace.SRgb))
+                return web.Response(body=bytes(canvas.to_bytes()), content_type="image/png")
             if output == "preview":
                 preview = Image.scale(image, image.extent.scale_keep_aspect(thumb))
                 return web.Response(body=bytes(preview.to_bytes()), content_type="image/png")
@@ -400,7 +412,7 @@ def application(engine, exchange=None):
     app.router.add_get("/jobs", retained)
     app.router.add_get("/jobs/{id}", job)
     app.router.add_delete("/jobs/{id}", job)
-    app.router.add_get("/jobs/{id}/{output:preview|pixels|png|live-preview|live-png}", job)
+    app.router.add_get("/jobs/{id}/{output:preview|pixels|png|live-preview|live-png|graph-png}", job)
 
     async def lifecycle(app):
         qt = QCoreApplication.instance() or QCoreApplication([])

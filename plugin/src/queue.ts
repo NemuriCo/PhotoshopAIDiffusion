@@ -49,7 +49,6 @@ export class QueueOptions {
         ["cancelQueued","排队中","Queued"],["cancelAll","全部","All"]
       ] as const) input(element).textContent = tr(zh,en);
       input("randomSeed").title = tr("随机种子","Randomize seed");
-      input("queueToggle").title = tr("任务队列","Job Queue");
       const menu = input("enqueue"); menu.innerHTML = "";
       for (const [value,zh,en] of [["back","队尾","at the Back"],["front","队首","in Front (new jobs first)"],["replace","替换排队任务","Replace Queue"]]) {
         const option = document.createElement("option"); option.setAttribute("value",value!);
@@ -66,6 +65,11 @@ export class QueueOptions {
     const local = all.filter(item => item.frame.id === id);
     const running = local.some(item => item.state === "running");
     const queued = local.some(item => item.state === "queued");
+    const count = local.filter(item=>item.state==="queued").length;
+    const hint = [running ? tr("正在生成图像。","Generating image.") : "",
+      queued ? tr("{count} 个任务排队中。","{count} jobs queued.").replace("{count}",String(count)) : "",
+      running || queued ? tr("点击取消。","Click to cancel.") : tr("空闲","Idle.")].filter(Boolean).join(" ");
+    input("queueToggle").title = hint;
     input("queueCount").textContent = String(local.length);
     input("queueCounts").textContent = tr("任务数","Jobs") + "　" + tr("当前文档:","Document:") + " " + local.length + " · " + tr("总计:","Total:") + " " + all.length;
     input("queueIcon").setAttribute("src","assets/queue-" + (running ? "active" : queued ? "waiting" : "inactive") + "-dark.png");

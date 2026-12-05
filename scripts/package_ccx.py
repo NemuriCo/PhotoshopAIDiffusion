@@ -16,7 +16,7 @@ PACKAGES = ROOT / "dist/packages"
 # This panel's release inventory. Fail visibly if the build adds or loses a file.
 FILES = {
     "manifest.json", "index.html", "panel.css", "entry.js", "panel.js", "host.js", "prompt.js", "live.js",
-    "recording.js", "animation.js", "png-host.js", "conditioning.js", "zh-cn.json", "LICENSE", "NOTICE.md",
+    "recording.js", "animation.js", "graph.js", "graph-host.js", "png-host.js", "conditioning.js", "zh-cn.json", "LICENSE", "NOTICE.md",
     "style-editor.js", "style-picker.js", "upscale.js", "queue.js", "generation.js",
     *(f"assets/{name}-dark.png" for name in ICONS),
 }
@@ -44,7 +44,8 @@ def validate_build():
     host = manifest["host"]
     if not isinstance(host, dict) or (host["app"], host["minVersion"], host["data"]["apiVersion"]) != ("PS", "24.0.0", 2):
         raise ValueError("Expected a single Photoshop host, minimum 24.0.0, API v2")
-    permissions = {"network": {"domains": ["http://127.0.0.1:7823"]}, "localFileSystem": "request"}
+    permissions = {"network": {"domains": ["http://127.0.0.1:7823"]}, "localFileSystem": "request",
+                   "launchProcess":{"schemes":["http"]}}
     if manifest["requiredPermissions"] != permissions:
         raise ValueError("Review permissions before packaging")
     if manifest["main"] != "index.html" or not any(

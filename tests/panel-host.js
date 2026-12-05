@@ -5,8 +5,7 @@ const sleep = ms => new Promise(ok=>setTimeout(ok,ms));
 const el = id => document.getElementById(id);
 const readBridge = (url, options={}) => {
   const route = (options.method || "GET") + " " + url;
-  if (!["GET http://127.0.0.1:7823/health","POST http://127.0.0.1:7823/connect",
-        "GET http://127.0.0.1:7823/jobs"].includes(route)) throw Error("Unexpected panel request: "+route);
+  if (!Object.prototype.hasOwnProperty.call(config.catalogResponses,route)) throw Error("Unexpected panel request: "+route);
   result.requests.push(route);
   return Promise.resolve({ok:true,json:async()=>config.catalogResponses[route]});
 };
@@ -60,7 +59,26 @@ try {
     throw Error("宿主风格或强度点击未生效");
   el("strengthNumber").value="100";
   el("strengthNumber").dispatchEvent(new Event("change",{bubbles:true}));
-  if (config.scene!=="generation") {
+  if (config.scene==="graph") {
+    await click(el("workspace"));
+    await click(el("chooseGraph"));
+    const fields=()=>Array.from(el("graphParams").querySelectorAll("[data-graph-param]"));
+    for(let i=0;i<40 && !fields().length;i++) await sleep(100);
+    const steps=fields().find(p=>p.getAttribute("aria-label")==="Steps");
+    if(!steps)throw Error("未显示工作流参数："+status.textContent);
+    const up=steps.parentElement.querySelector(".stepButtons button");
+    await click(up); await click(up);
+    result.editedSteps=Number(steps.value);
+    if(result.editedSteps!==14)throw Error("工作流步进按钮未递增两次");
+    await click(el("graphParams").querySelector(".graphReset"));
+    result.parameters=Object.fromEntries(fields().map(p=>[p.getAttribute("data-graph-param"),p.value]));
+    if(Number(result.parameters["2. Detail/2. Steps"])!==12)throw Error("工作流默认步数未恢复");
+    await click(el("mode"));
+    result.actions=Array.from(el("graphModeMenu").children,b=>b.children[1].textContent);
+    if(result.actions.join("/")!=="生成/实时生成/生成动画" || el("graphModeMenu").style.display==="none")throw Error("生成菜单与原版不符");
+    await click(el("mode"));
+  }
+  if (config.scene==="animation" || config.scene==="frame") {
     await click(el("workspace"));
     await click(el("chooseAnimation"));
     result.batchCaption=el("batchCaption").textContent;
@@ -90,8 +108,12 @@ try {
   }
   await sleep(200);
   result.rects={};
-  const controls=["workspace","style","settingsToggle","positive","strength","strengthValue","addControl","generate","queueToggle","progress"];
-  controls.push(...(config.scene!=="generation"?["animationQuality","batchModeLabel","frameModeLabel"]:["addRegion","mode"]));
+  const controls=["workspace","generate","queueToggle","progress"];
+  if(config.scene==="graph") controls.push("workflow","importWorkflow","saveWorkflow","deleteWorkflow","openComfy","graphSettings","graphParams","mode");
+  else {
+    controls.push("style","settingsToggle","positive","strength","strengthValue","addControl");
+    controls.push(...(config.scene!=="generation"?["animationQuality","batchModeLabel","frameModeLabel"]:["addRegion","mode"]));
+  }
   if (config.scene==="frame") controls.push("animationTarget");
   for (const id of controls) {
     const r=el(id).getBoundingClientRect();

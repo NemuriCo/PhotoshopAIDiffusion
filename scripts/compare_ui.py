@@ -15,6 +15,7 @@ from aiohttp.test_utils import TestServer
 from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QColor, QFont, QFontDatabase, QGuiApplication, QImage, QPainter
 from check_ui_icons import toolbar_icons
+from graph_review import graph_responses
 import sys
 
 
@@ -117,6 +118,8 @@ async def compare(widths, versions):
             async with session.request(method, "http://127.0.0.1:7823"+path, headers={"X-Photoshop-AI":"1"}) as r:
                 r.raise_for_status()
                 responses[method+" "+path] = await r.json()
+        if any("graph.js" in files for _, files in sources.values()):
+            responses.update(graph_responses(responses["POST /connect"]["comfy"]))
         if not any(s["id"] == STYLE for s in responses["POST /connect"]["styles"]):
             raise ValueError("The baseline style is unavailable")
 
@@ -201,9 +204,37 @@ async def compare(widths, versions):
                             scenes.append("live")
                         if "animation.js" in files:
                             scenes.extend(["animation","frame"])
+                        if "graph.js" in files:
+                            scenes.append("graph")
                         measurements = {}
                         animation_geometry = {}
+                        graph_geometry = {}
                         for scene in scenes:
+                            if scene == "graph":
+                                await dev.click_visible("#workspace")
+                                await dev.click_visible("#chooseGraph")
+                                async with asyncio.timeout(8):
+                                    while not await dev.evaluate("!!document.querySelector('[data-graph-param]')"):
+                                        await asyncio.sleep(.05)
+                                expected = json.loads((WORK/"krita-1.53.0/graph.json").read_bytes())
+                                actual = await dev.evaluate("""(() => {
+                                  const el=id=>document.getElementById(id);
+                                  const fields=()=>Array.from(document.querySelectorAll('[data-graph-param]'));
+                                  const steps=fields().find(p=>p.getAttribute('aria-label')==='Steps');
+                                  const up=steps.parentElement.querySelector('.stepButtons button');
+                                  up.click(); up.click();
+                                  if(Number(steps.value)!==14) throw Error('工作流步数未递增至 14');
+                                  document.querySelector('.graphReset').click();
+                                  el('mode').click();
+                                  if (!el('graphModeMenu').getBoundingClientRect().height) throw Error('生成菜单未展开');
+                                  const actions=Array.from(el('graphModeMenu').children,b=>b.textContent);
+                                  el('mode').click();
+                                  return {workflow:el('workflow').selectedOptions[0].textContent,actions,
+                                    params:Object.fromEntries(fields().map(p=>[p.getAttribute('data-graph-param'),p.type==='number'?Number(p.value):p.value])),
+                                    tooltips:Object.fromEntries(['workspace','importWorkflow','saveWorkflow','deleteWorkflow','openComfy','graphSettings','queueToggle'].map(id=>[id,el(id).title]))};
+                                })()""")
+                                if actual != expected:
+                                    raise ValueError(f"工作流与原版不符：{actual} / {expected}")
                             if scene in ("animation","frame"):
                                 if scene=="animation":
                                     await dev.evaluate("""(() => {window.reviewAnimation=true;layer.name="Background";
@@ -389,7 +420,7 @@ async def compare(widths, versions):
                             for width, reference in references.items():
                                 if reference.isNull():
                                     raise ValueError("Invalid original Qt capture")
-                                same_height = scene in ("live","animation","frame") or (scene == "generation" and b'id="strengthHandle"' in files["index.html"])
+                                same_height = scene in ("graph","live","animation","frame") or (scene == "generation" and b'id="strengthHandle"' in files["index.html"])
                                 viewport_height = reference.height() if same_height else 700
                                 await dev.call("Emulation.setDeviceMetricsOverride",width=width,height=viewport_height,deviceScaleFactor=1,mobile=False)
                                 await dev.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
@@ -411,16 +442,19 @@ async def compare(widths, versions):
                                       .filter(e=>e.getBoundingClientRect().right>innerWidth+0.5)
                                       .map(e=>[e.id || e.tagName,Math.round(e.getBoundingClientRect().right)]).slice(0,12)""")
                                     raise ValueError(f"Panel overflows or primary action is unavailable: {state}; {outside}")
-                                if scene in ("animation","frame") and width==reference.width():
+                                if scene in ("graph","animation","frame") and width==reference.width():
                                     expected=json.loads((WORK/"krita-1.53.0"/f"{scene}-geometry-{width}.json").read_bytes())
                                     actual=await dev.evaluate(f"""Object.fromEntries({json.dumps(list(expected))}.map(id=>{{
                                         const r=document.getElementById(id).getBoundingClientRect(), x=Math.round(r.left), y=Math.round(r.top);
                                         return [id,[x,y,Math.round(r.right)-x,Math.round(r.bottom)-y]]
                                     }}))""")
+                                    if scene=="graph":
+                                        graph_geometry[width]={"krita":expected,"ccx":actual}
                                     if actual != expected:
                                         differences = {k:(v,actual[k]) for k,v in expected.items() if actual[k]!=v}
                                         raise ValueError(f"{scene} layout differs at {width}px: {differences}")
-                                    animation_geometry.setdefault(scene,{})[width]={"krita":expected,"ccx":actual}
+                                    if scene!="graph":
+                                        animation_geometry.setdefault(scene,{})[width]={"krita":expected,"ccx":actual}
                                 if scene == "generation" and b'id="strengthHandle"' in files["index.html"]:
                                     baseline = json.loads((WORK / "krita-1.53.0" / f"geometry-{width}.json").read_bytes())
                                     measured = await dev.evaluate(f"""Object.fromEntries({json.dumps(list(baseline))}.map(id => {{
@@ -468,6 +502,7 @@ async def compare(widths, versions):
                             report = {"version":version, "ccx_sha256":hashlib.sha256(archive.read_bytes()).hexdigest(),
                                       "geometry":measurements}
                             if animation_geometry: report["animation"]=animation_geometry
+                            if graph_geometry: report["graph"]=graph_geometry
                             (directory / "geometry.json").write_text(json.dumps(report,indent=2), "utf-8")
                     await socket.send_json(dict(id=dev.sequence+1,method="Browser.close"))
             finally:

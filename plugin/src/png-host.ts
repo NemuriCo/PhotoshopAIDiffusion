@@ -10,6 +10,7 @@ export type Folder = { nativePath: string; getEntry(name:string):Promise<Entry |
 type Uxp = { storage: { formats: { binary: symbol }; localFileSystem: { getFolder(): Promise<Folder | null> } } };
 declare function require(name: "uxp"): Uxp;
 type PngDoc = Host["app"]["activeDocument"] & {
+  resizeCanvas(width:number,height:number,anchor:string):Promise<void>;
   createLayerGroup(options:{name:string; fromLayers:Layer[]}):Promise<Layer>;
   bitsPerChannel: string; colorProfileName: string;
   saveAs: { png(file: Entry, options: object, asCopy: boolean): Promise<void>;
@@ -20,7 +21,7 @@ type PngDoc = Host["app"]["activeDocument"] & {
   layers: Layer[]; closeWithoutSaving(): Promise<void>;
 };
 export type PngHost = Host & {
-  constants: { BitsPerChannelType: { EIGHT: string } };
+  constants: { BitsPerChannelType: { EIGHT: string }; AnchorPosition:{TOPLEFT:string} };
   app: { activeDocument: PngDoc; open(entry: Entry): Promise<PngDoc> };
 };
 let folder: Folder | undefined;

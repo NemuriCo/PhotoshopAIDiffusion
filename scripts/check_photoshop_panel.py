@@ -17,6 +17,7 @@ from zipfile import ZipFile
 from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QColor, QFont, QFontDatabase, QGuiApplication, QImage, QPainter
 from check_ui_icons import toolbar_icons
+from graph_review import graph_responses
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -58,6 +59,12 @@ def publish(directory, archive, scene):
             raise ValueError("Native screenshot clipped the target layer selector")
     x, y = data["rects"]["workspace"][:2]
     y -= 3
+    if scene=="graph":
+        expected = json.loads((ROOT/".runtime/ui-review/krita-1.53.0/graph-geometry-360.json").read_bytes())
+        for key, rect in expected.items():
+            left, top, width, height = data["rects"][key]
+            if [left-x, top-y, width, height] != rect:
+                raise ValueError(f"工作流控件与原版坐标不符：{key}")
     height = min(original.height(), int(raw.height()/scale)-y)
     right = raw.copy(round(x*scale), round(y*scale), round(360*scale), round(height*scale))
     right = right.scaled(360, height, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
@@ -73,7 +80,9 @@ def publish(directory, archive, scene):
     painter.drawText(400, 46, "实机脚本窗口 · 按 360 逻辑像素对齐")
     painter.drawImage(20, 58, original.copy(0,0,360,height))
     painter.drawImage(400, 58, right)
-    painter.drawText(20, height+84, "两侧均选中 Digital Artwork，强度 100%。原始 Photoshop 窗口截图另存。")
+    caption = ("两侧均打开原版 workflow-custom 示例，参数已重置。" if scene=="graph"
+               else "两侧均选中 Digital Artwork，强度 100%。")
+    painter.drawText(20, height+84, caption+"原始 Photoshop 窗口截图另存。")
     painter.end()
     target = ROOT / "docs/ui" / data["version"]
     if target.resolve() != target or target.parent != ROOT/"docs/ui":
@@ -109,6 +118,12 @@ def main(scene):
             request = Request("http://127.0.0.1:7823"+path, method=method, headers={"X-Photoshop-AI":"1"})
             with urlopen(request, timeout=20) as response:
                 config["catalogResponses"][method+" "+request.full_url] = json.load(response)
+        if scene == "graph":
+            origin = "http://127.0.0.1:7823"
+            samples = graph_responses(config["catalogResponses"]["POST "+origin+"/connect"]["comfy"])
+            for route, value in samples.items():
+                method, path = route.split(" ")
+                config["catalogResponses"][method+" "+origin+path] = value
         if scene == "frame":
             exchange = (ROOT / ".runtime/exchange").resolve()
             if exchange.parent != ROOT / ".runtime":
@@ -147,5 +162,5 @@ def main(scene):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--scene", choices=["generation","animation","frame"], default="generation")
+    parser.add_argument("--scene", choices=["generation","animation","frame","graph"], default="generation")
     main(parser.parse_args().scene)

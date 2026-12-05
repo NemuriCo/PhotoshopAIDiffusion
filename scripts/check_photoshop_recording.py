@@ -18,7 +18,10 @@ def check(photoshop):
     version = json.loads((ROOT / "plugin/manifest.json").read_bytes())["version"]
     archive = ROOT / "dist/packages" / f"PhotoshopAIDiffusion-{version}.ccx"
     with ZipFile(archive) as package:
-        modules = {name: package.read(name).decode() for name in ("host.js","png-host.js","recording.js")}
+        names = ["host.js","png-host.js","recording.js"]
+        if "graph-host.js" in package.namelist():
+            names.extend(["animation.js","graph-host.js"])
+        modules = {name: package.read(name).decode() for name in names}
     runtime = ROOT / ".runtime"
     if runtime.resolve() != runtime:
         raise ValueError("Unexpected linked test directory")

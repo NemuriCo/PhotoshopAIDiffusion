@@ -33,7 +33,7 @@ export class GenerationModes {
   private open = false;
   private layers:ContextLayer[] = [];
   constructor(private tr:Translate, private changed:()=>void) {
-    field("mode").addEventListener("click",()=>{this.open=!this.open; this.changed();});
+    field("mode").addEventListener("click",()=>{if (field("workspace").value==="custom") return; this.open=!this.open; this.changed();});
     field("fillMethod").addEventListener("change",()=>{this.state.fill=field("fillMethod").value;});
     field("contextMethod").addEventListener("change",()=>{this.state.context=field("contextMethod").value;});
     field("seamless").addEventListener("change",()=>{this.state.seamless=field("seamless").checked;});

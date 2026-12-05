@@ -45,6 +45,10 @@ function mountPanel(host,fetch,overrides={}) {
   const animation={};
   runInNewContext(readFileSync("dist/plugin/animation.js","utf8"),{document,exports:animation,require:id=>modules[id]});
   modules["./animation.js"]=animation;
+  for(const name of ["graph","graph-host"]){
+    const module={};runInNewContext(readFileSync("dist/plugin/"+name+".js","utf8"),{document,exports:module,require:id=>modules[id],setTimeout,clearTimeout});
+    modules["./"+name+".js"]=module;
+  }
   const live = {};
   runInNewContext(readFileSync("dist/plugin/live.js","utf8"),{document,exports:live,setTimeout});
   modules["./live.js"] = live;
@@ -61,6 +65,37 @@ const catalog = {recording:true,live:true,generation_modes:true,queue:true,recen
     {id: "one", icon:"sd-version-xl", name: "One", sampler: "euler", scheduler: "normal", steps: 10, cfg: 4, controls:{reference:{supported:true}}},
     {id: "two", icon:"sd-version-flux-2", name: "Two", sampler: "dpmpp_2m", scheduler: "karras", steps: 20, cfg: 7, controls:{reference:{supported:true}}}
   ]};
+
+test("custom workspace opens the configured loopback ComfyUI only on a button click", async () => {
+  const boxes=new Map(), element=id=>{
+    if(!boxes.has(id)) boxes.set(id,new Element());
+    return boxes.get(id);
+  };
+  element("workspace").value="custom";
+  const opened=[], errors=[], module={};
+  const uxp={shell:{async openExternal(url){
+    opened.push(url);
+    element("workspace").value="generation";
+    refresh(url);
+    return "";
+  }}};
+  runInNewContext(readFileSync("dist/plugin/graph.js","utf8"),{exports:module,require:()=>uxp,
+    document:{getElementById:element,createElement:()=>new Element(),body:new Element()},setTimeout});
+  const graph=new module.GraphWorkspace(async path=>{
+    assert.equal(path,"/workflows");
+    return {json:async()=>[]};
+  },(zh,en)=>en,()=>{},s=>errors.push(s),()=>{},async()=>false);
+  const refresh=url=>graph.update(1,true,url,[],[],"zh",false,false);
+  for(const url of ["http://127.0.0.1.evil.invalid","http://localhost@remote.invalid","https://localhost","http://127.0.0.1:8188/path"]){
+    refresh(url); await wait(0);
+    element("openComfy").handlers.click(); await wait(0);
+  }
+  assert.equal(errors.length,4);
+  refresh("http://127.0.0.1:8188");
+  assert.deepEqual(opened,[]);
+  element("openComfy").handlers.click(); await wait(0);
+  assert.deepEqual(opened,["http://127.0.0.1:8188"]);
+});
 
 test("offline startup, reconnect and style changes work without requesting PNG folder access", async () => {
   const host = {app: {version: "24.7", documents: {length: 0}}, action: {}};

@@ -1,6 +1,8 @@
 import { Layer, apply, inverseBounds, MaskPlan, capture, Capture, frameBounds, imagingAPI, openUpscaledPixels, unpackPixels } from "./host.js";
 import { applyPng, capturePng, chooseExchange, openUpscaledPng, PngHost, readLayerPng } from "./png-host.js";
-import {AnimationWorkspace, FrameRequest, inAnimation} from "./animation.js";
+import {GraphWorkspace, GraphMode, inGraph} from "./graph.js";
+import {applyGraph, captureGraph, GraphOutput, packPixels} from "./graph-host.js";
+import {animationLayers, AnimationWorkspace, FrameRequest, inAnimation} from "./animation.js";
 import { bindUpscale, inUpscale, loadUpscalers, updateUpscale, upscaleLabels, upscaleSettings, upscaleStrength } from "./upscale.js";
 import { bindStyleEditor } from "./style-editor.js";
 import { PickerStyle, StylePicker } from "./style-picker.js";
@@ -33,6 +35,7 @@ let link: "untried" | "bridge" | "catalog" | "offline" | "comfyError" = "untried
 let modelCount = 0, loraCount = 0;
 let exchange = "";
 type ResultItem = { frame: Capture; id: string; name: string; state: string; preview: string; settings: string;
+  graph?: {output:GraphOutput;index:number;mode:GraphMode};
   upscale?: {width: number; height: number}; bindControl?: (id: number) => void };
 let pending: ResultItem | undefined;
 let history: ResultItem[] = [];
@@ -46,7 +49,24 @@ const say = (s: string) => { el("status").textContent = s; };
 const tr = (zh: string, en: string) => lang.value === "en" ? en : translations[en] || zh;
 const inLive = () => el<HTMLButtonElement>("workspace").value === "live";
 const animation = new AnimationWorkspace(host,api,tr,controls,say,pngUrl);
-let canAnimate=false;
+let canAnimate=false, canGraph=false, comfyUrl="";
+const graphResults=new Map<number,ResultItem>();
+let graphLiveDoc:number|undefined;
+async function confirmGraph(title:string,message:string) {
+  const dlg=document.createElement("dialog");
+  const p=document.createElement("p"); p.textContent=message; dlg.appendChild(p);
+  for(const [value,label] of [["no",tr("否","No")],["yes",tr("是","Yes")]] as const){
+    const b=document.createElement("button"); b.textContent=label; b.addEventListener("click",()=>dlg.close(value));dlg.appendChild(b);
+  }
+  document.body.appendChild(dlg);
+  try {return await (dlg as HTMLDialogElement & {uxpShowModal(o:object):Promise<string>}).uxpShowModal({title})==="yes";}
+  finally {dlg.remove();}
+}
+const graph=new GraphWorkspace(api,tr,controls,say,()=>{if(!generate.disabled)void run(primary);},confirmGraph);
+const graphLive=new LiveScheduler(()=>inGraph() && graph.mode==="live" && graph.valid && documentId===graphLiveDoc && link==="catalog" ?
+  JSON.stringify([documentId,graph.request,host.app.activeDocument.activeHistoryState?.id,documentRevision,
+    style.value,el<HTMLTextAreaElement>("positive").value,el<HTMLTextAreaElement>("negative").value]):undefined,
+  buildGraphPacket,async(packet,current)=>{if(current())await sendGraph(packet,current);},controls,say);
 const liveStrengths = new Map<number,number>();
 const liveResults = new Map<number,{id:string; frame:Capture; preview:string}>();
 let liveDocument:number|undefined;
@@ -349,6 +369,20 @@ function controls() {
       generate.disabled=true; el("documentState").textContent=tr("请重启项目的新版 Bridge","Restart the updated project Bridge");
     }
   } else generate.title="";
+  graph.update(documentId,link==="catalog" && canGraph,comfyUrl,presets,
+    inGraph() && documentId && host.app.documents.length ? animationLayers(host.app.activeDocument.layers).map(e=>({id:e.layer.id,name:e.layer.name})):[],
+    lang.value,graphLive.active,graphResults.has(documentId!));
+  if(graphLive.active && (!inGraph() || graph.mode!=="live" || documentId!==graphLiveDoc || !graph.valid))graphLive.stop();
+  if(inGraph()){
+    generate.disabled=busy || !documentId || !!documentError || !graph.valid;
+    if(!canGraph && link==="catalog")el("documentState").textContent=tr("请重启项目的新版 Bridge","Restart the updated project Bridge");
+    if(graph.mode==="live"){
+      const latest=graphResults.get(documentId!);
+      el("history").style.display="none";el("result").style.display="none";
+      el("preview").style.display=latest?"block":"none";
+      if(latest)el<HTMLImageElement>("preview").src=latest.preview;
+    }
+  }
 }
 async function readTargetPreview(id:number,layerId:number,path:number[],group:boolean) {
   const {frame}=await frameBounds(host,true);
@@ -498,7 +532,7 @@ async function awaitJob(item:ResultItem) {
     }
     if (item.frame.id === documentId && status.state !== "queued")
       el("progress").setAttribute("value", String(Math.round(status.progress * 100)));
-    if (status.state === "done") break;
+    if (status.state === "done") return status as typeof status & {workflow?:GraphOutput};
     if (item.frame.id === documentId && status.state === "running") say(tr("正在生成", "Generating"));
     controls();
     await delay(600);
@@ -525,11 +559,13 @@ async function observe(item:ResultItem) {
   await syncHistory();
 }
 async function syncHistory() {
-  const known = new Set([...history.map(i => i.id), ...outstanding.keys(), ...Array.from(liveResults.values(),r=>r.id)]);
+  const known = new Set([...history.map(i => i.id), ...outstanding.keys(), ...Array.from(liveResults.values(),r=>r.id),
+    ...Array.from(graphResults.values(),r=>r.id)]);
   const {ids} = await (await api("/jobs")).json() as {ids: string[]};
   const expired = (id: string) => known.has(id) && !ids.includes(id);
   history = history.filter(item => !expired(item.id));
   for (const [doc,item] of liveResults) if (expired(item.id)) liveResults.delete(doc);
+  for (const [doc,item] of graphResults) if (expired(item.id)) graphResults.delete(doc);
   for (const id of outstanding.keys()) if (expired(id)) outstanding.delete(id);
   if (pending && expired(pending.id)) clearResult();
   renderHistory();
@@ -553,7 +589,7 @@ function connectPanel(preferred?: string) { return run(async () => {
   link = "bridge"; controls();
   say(tr("正在检查 ComfyUI 节点、模型和风格…", "Checking ComfyUI nodes, models and styles…"));
   let data: {styles: Preset[]; models: string[]; loras: string[]; upscalers: string[];
-    recording?:boolean; animation_sampling?:boolean; recentStyles:string[]; recentStylesCount:number; initialStyle:PickerStyle};
+    recording?:boolean; animation_sampling?:boolean; custom_workflows?:boolean; comfy:string; recentStyles:string[]; recentStylesCount:number; initialStyle:PickerStyle};
   try {
     data = await (await api("/connect", "POST")).json();
     if (!("live" in data) || !("generation_modes" in data) || !data.initialStyle?.id || !Array.isArray(data.recentStyles) || !Array.isArray(data.upscalers)
@@ -564,6 +600,7 @@ function connectPanel(preferred?: string) { return run(async () => {
     el("preferences").style.display = "block";
     throw e;
   }
+  canGraph=data.custom_workflows===true;comfyUrl=data.comfy;
   canRecord = data.recording === true;
   canAnimate = data.animation_sampling === true;
   link = "catalog"; presets = data.styles; modelCount = data.models.length; loraCount = data.loras.length;
@@ -581,7 +618,7 @@ el("workspaceSettings").addEventListener("click", () => {
 el("settingsToggle").addEventListener("click", () => {
   const p = el("preferences"); p.style.display = p.style.display === "block" ? "none" : "block";
 });
-bindPrompt(() => { if (!inLive() && !inUpscale() && !generate.disabled) void run(()=>inAnimation()?submitAnimation():submitJob()); });
+bindPrompt(() => { if (!inLive() && !inUpscale() && !generate.disabled) void run(primary); });
 bindStyleEditor(el("editStyles"), el("styleEditor"), api, tr, () => style.value, connectPanel);
 bindUpscale(controls);
 type Preprocessor = {mode:string; bind:(id:number)=>void; fromRegions?:boolean};
@@ -650,22 +687,11 @@ async function buildPacket(preprocessor?:Preprocessor, replace = false, liveJob 
   const context = frame.context || frame.area;
   const attachments = useLayers ? await conditioning.capture(frame, nativePixels, fromRegions, wholeCanvas && !anim ? undefined : prompt) : [];
   const mask = frame.mask ? [frame.area.left-context.left, frame.area.top-context.top, frame.width, frame.height] : undefined;
-  const metadata = JSON.stringify({ width: context.right-context.left, height: context.bottom-context.top,
+  const metadata = { width: context.right-context.left, height: context.bottom-context.top,
     components: frame.components, encoding: frame.encoding, mask, mode, editing, animation_quality:anim?.quality, live:liveJob || undefined, live_region:liveRegion, custom:mode==='custom'?options.custom:undefined, selection_size:frame.selectionSize, style: styleId, prompt, upscale, ...queueSettings,
     preprocessor: fromRegions ? undefined : preprocessor?.mode, selection,
-    negative, strength: amount, layers: attachments.map(a => a.meta) });
-  // UXP versions without TextEncoder can still encode Unicode through URI encoding.
-  const utf8 = unescape(encodeURIComponent(metadata));
-  const pixelCount = frame.pixels?.length || 0;
-  if (utf8.length > 65536) throw new Error(tr("提示词和图层设置超过 64 KiB", "Prompts and layer settings exceed 64 KiB"));
-  const primarySize = 4 + utf8.length + pixelCount + (frame.mask?.length || 0);
-  const body = new Uint8Array(primarySize + attachments.reduce((sum, a) => sum + a.bytes.length, 0));
-  new DataView(body.buffer).setUint32(0, utf8.length);
-  for (let i = 0; i < utf8.length; i++) body[4 + i] = utf8.charCodeAt(i);
-  if (frame.pixels) body.set(frame.pixels, 4 + utf8.length);
-  if (frame.mask) body.set(frame.mask, 4 + utf8.length + pixelCount);
-  let offset = primarySize;
-  for (const a of attachments) { body.set(a.bytes, offset); offset += a.bytes.length; }
+    negative, strength: amount, layers: attachments.map(a => a.meta) };
+  const body=packPixels(metadata,frame,attachments);
   delete frame.pixels;
   if (frame.selectionSize) delete frame.mask;
   return {body,frame,location:JSON.stringify([frame.id,frame.docWidth,frame.docHeight,frame.area]),
@@ -728,11 +754,79 @@ async function submitAnimation() {
       }};
     });
 }
-generate.addEventListener("click", event => run(() => inAnimation()?submitAnimation():submitJob(undefined, event.ctrlKey)));
+async function buildGraphPacket() {
+  const spec=graph.request, def=graph.definition!, id=documentId!;
+  const prefs=queue.settings(id,spec.mode!=="live",[...outstanding.values()]);
+  if(spec.mode==="live")Object.assign(prefs,{seed:queue.liveSeed(id),batches:1,replace:[]});
+  const prompt=el<HTMLTextAreaElement>("positive").value, negative=el<HTMLTextAreaElement>("negative").value;
+  const settings={...prefs,style:style.value || "",strength:Number(strength.value)/100,prompt,negative};
+  const packet=await captureGraph(host,nativePixels,()=>chooseExchange(exchange),api,spec,def.parameters,!!def.selection,settings);
+  if(!inGraph() || documentId!==id || JSON.stringify(graph.request)!==JSON.stringify(spec))throw Error("读取期间工作流或文档已改变");
+  return {...packet,spec};
+}
+async function sendGraph(packet:Awaited<ReturnType<typeof buildGraphPacket>>,current?:()=>boolean) {
+  const receipt=await (await api("/jobs","POST",packet.body.buffer)).json() as {jobs:{id:string;seed:number|null}[]};
+  const observeGraph=async(id:string,seed:number|null)=>{
+    const {frame,spec}=packet, path="/jobs/"+id;
+    const item:ResultItem={id,frame,name:spec.id,state:"queued",preview:"",settings:[spec.id,JSON.stringify(spec.params),
+      tr("种子","Seed")+" "+seed].join(" · ")};
+    observing.add(id);outstanding.set(id,item);
+    try {
+      const output=(await awaitJob(item)).workflow;
+      if(!output)throw Error("服务未返回工作流结果");
+      if(current && !current()){await releaseLive(id);return;}
+      graph.output(frame.id,output.text);
+      const result:ResultItem[]=[];
+      for(const [index] of output.images.entries()){
+        const preview=pngUrl(await (await api(path+"/preview?index="+index)).arrayBuffer());
+        result.push({...item,preview,name:output.name,graph:{output,index,mode:spec.mode}});
+        if(current)break;
+      }
+      if(current){
+        if(!current()){await releaseLive(id);return;}
+        const previous=graphResults.get(frame.id);
+        if(result[0])graphResults.set(frame.id,result[0]);else graphResults.delete(frame.id);
+        if(previous)await releaseLive(previous.id);
+        if(!result.length)await releaseLive(id);
+      }else{
+        history.push(...result);
+        if(result[0] && documentId===frame.id){
+          pending=result[0];el<HTMLImageElement>("preview").src=pending.preview;el("preview").style.display="block";
+        }
+        if(!result.length)await releaseLive(id);
+        renderHistory();
+      }
+    }finally{outstanding.delete(id);observing.delete(id);controls();}
+  };
+  const pendingJobs=receipt.jobs.map(j=>observeGraph(j.id,j.seed));
+  if(current)await Promise.all(pendingJobs);
+  else {for(const job of pendingJobs)void job.catch(e=>say(String(e)));say(tr("已加入队列","Queued")+" · "+receipt.jobs.length);}
+}
+async function applyGraphItem(item:ResultItem) {
+  const {output,index,mode}=item.graph!;
+  await applyGraph(host,item.frame,output,index,mode,await chooseExchange(exchange),
+    async(i,w,h)=>(await api("/jobs/"+item.id+"/graph-png?index="+i+"&width="+w+"&height="+h)).arrayBuffer());
+  say(tr("已写入图层","Applied to layer"));
+}
+el("graphApplyLive").addEventListener("click",()=>run(async()=>{
+  const item=graphResults.get(documentId!);
+  if(item)await applyGraphItem(item);
+}));
+async function primary(replace=false){
+  if(inGraph()){
+    if(graph.mode==="live"){
+      if(graphLive.active)graphLive.stop();
+      else {graphLiveDoc=documentId;graphLive.start();}
+    }else await sendGraph(await buildGraphPacket());
+  }else if(inAnimation())await submitAnimation();
+  else await submitJob(undefined,replace);
+}
+generate.addEventListener("click", event => run(() => primary(event.ctrlKey)));
 el("apply").addEventListener("click", () => run(async () => {
   const selected = pending;
   if (selected?.state !== "done" || selected.frame.id !== documentId) return;
   const path = "/jobs/" + selected.id;
+  if(selected.graph){await applyGraphItem(selected);return;}
   const target = selected.upscale;
   if (nativePixels) {
     const rgba = new Uint8Array(await (await api(path + "/pixels")).arrayBuffer());
@@ -749,10 +843,12 @@ el("apply").addEventListener("click", () => run(async () => {
 el("discard").addEventListener("click", () => run(async () => {
   const selected = pending;
   if (!selected || selected.frame.id !== documentId) return;
-  const r = await fetch("http://127.0.0.1:7823/jobs/" + selected.id, {
-    method: "DELETE", headers: { "X-Photoshop-AI": "1" }
-  });
-  if (!r.ok && r.status !== 404) throw new Error(await r.text());
+  if (!history.some(item=>item!==selected && item.id===selected.id)) {
+    const r = await fetch("http://127.0.0.1:7823/jobs/" + selected.id, {
+      method: "DELETE", headers: { "X-Photoshop-AI": "1" }
+    });
+    if (!r.ok && r.status !== 404) throw new Error(await r.text());
+  }
   history = history.filter(item => item !== selected);
   if (pending === selected) clearResult();
   renderHistory(); say("");

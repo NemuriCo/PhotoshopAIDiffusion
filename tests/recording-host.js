@@ -68,6 +68,28 @@ try {
   result.png={name:layer.name,center:sample({x:4,y:4}),border:sample({x:0,y:0})};
   if (result.png.name!=="录制帧回写" || result.png.center.join()!=="255,0,0" || result.png.border.join()!=="255,255,255")
     throw Error("PNG new-layer pixel mismatch");
+  if(modules["graph-host.js"]){
+    const read=async index=>(await framesDir.getEntry(config.frames[index].file)).read({format:require("uxp").storage.formats.binary});
+    const output={images:[[8,8],[8,8]],offset:[2,2],name:"工作流输出",batch_mode:"layers",resize_canvas:false,text:{}};
+    const base=doc.activeHistoryState, count=doc.layers.length;
+    await modules["graph-host.js"].applyGraph(ps,target,output,0,"regular",folder,read);
+    result.graphLayers=Array.from(doc.layers).slice(0,2).map(l=>l.name);
+    if(doc.layers.length!==count+2 || result.graphLayers.join()!=="[Layer 2] 工作流输出,[Layer 1] 工作流输出" ||
+       sample({x:4,y:4}).join()!=="0,0,255" || sample({x:0,y:0}).join()!=="255,255,255")
+      throw Error("工作流多图层输出与样例不一致");
+    doc.activeHistoryState=base;
+    if(doc.layers.length!==count)throw Error("工作流图层未一次性撤销");
+    await doc.resizeCanvas(6,6,ps.constants.AnchorPosition.TOPLEFT);
+    const smaller=doc.activeHistoryState;
+    await modules["graph-host.js"].applyGraph(ps,{...target,docWidth:6,docHeight:6},
+      {...output,images:[[8,8]],resize_canvas:true},0,"regular",folder,read);
+    result.graphResize=[doc.width,doc.height];
+    if(result.graphResize.join()!=="8,8" || doc.activeLayers[0].name!=="[Generated] 工作流输出" ||
+       sample({x:4,y:4}).join()!=="255,0,0")throw Error("工作流画布尺寸或图层错误");
+    doc.activeHistoryState=smaller;
+    if(doc.width!==6 || doc.height!==6 || doc.layers.length!==count)throw Error("画布未随图层一起撤销");
+    result.graphUndo=true;
+  }
   result.passed=true;
 } catch (error) { result.error=String(error); result.stack=String(error.stack || ""); }
 finally {

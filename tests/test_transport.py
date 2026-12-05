@@ -169,6 +169,11 @@ class TransportTest(unittest.IsolatedAsyncioTestCase):
                         if with_images:
                             second = await client.get(path + "/pixels?index=1")
                             self.assertEqual(await second.read(),bytes([15,48,120,255])*1024**2)
+                            placed = await client.get(path+"/graph-png?index=1&width=8&height=8")
+                            self.assertEqual(placed.status,200,await placed.text() if placed.status!=200 else "")
+                            pixels = result_pixels(Image.from_bytes(await placed.read(),"PNG"))
+                            self.assertEqual(pixels, b"".join(bytes([15,48,120,255]) if x>=2 and y>=3 else bytes(4)
+                                                              for y in range(8) for x in range(8)))
                         else:
                             self.assertEqual((await client.get(path+"/png")).status,409)
                         out = next(n for n in observed[-1].values() if n["class_type"] == "FixtureOutput")
