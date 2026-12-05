@@ -20,6 +20,24 @@ COMFY="http://127.0.0.1:8188"
 HEADERS={"X-Photoshop-AI":"1"}
 MODEL="4x_NMKD-Superscale-SP_178000_G.pth"
 STYLE="built-in/digital-artwork-xl.json"
+GRAPH_ID="画布反相验收"
+GRAPH={
+    "0":{"class_type":"ETN_KritaCanvas","inputs":{}},
+    "1":{"class_type":"ImageInvert","inputs":{"image":["0",0]}},
+    "2":{"class_type":"ETN_KritaOutput","inputs":{"images":["1",0],"x":0,"y":0,"name":GRAPH_ID,
+                                                    "batch_mode":"default","resize_canvas":False}},
+}
+
+GRAPH_MODES={"graph":"regular","graph-live":"live","graph-animation":"animation"}
+
+
+def graph_fixture(mode):
+    if mode!="graph-animation":
+        return GRAPH
+    output=GRAPH["2"]
+    return {"0":GRAPH["0"],"1":GRAPH["1"],
+            "2":{"class_type":"ImageBatch","inputs":{"image1":["1",0],"image2":["0",0]}},
+            "3":output | {"inputs":output["inputs"] | {"images":["2",0]}}}
 
 
 def free_vram():
@@ -38,6 +56,8 @@ def launch(directory,mode,size,archive,digest,prepare_only):
                 image.setPixelColor(x,y,QColor(int(255*x/(size-1)),int(255*y/(size-1)),80 if (x//16+y//16)%2 else 200))
     if not image.save(str(directory/"input.png")):raise IOError("无法写入测试源图")
     config={"folder":"file:/"+directory.as_posix(),"dir":directory.as_posix(),"archive":digest,"mode":mode,"style":STYLE,"model":MODEL,"prepareOnly":prepare_only}
+    if mode in GRAPH_MODES:
+        config.update(graph=graph_fixture(mode),graphId=GRAPH_ID,exchange="file:/"+(ROOT/".runtime/exchange").as_posix())
     with ZipFile(archive) as z:
         config["html"]=z.read("index.html").decode().split("<body",1)[1].split(">",1)[1].split("<script",1)[0]
         config["css"]=z.read("panel.css").decode()
@@ -52,7 +72,9 @@ def launch(directory,mode,size,archive,digest,prepare_only):
 
 async def run(mode,prepare_only=False):
     masked=mode in ("fill","expand","refine-region")
-    required=2816 if mode=="upscale" else 7168
+    graph_job=mode in GRAPH_MODES
+    # Leave room for other applications, using the observed cold-start peaks of these presets.
+    required=2816 if graph_job else 7168 if mode=="upscale" else 8192
     size=128 if mode=="upscale" else 512
     version=json.loads((ROOT/"plugin/manifest.json").read_bytes())["version"]
     archive=ROOT/"dist/packages"/f"PhotoshopAIDiffusion-{version}.ccx"
@@ -111,6 +133,14 @@ async def run(mode,prepare_only=False):
                             elif (meta["width"],meta["height"])!=(size,size):raise ValueError("提交尺寸不符")
                             if mode=="upscale":
                                 if meta["upscale"]["model"]!=MODEL or meta["upscale"]["refine"] or meta["upscale"]["factor"]!=4:raise ValueError("放大参数不符")
+                            elif graph_job:
+                                spec=meta["workflow"]
+                                graph_size=meta["graph_bytes"]
+                                start=4+n
+                                embedded=json.loads(body[start:start+graph_size])
+                                if spec["source"]!="document" or spec["id"]!=GRAPH_ID or spec["mode"]!=GRAPH_MODES[mode] or embedded!=graph_fixture(mode):
+                                    raise ValueError("文档工作流与无模型的反相测试图不符")
+                                log["graphRequest"]=spec
                             elif meta.get("upscale") or meta["style"]!=STYLE:raise ValueError("生成参数不符")
                             log["input"]={k:meta.get(k) for k in ("width","height","style","strength","upscale","batches","mode","mask")}
                             if prepare_only:
@@ -121,12 +151,19 @@ async def run(mode,prepare_only=False):
                                 raise ValueError("已完成提交前校验")
                             await guard()
                             log["submitted"]=True
+                        elif graph_job and (method,path)==("POST","/workflows/describe"):
+                            body=req.with_suffix(".body").read_bytes()
+                        elif graph_job and (method,path)==("GET","/workflows"):body=None
+                        elif own and graph_job and method=="GET" and any(
+                                path==f"/jobs/{own}/{suffix}" for i in range(2 if mode=="graph-animation" else 1)
+                                for suffix in (f"preview?index={i}",f"archive?index={i}",
+                                               f"graph-png?index={i}&width={size}&height={size}")):body=None
                         elif masked and (method,path)==("POST","/context"):
                             body=req.with_suffix(".body").read_bytes()
                         elif (method,path) in [("GET","/health"),("POST","/connect"),("GET","/jobs")]:body=None
                         elif own and method=="GET" and path in ["/jobs/"+own+suffix for suffix in ("","/preview","/pixels","/png","/archive")]:body=None
                         else:raise ValueError("未预期的验收请求 "+method+" "+path)
-                        headers=HEADERS | ({"Content-Type":"application/json"} if path=="/context" else {})
+                        headers=HEADERS | ({"Content-Type":"application/json"} if path in ("/context","/workflows/describe") else {})
                         async with http.request(method,BRIDGE+path,headers=headers,data=body) as res:
                             status=res.status
                             data=await res.read()
@@ -164,6 +201,38 @@ async def run(mode,prepare_only=False):
                 log["outputSha256"]=hashlib.sha256((directory/"photoshop.png").read_bytes()).hexdigest()
                 return
             if actual.isNull() or expected.size()!=actual.size() or actual.width()!=512 or actual.height()!=512:raise ValueError("输出尺寸不符")
+            if graph_job:
+                executed_graph=record["prompt"][2]
+                cached={str(node_id) for event,details in record["status"]["messages"]
+                        if event=="execution_cached" for node_id in details["nodes"]}
+                log["cachedNodeTypes"]=[node["class_type"] for key,node in executed_graph.items() if key in cached]
+                if finished["workflow"]["name"]!=GRAPH_ID or log["nodes"].count("ETN_KritaOutput")!=1:
+                    raise ValueError("工作流输出名称或节点数量不符")
+                if "ImageInvert" not in log["nodes"] or any("Loader" in node for node in log["nodes"]):
+                    raise ValueError("本次 ComfyUI 执行记录与反相图不符")
+                source=QImage(str(directory/"input.png"))
+                inverted=source.copy()
+                inverted.invertPixels()
+                original=QImage(str(directory/"original.png")).convertToFormat(QImage.Format_RGB32)
+                if source.convertToFormat(QImage.Format_RGB32)!=original:
+                    raise ValueError("原始图层与测试底图不符")
+                result=QImage(str(directory/"layer.png"))
+                if result.size()!=source.size():raise ValueError("结果图层尺寸不符")
+                comparisons=[(expected,inverted),(actual,inverted),(result,inverted)]
+                if mode=="graph-animation":
+                    second=QImage(str(directory/"frame-1.png"))
+                    if second.size()!=source.size() or len(finished["workflow"]["images"])!=2:
+                        raise ValueError("自定义动画缺少第二帧")
+                    comparisons.append((second,source))
+                error=0
+                for y in range(size):
+                    for x in range(size):
+                        for image,reference in comparisons:
+                            color=reference.pixelColor(x,y).getRgb()
+                            error=max(error,*(abs(a-b) for a,b in zip(color,image.pixelColor(x,y).getRgb())))
+                if error>1:raise ValueError(f"反相与预期像素不符，最大误差 {error}")
+                log["maxInvertError"]=error
+                log["workflowOutput"]=finished["workflow"]
             colors=set();max_error=0
             for y in range(512):
                 for x in range(512):
@@ -175,7 +244,11 @@ async def run(mode,prepare_only=False):
             log["outputSha256"]=hashlib.sha256((directory/"photoshop.png").read_bytes()).hexdigest()
             log["passed"]=True
         finally:
-            if own and not log.get("passed"):await cancel_running()
+            if own and not log.get("passed"):
+                try:
+                    await cancel_running()
+                except (aiohttp.ClientError, asyncio.TimeoutError) as error:
+                    log["cancelError"]=str(error)
             log["minFreeMiB"]=min((s[1] for s in log["samples"]), default=None)
             (directory/"report.json").write_text(json.dumps(log,ensure_ascii=False,indent=2),"utf8")
             print("最低显存余量",min(s[1] for s in log["samples"]) if log["samples"] else None,flush=True)
@@ -183,7 +256,7 @@ async def run(mode,prepare_only=False):
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser()
-    parser.add_argument("mode",choices=["upscale","generate","fill","expand","refine-region"])
+    parser.add_argument("mode",choices=["upscale","generate","fill","expand","refine-region",*GRAPH_MODES])
     parser.add_argument("--prepare-only",action="store_true",help="验证提交数据；有选区时编译工作流并检查样本回写，全程不提交推理")
     args=parser.parse_args()
     asyncio.run(run(args.mode,args.prepare_only))

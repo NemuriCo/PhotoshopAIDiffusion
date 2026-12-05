@@ -20,6 +20,30 @@ from ai_diffusion.style import Styles
 from ai_diffusion.util import unique
 
 
+def streaming_prompt(prompt, job_id, definitions):
+    """Re-execute the WebSocket output for this request while reusing image and model nodes."""
+    if "StringReplace" not in definitions or "name" not in (definitions.inputs("ETN_KritaOutput") or {}):
+        return prompt
+
+    result = prompt.copy()
+    for node_id, node in prompt.items():
+        if node["class_type"] != "ETN_KritaOutput":
+            continue
+        # Replacing a string with itself preserves both fixed and graph-computed names.
+        # The request ID only invalidates this cheap text node and the stream sender.
+        # A cached sender otherwise reports success without sending the binary frames.
+        identity = f"ps-output-{node_id}"
+        while identity in result:
+            identity += "_"
+        inputs = node["inputs"]
+        result[identity] = {
+            "class_type": "StringReplace",
+            "inputs": {"string": inputs.get("name", ""), "find": job_id, "replace": job_id},
+        }
+        result[node_id] = node | {"inputs": inputs | {"name": [identity, 0]}}
+    return result
+
+
 def import_graph(source, definitions):
     if not isinstance(source, dict) or not source:
         raise ValueError("工作流必须是非空的 JSON 对象")

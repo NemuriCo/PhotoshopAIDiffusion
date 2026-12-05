@@ -19,7 +19,7 @@ from ai_diffusion.style import Styles
 from ai_diffusion.model.selection import calc_selection_pre_process, get_selection_modifiers
 from ai_diffusion.text import extract_layers
 from .conditioning import build_conditioning, control_catalog, layer_mask, split_layers
-from .custom_workflows import WorkflowLibrary, import_graph, prepare_graph
+from .custom_workflows import WorkflowLibrary, import_graph, prepare_graph, streaming_prompt
 
 
 MAX_PIXELS = 8 * 1024 * 1024
@@ -196,6 +196,9 @@ class PhotoshopComfyClient(ComfyClient):
 
     async def _post(self, op, data):
         if op == "prompt":
+            if any(node["class_type"] == "ETN_KritaOutput" for node in data["prompt"].values()):
+                prompt = streaming_prompt(data["prompt"], data["prompt_id"], self.models.node_inputs)
+                data = data | {"prompt": prompt}
             missing = sorted({node["class_type"] for node in data["prompt"].values()
                               if node["class_type"] not in self.models.node_inputs})
             if missing:

@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from bridge.custom_workflows import WorkflowLibrary, describe, import_graph, prepare_graph
+from bridge.custom_workflows import WorkflowLibrary, describe, import_graph, prepare_graph, streaming_prompt
 from bridge.engine import image_from_pixels
 from ai_diffusion.backend import workflow
 from ai_diffusion.backend.client import CheckpointInfo, ClientModels
@@ -19,6 +19,30 @@ def node(kind, **inputs):
 
 
 class GraphTests(unittest.TestCase):
+    def test_cached_websocket_outputs_preserve_literal_and_linked_names(self):
+        definitions = ComfyObjectInfo({
+            "StringReplace": {"input": {"required": {}}},
+            "ETN_KritaOutput": {"input": {"required": {"name": ["STRING"]}}},
+        })
+        prompt = {"1": node("ImageInvert", image=["0", 0]),
+                  "2": node("ETN_KritaOutput", images=["1", 0], name=["a", 0]),
+                  "3": node("ETN_KritaOutput", images=["1", 0], name="图层"),
+                  "ps-output-2": node("Other")}
+        first = streaming_prompt(prompt, "first", definitions)
+        second = streaming_prompt(prompt, "second", definitions)
+        self.assertIs(first["1"], prompt["1"])
+        self.assertIs(first["ps-output-2"], prompt["ps-output-2"])
+        for key in ("2", "3"):
+            link = first[key]["inputs"]["name"]
+            self.assertEqual(link, second[key]["inputs"]["name"])
+            self.assertEqual(first[key]["inputs"]["images"], ["1", 0])
+            for graph, job_id in ((first, "first"), (second, "second")):
+                identity = graph[link[0]]
+                self.assertEqual(identity, node("StringReplace", string=prompt[key]["inputs"]["name"],
+                                                find=job_id, replace=job_id))
+        self.assertEqual(prompt["2"]["inputs"]["name"], ["a", 0])
+        self.assertIs(streaming_prompt(prompt, "legacy", ComfyObjectInfo({})), prompt)
+
     def test_pinned_upstream_examples(self):
         data = Path(__file__).resolve().parents[1] / "reference/krita-ai-diffusion/tests/data"
         definitions = ComfyObjectInfo(json.loads((data/"object_info.json").read_bytes()))
