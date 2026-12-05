@@ -1,0 +1,56 @@
+// The host runner prepends the recording module from the CCX and a unique project-local fixture path.
+const ps = require("photoshop");
+const storage = require("uxp").storage.localFileSystem;
+const result = {host:require("uxp").host.version, archive:config.archive, passed:false, samples:[]};
+let folder, doc;
+try {
+  folder = await storage.getEntryWithUrl(config.url);
+  doc = await ps.app.createDocument({width:8,height:8,resolution:72,fill:"white",name:"录制时间轴测试"});
+  const file = await folder.createFile("canvas.psd",{overwrite:false});
+  await doc.saveAs.psd(file);
+  const before = doc.activeHistoryState;
+  const take = {document:doc.id,path:doc.path,width:8,height:8,exchange:folder,prompt:"测试",frames:config.frames};
+  await recording.importRecording(ps,take);
+  result.layers = Array.from(doc.layers,layer=>({name:layer.name,kind:layer.kind,
+    children:layer.kind==="group"?Array.from(layer.layers,x=>x.name):[]}));
+  const group = doc.layers.find(layer=>layer.name==="[Rec] 0-2: 测试");
+  if (!group || group.layers.length!==2) throw Error("Missing imported frame group");
+  const groupHistory = doc.activeHistoryState;
+  result.group = group.name;
+  const [timeline] = await ps.action.batchPlay([{_obj:"get",_target:[{_property:"frameRate"},{_ref:"timeline"}]}],{});
+  result.fps=timeline.frameRate;
+  const sample = position=>{
+    const point=doc.colorSamplers.add(position);
+    try { const {red,green,blue}=point.color.rgb; return [red,green,blue].map(Math.round); }
+    finally { point.remove(); }
+  };
+  for (let frame=0;frame<2;frame++) {
+    const [reply]=await ps.action.batchPlay([{_obj:"set",_target:[{_property:"time"},{_ref:"timeline"}],
+      to:{_obj:"timecode",seconds:0,frame,frameRate:result.fps}}],{});
+    if (reply._obj==="error") throw Error(reply.message);
+    result.samples.push({center:sample({x:4,y:4}),border:sample({x:0,y:0})});
+  }
+  const expected=[{center:[255,0,0],border:[255,255,255]},{center:[0,0,255],border:[255,255,255]}];
+  if (JSON.stringify(result.samples)!==JSON.stringify(expected)) throw Error("Unexpected timeline pixels");
+  result.history={before:before.id,after:groupHistory.id,name:groupHistory.name};
+  if (before.id===groupHistory.id || groupHistory.name!==group.name)
+    throw Error("Missing recording history entry");
+  doc.activeHistoryState=before;
+  if (doc.layers.length!==1 || doc.layers[0].kind==="group") throw Error("Undo did not restore the source layers");
+  result.undo=true;
+  const frameFile=await (await folder.getEntry(config.frames[0].folder)).getEntry(config.frames[0].file);
+  const bytes=await frameFile.read({format:require("uxp").storage.formats.binary});
+  const target={id:doc.id,docWidth:8,docHeight:8};
+  const layerId=await modules["png-host.js"].applyPng(ps,target,bytes,"录制帧回写",folder);
+  const layer=doc.layers.find(l=>l.id===layerId);
+  result.png={name:layer.name,center:sample({x:4,y:4}),border:sample({x:0,y:0})};
+  if (result.png.name!=="录制帧回写" || result.png.center.join()!=="255,0,0" || result.png.border.join()!=="255,255,255")
+    throw Error("PNG new-layer pixel mismatch");
+  result.passed=true;
+} catch (error) { result.error=String(error); result.stack=String(error.stack || ""); }
+finally {
+  try { if (doc) await doc.closeWithoutSaving(); }
+  catch (error) { result.passed=false; result.error=String(error); }
+  if (folder) await (await folder.createFile("result.json",{overwrite:false})).write(JSON.stringify(result));
+  else require("fs").writeFileSync(config.path,JSON.stringify(result),"utf-8");
+}

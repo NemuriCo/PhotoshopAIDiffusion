@@ -1,12 +1,12 @@
 # Photoshop AI Diffusion
 
-面向 Photoshop 2023–2025 的 Krita AI Diffusion v1.53.0 移植工程。当前已接入生成、放大与实时预览工作区。已连接本机 ComfyUI 核验工作流，0.8.0 的 Photoshop 实机操作和真实扩散效果仍待验收。[功能对照与测试记录](docs/STATUS.md)
+面向 Photoshop 2023–2025 的 Krita AI Diffusion v1.53.0 移植工程。当前已接入生成、放大与实时预览工作区。已连接本机 ComfyUI 核验工作流，0.9.0 已在 Photoshop 24.7 实测关键帧导入、透明边缘、图层回写与撤销。停靠面板点击和真实扩散效果仍待验收。[功能对照与测试记录](docs/STATUS.md)
 
 ## 安装到 Photoshop 2023
 
 在工程根目录双击 `install-ccx.cmd`。它校验与工程版本匹配的 CCX，调用本机已有的 Adobe Unified Plugin Installer Agent（UPIA）安装或更新，再查询 Photoshop 2023 的注册列表。双击运行会保留窗口，按键后关闭。仅查询注册情况可在 PowerShell 执行 `.\install-ccx.cmd --verify-only`。[Adobe 命令行安装说明](https://helpx.adobe.com/creative-cloud/apps/integration-with-other-apps/manage-plugins/install-plugins-using-upia-tool.html)
 
-本机 Photoshop 24.7 已由用户安装并打开 0.1.0 面板，Photoshop UXP 日志确认插件已启用。当前更新包位于 `dist/packages/PhotoshopAIDiffusion-0.8.0.ccx`。可沿用安装 0.1.0 时成功的方式更新。若 UPIA 返回 `-631`，安装器缺少登录会话。[Adobe 错误码说明](https://helpx.adobe.com/uk/creative-cloud/apps/troubleshoot/plugin-installation-issues/plugin-installation-errors-using-exman-or-upia.html)
+本机 Photoshop 24.7 已由用户安装并打开 0.1.0 面板，Photoshop UXP 日志确认插件已启用。当前更新包位于 `dist/packages/PhotoshopAIDiffusion-0.9.0.ccx`。可沿用安装 0.1.0 时成功的方式更新。若 UPIA 返回 `-631`，安装器缺少登录会话。[Adobe 错误码说明](https://helpx.adobe.com/uk/creative-cloud/apps/troubleshoot/plugin-installation-issues/plugin-installation-errors-using-exman-or-upia.html)
 
 更新后重新打开 Photoshop 2023，在「增效工具／插件」菜单选择 **Photoshop AI Diffusion → AI 图像生成**（英文标签 **AI Image Generation**）。
 
@@ -28,7 +28,7 @@
 
 从工作区菜单选择「放大」可查看服务器提供的放大模型。选择倍率后检查目标尺寸，开启「细化放大后的图像」可指定风格、图像引导及分块重叠。实际提交会占用 GPU；只切换工作区和调整参数不会提交任务。结果可从历史中打开为新文档。
 
-从工作区菜单选择「实时」会打开暂停的预览面板，初始强度为 30%。点击播放才开始提交实时任务。暂停后仍可应用最近的预览。具备 Imaging 接口时，可将结果写入当前像素图层或新图层；PNG 路径支持写入新图层。
+从工作区菜单选择「实时」会打开暂停的预览面板，初始强度为 30%。点击播放才开始提交实时任务。红色录制按钮会启动实时生成。请先保存文档。停止录制时，插件将收到的帧作为逐帧图层组导入视频时间轴，PNG 源帧保存在项目交换目录。暂停后仍可应用最近的预览。具备 Imaging 接口时，可将结果写入当前像素图层或新图层；PNG 路径支持写入新图层。
 
 待 GPU 可用时，打开文档并选择风格、输入提示词。无选区时，强度 100% 按文档尺寸文生图，低于 100% 时读取合成画布或当前图层进行优化。有选区时，Imaging 路径读取选区灰度值，按上游规则计算上下文并进入填充或局部优化。扩展模式作用于已扩大的画布上的选区，面板不会自动更改文档尺寸。
 

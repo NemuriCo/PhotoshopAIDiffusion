@@ -11,6 +11,7 @@ from aiohttp import web
 from PyQt5.QtCore import QCoreApplication
 
 from .engine import Engine, MAX_PIXELS, MAX_UPSCALED_PIXELS, available_upscalers, checkpoint_icon, result_pixels
+from .recording import save_frame
 from .style_editor import describe, update_style
 from .conditioning import MAX_LAYER_BYTES, segmentation_image, split_layers
 from ai_diffusion.style import SamplerPresets, Styles
@@ -146,21 +147,22 @@ async def local_api(request, handler):
         return web.json_response({"error": str(exc) or type(exc).__name__}, status=502)
 
 
-def application(engine):
+def application(engine, exchange=None):
     app = web.Application(middlewares=[local_api], client_max_size=MAX_BODY + 1)
-    exchange = Path(__file__).resolve().parents[1] / ".runtime/exchange"
+    recording_lock = asyncio.Lock()
+    exchange = exchange or Path(__file__).resolve().parents[1] / ".runtime/exchange"
     if exchange.resolve() != exchange:
         raise ValueError("Exchange directory must be inside the project")
     exchange.mkdir(exist_ok=True)
 
     async def health(request):
-        return web.json_response({"bridge": "0.8.0", "upstream": "1.53.0", "comfy": engine.url,
+        return web.json_response({"bridge": "0.9.0", "upstream": "1.53.0", "comfy": engine.url,
                                   "connected": engine.connected.is_set(), "exchange": str(exchange)})
 
     async def catalog(request):
         await engine.connect()
         initial = Styles.list().default
-        return web.json_response({"styles": engine.styles(), "comfy": engine.url, "queue": True, "generation_modes": True, "live":True,
+        return web.json_response({"styles": engine.styles(), "comfy": engine.url, "queue": True, "generation_modes": True, "live":True, "recording":True,
                                   "recentStyles": settings.recent_styles, "recentStylesCount": settings.recent_styles_count,
                                   "initialStyle": {"id":initial.filename, "name":initial.name,
                                                    "icon":checkpoint_icon(resolve_arch(initial, engine.client.models))},
@@ -283,7 +285,30 @@ def application(engine):
             return web.Response(body=result_pixels(item.image), content_type="application/octet-stream")
         return web.json_response({"state": item.state, "progress": item.progress, "error": item.error})
 
+    async def record(request):
+        job = engine.jobs.get(request.match_info["id"])
+        if not job or job.image is None or not job.is_live or job.state != "done":
+            raise web.HTTPConflict(text="实时结果尚不可用")
+        data = await request.json()
+        source = data.get("source")
+        width, height = data.get("width"), data.get("height")
+        if (not isinstance(source, str) or not 0 < len(source) <= 32768
+                or data.get("document") != job.document or type(data.get("document")) is not int
+                or any(type(n) is not int or n < 1 for n in (width, height)) or width * height > MAX_PIXELS):
+            raise ValueError("录制文档或画布尺寸无效")
+        bounds = selection_bounds([data.get("x"), data.get("y"), *job.image.extent], width, height)
+        signature = (source, width, height, bounds)
+        async with recording_lock:
+            if job.recorded_frame:
+                if signature != job.recorded_frame[0]:
+                    raise ValueError("同一帧的原文档或坐标已改变")
+                return web.json_response(job.recorded_frame[1])
+            receipt = await asyncio.to_thread(save_frame, exchange, source, job.image, Extent(width, height), bounds.offset)
+            job.recorded_frame = signature, receipt
+            return web.json_response(receipt, status=201)
+
     thumb = Extent(256, 256)
+    app.router.add_post("/jobs/{id}/record", record)
     app.router.add_post("/context", context)
     app.router.add_get("/health", health)
     app.router.add_post("/connect", catalog)

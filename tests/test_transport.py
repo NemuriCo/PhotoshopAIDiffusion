@@ -1,6 +1,8 @@
 """Loopback protocol fixture. This test does not run a model or Photoshop."""
 import asyncio
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
@@ -105,7 +107,10 @@ class TransportTest(unittest.IsolatedAsyncioTestCase):
         fixture.router.add_route("*", "/{path:.*}", endpoint)
         async with TestServer(fixture) as remote:
             engine = Engine(str(remote.make_url("/")).rstrip("/"))
-            async with TestClient(TestServer(application(engine)), headers={"X-Photoshop-AI": "1"}) as client:
+            directory = TemporaryDirectory(dir=Path(__file__).resolve().parents[1] / ".runtime")
+            self.addCleanup(directory.cleanup)
+            exchange = Path(directory.name)
+            async with TestClient(TestServer(application(engine, exchange)), headers={"X-Photoshop-AI": "1"}) as client:
                 async with asyncio.timeout(30):
                     r = await client.post("/connect")
                     self.assertEqual(r.status, 200, await r.text())
@@ -168,6 +173,17 @@ class TransportTest(unittest.IsolatedAsyncioTestCase):
                     rgba = result_pixels(Image.from_bytes(await expanded.read(),"PNG"))
                     self.assertEqual(rgba[:4],bytes(4))
                     self.assertEqual(rgba[(3*520+5)*4:][:4],pixels[:4])
+                    recording = dict(source="C:/art/example.psd", document=0, width=520, height=518, x=5, y=3)
+                    replies = await asyncio.gather(*(client.post(live_path+"/record",json=recording) for _ in range(2)))
+                    self.assertEqual(sorted(r.status for r in replies),[200,201])
+                    receipt = await replies[0].json()
+                    self.assertEqual(receipt,await replies[1].json())
+                    self.assertEqual((receipt["index"],receipt["file"]),(0,"frame-000000000.png"))
+                    folder = exchange / receipt["folder"]
+                    self.assertEqual(result_pixels(Image.from_bytes((folder / receipt["file"]).read_bytes(),"PNG")),rgba)
+                    self.assertEqual((await client.post(live_path+"/record",json=recording | {"x":4})).status,400)
+                    self.assertEqual((await client.post(live_path+"/record",json=recording | {"document":9})).status,400)
+                    self.assertEqual(len(list(folder.iterdir())),1)
                     rect = await client.post("/context",json=dict(width=1024,height=1024,mask=[330,300,160,72],mode="fill",
                                                                  live=True,region=True,plan=True,sd15=False,strength=.3))
                     bounds = await rect.json()
@@ -184,6 +200,9 @@ class TransportTest(unittest.IsolatedAsyncioTestCase):
                         await asyncio.sleep(.03)
                     self.assertEqual(status["state"],"done",status)
                     self.assertIn("SetLatentNoiseMask",str(observed[-1]))
+                    next_frame = await client.post(regional_path+"/record", json=recording)
+                    self.assertEqual(next_frame.status,201,await next_frame.text())
+                    self.assertEqual((await next_frame.json())["index"],1)
                     self.assertEqual((await client.delete(regional_path)).status,204)
                     options = {"model": "fixture.pth", "factor": 2, "refine": False, "overlap": -1,
                                "guidance": .5, "use_prompt": False}

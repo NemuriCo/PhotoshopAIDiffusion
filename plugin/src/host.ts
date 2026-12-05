@@ -13,17 +13,22 @@ type Imaging = {
 };
 export type Layer = { id: number; name: string; kind: string; bounds: Bounds; visible: boolean;
   layers?: Layer[]; delete(): Promise<void> };
+export type ModalContext = { isCancelled: boolean; hostControl: {
+  suspendHistory(options:{documentID:number; name:string}):Promise<number>;
+  resumeHistory(id:number, commit?:boolean):Promise<void>;
+} };
 type Document = {
+  path?: string; cloudDocument?: boolean;
   activeHistoryState?: {id:number};
   id: number; width: number; height: number; resolution: number; activeLayers: Layer[]; layers: Layer[];
   createLayer(options: { name: string }): Promise<Layer>;
 };
 export type Host = {
-  app: { version: string; activeDocument: Document; documents: { length: number };
+  app: { version: string; activeDocument: Document; documents: ArrayLike<{id:number}>;
     createDocument(options: Options): Promise<Document & {closeWithoutSaving(): Promise<void>}> };
   constants: { DocumentFill: {TRANSPARENT: string}; NewDocumentMode: {RGB: string} };
   imaging?: Imaging; imaging_beta?: Imaging;
-  core: { executeAsModal<T>(fn: () => Promise<T>, options: { commandName: string }): Promise<T> };
+  core: { executeAsModal<T>(fn: (context:ModalContext) => Promise<T>, options: { commandName: string }): Promise<T> };
   action: { batchPlay(actions: Options[], options: Options): Promise<Options[]>;
     addNotificationListener?(events: string[], handler: () => void): Promise<void> };
 };

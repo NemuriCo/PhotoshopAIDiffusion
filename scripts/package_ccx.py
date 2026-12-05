@@ -12,7 +12,7 @@ BUILD = ROOT / "dist/plugin"
 PACKAGES = ROOT / "dist/packages"
 # This panel's release inventory. Fail visibly if the build adds or loses a file.
 FILES = {
-    "manifest.json", "index.html", "panel.css", "entry.js", "panel.js", "host.js", "prompt.js", "live.js", "assets/play-dark.svg", "assets/pause-dark.svg", "assets/apply-layer-dark.svg", "assets/workspace-live-dark.svg",
+    "manifest.json", "index.html", "panel.css", "entry.js", "panel.js", "host.js", "prompt.js", "live.js", "assets/play-dark.svg", "assets/pause-dark.svg", "assets/record-dark.svg", "assets/record-active-dark.svg", "recording.js", "assets/apply-layer-dark.svg", "assets/workspace-live-dark.svg",
     "png-host.js", "conditioning.js", "zh-cn.json", "LICENSE", "NOTICE.md", "assets/generate-dark.svg",
     "assets/apply-dark.svg", "assets/discard-dark.svg", "assets/settings-dark.svg", "style-editor.js", "style-picker.js", "upscale.js", "queue.js", "generation.js",
     "assets/queue-inactive-dark.svg", "assets/queue-active-dark.svg", "assets/queue-waiting-dark.svg", "assets/random-dark.svg", "assets/control-add-dark.svg", "assets/region-add-dark.svg", "assets/workspace-generation-dark.svg", "assets/workspace-upscaling-dark.svg",

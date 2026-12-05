@@ -69,7 +69,7 @@ footer { justify-content: space-between; margin-top: 12px; opacity: .85; }
 #toolbar > #workspace { width: 37px; height: 26px; padding: 0; flex-shrink: 0; display: flex; flex-direction: row;
   align-items: center; justify-content: center; white-space: nowrap; }
 #toolbar > #mainStyleSlot, #styleRow > #settingsToggle { margin-right: 0; }
-#liveActions, #liveParams, #liveParams label, #livePromptRow { display:flex; flex-direction:row; align-items:center; }
+#liveActions, #liveParams, .liveNumber, #livePromptRow { display:flex; flex-direction:row; align-items:center; }
 #liveActions button, #liveParams button, #liveLayerActions button {
   width: 25px; min-width: 22px; height: 25px; min-height: 24px; flex-shrink: 0;
   padding: 1px; margin: 0 1px; border: 0; border-radius: 2px; background: transparent;
@@ -79,18 +79,32 @@ footer { justify-content: space-between; margin-top: 12px; opacity: .85; }
 }
 #liveActions img, #liveParams img { width: 16px; height: 16px; }
 #liveParams { flex-wrap: nowrap; min-height: 26px; }
-#liveParams label {
+.liveNumber {
   height: 25px; min-width: 0; box-sizing: border-box; padding-left: 4px;
   white-space: nowrap; border: 1px solid var(--uxp-host-border-color, #303030);
   border-radius: 2px; background-color: var(--uxp-host-input-background-color, #383838);
 }
-#liveParams label span { flex-shrink: 0; }
-#liveParams label input { min-width: 0; margin: 0; padding: 0; border: 0; background: transparent; }
-#liveParams label:first-of-type { flex: 0 1 96px; }
-#liveParams label:last-of-type { flex: 1 1 140px; }
-#livePercent { width: 30px; }
+.liveNumber span { flex-shrink: 0; }
+.liveNumber input { min-width: 0; margin: 0; padding: 0; border: 0; background: transparent; }
+#liveAmountBox { flex: 0 1 96px; }
+#liveSeedBox { flex: 1 1 140px; }
+#livePercent { width: 21px; }
+.liveNumber > span:first-child { margin-right: 2px; }
+.liveNumber > .stepButtons { display: flex; flex-direction: column; margin-left: auto; flex-shrink: 0; width: 14px; }
+#liveParams .stepButtons button {
+  display: flex; align-items: center; justify-content: center; flex: 0 0 11px;
+  width: 14px; height: 11px; min-width: 14px; min-height: 11px; padding: 0; margin: 0;
+  border-radius: 0; font-size: 10px; line-height: 9px; background-color: var(--uxp-host-border-color, #505050);
+}
 #liveSeed { flex: 1; width: 75px; }
-#liveStrength { flex: 1 1 58px; min-width: 25px; }
+#liveStrength { flex: 1 1 58px; min-width: 25px; height: 24px; position: relative; touch-action: none; }
+#liveStrength .liveGroove { position: absolute; top: 10px; left: 0; right: 0; height: 4px;
+  background-color: #494949; border: 1px solid #303030; border-radius: 2px; }
+#liveFill { height: 100%; background-color: #76a1b9; }
+.liveHandleTrack { position: absolute; left: 6px; right: 6px; top: 6px; }
+#liveHandle { position: absolute; margin-left: -6px; width: 12px; height: 12px; box-sizing: border-box;
+  border: 1px solid #303030; border-radius: 3px; background-color: #585858; }
+#liveStrength:focus #liveHandle { border-color: #7ea8c2; }
 #livePromptRow { align-items:flex-start; }
 #prompts { flex:1; min-width:0; }
 #liveLayerActions, #liveDisplay { flex-direction:column; }

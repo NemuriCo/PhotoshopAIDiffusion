@@ -15,7 +15,7 @@ class Element {
   removeAttribute(key) { delete this[key]; }
   focus() {}
 }
-function mountPanel(host,fetch) {
+function mountPanel(host,fetch,overrides={}) {
   const html = readFileSync("dist/plugin/index.html", "utf8");
   const elements = Object.fromEntries([...html.matchAll(/id="([^"]+)"/g)].map(m => [m[1], new Element()]));
   const document = Object.assign(new Element(), {
@@ -41,7 +41,10 @@ function mountPanel(host,fetch) {
   const prompt = {};
   runInNewContext(readFileSync("dist/plugin/prompt.js","utf8"),{document,exports:prompt});
   modules["./prompt.js"] = prompt;
-  modules["./live.js"] = require("../dist/plugin/live.js");
+  Object.assign(modules,overrides);
+  const live = {};
+  runInNewContext(readFileSync("dist/plugin/live.js","utf8"),{document,exports:live,setTimeout});
+  modules["./live.js"] = live;
   const layerTools = {};
   runInNewContext(readFileSync("dist/plugin/conditioning.js", "utf8"), {document, exports: layerTools, require: id => modules[id]});
   modules["./conditioning.js"] = layerTools;
@@ -50,7 +53,7 @@ function mountPanel(host,fetch) {
   });
   return elements;
 }
-const catalog = {live:true,generation_modes:true,queue:true,recentStyles:["two"],recentStylesCount:4,initialStyle:{id:"one",name:"One",icon:"sd-version-xl"},
+const catalog = {recording:true,live:true,generation_modes:true,queue:true,recentStyles:["two"],recentStylesCount:4,initialStyle:{id:"one",name:"One",icon:"sd-version-xl"},
     models: ["a", "b"], loras: [], upscalers: ["real-upscaler.pth"], styles: [
     {id: "one", icon:"sd-version-xl", name: "One", sampler: "euler", scheduler: "normal", steps: 10, cfg: 4, controls:{reference:{supported:true}}},
     {id: "two", icon:"sd-version-flux-2", name: "Two", sampler: "dpmpp_2m", scheduler: "karras", steps: 20, cfg: 7, controls:{reference:{supported:true}}}
@@ -136,6 +139,9 @@ test("built live panel starts on click, revises the canvas, previews and applies
   };
   await until(()=>!el.generate.disabled);
   el.chooseLive.handlers.click();
+  await el.liveRecord.handlers.click();
+  assert.match(el.status.textContent,/保存文档/);
+  assert.equal(el.liveRecord["aria-pressed"],"false");
   el.liveSeed.value="42"; el.liveSeed.handlers.change();
   assert.equal(packets.length,0);
   el.livePlay.handlers.click();
@@ -156,6 +162,88 @@ test("built live panel starts on click, revises the canvas, previews and applies
   doc.activeHistoryState.id=3;
   await wait(140);
   assert.equal(packets.length,2);
+});
+
+test("recording starts playback and drains the last frame before importing; a failed import can be retried", async()=>{
+  const area={left:0,top:0,right:2,bottom:2};
+  const layer={id:4,name:"画稿",bounds:area,kind:"pixel"};
+  const doc={id:5,path:"C:/art/work.psd",width:2,height:2,activeLayers:[layer],layers:[layer],activeHistoryState:{id:1}};
+  const host={app:{activeDocument:doc,documents:[doc],version:"24.7"},action:{batchPlay:async()=>[{}]},
+    imaging:{getPixels:async()=>({sourceBounds:area,imageData:{width:2,height:2,components:4,componentSize:8,
+      getData:async()=>new Uint8Array(16),dispose(){}}}),createImageDataFromBuffer(){},putPixels(){}}};
+  const json=data=>({ok:true,json:async()=>data});
+  let count=0, importAttempts=0, releaseWrite, startedWrite;
+  const writing=new Promise(resolve=>{startedWrite=resolve;});
+  const released=new Promise(resolve=>{releaseWrite=resolve;});
+  const fetch=async(url,init={})=>{
+    const path=new URL(url).pathname;
+    if (path==="/health") return json({exchange:"project-exchange"});
+    if (path==="/connect") return json(catalog);
+    if (path==="/jobs" && init.method==="POST") return json({id:String(++count)});
+    if (path==="/jobs") return json({ids:[]});
+    if (path==="/jobs/1") return json({state:"done"});
+    if (path.endsWith("/live-preview")) return {ok:true,arrayBuffer:async()=>Uint8Array.of(55).buffer};
+    if (path.endsWith("/record")) {
+      assert.deepEqual(JSON.parse(init.body),{source:doc.path,document:5,width:2,height:2,x:0,y:0});
+      startedWrite(); await released;
+      return json({folder:"live-"+"3".repeat(64),file:"frame-000000000.png",index:0});
+    }
+    assert.fail(path);
+  };
+  const el=mountPanel(host,fetch,{"./png-host.js":{chooseExchange:async dir=>assert.equal(dir,"project-exchange")},
+    "./recording.js":{importRecording:async(actualHost,take)=>{
+      assert.equal(actualHost,host);
+      assert.deepEqual(Array.from(take.frames,f=>f.index),[0]);
+      if (++importAttempts===1) throw Error("timeline unavailable");
+    }}});
+  for (let i=0;i<100 && el.generate.disabled;i++) await wait(10);
+  assert.equal(el.generate.disabled,false,el.status.textContent);
+  el.chooseLive.handlers.click();
+  await el.liveRecord.handlers.click();
+  await Promise.race([writing,wait(1000).then(()=>{throw Error("录制未写帧 "+el.status.textContent);})]);
+  assert.equal(el.liveRecord["aria-pressed"],"true");
+  assert.equal(el.livePlay["aria-pressed"],"true");
+  el.livePlay.handlers.click();
+  assert.equal(el.liveRecord["aria-pressed"],"false");
+  assert.equal(importAttempts,0);
+  releaseWrite(); await wait(25);
+  assert.match(el.status.textContent,/timeline unavailable/);
+  await el.liveRecord.handlers.click();
+  assert.equal(importAttempts,2);
+  assert.equal(count,1);
+});
+
+test("timeline import positions only the new layers and rolls back a failed sequence",async()=>{
+  const folderName="live-"+"a".repeat(64), path="C:/art/saved.psd";
+  const frames=[7,8].map(index=>({index,folder:folderName,file:"frame-"+String(index).padStart(9,"0")+".png"}));
+  const receipt={frames,path,document:2,width:11,height:13,prompt:"雨",exchange:{getEntry:async name=>{assert.equal(name,folderName);return folder;}}};
+  const module={};
+  const folder={getEntry:async name=>({name,read(){}})};
+  runInNewContext(readFileSync("dist/plugin/recording.js","utf8"),{exports:module,require:()=>require("../dist/plugin/png-host.js")});
+  const commands=[],history=[],groups=[],closed=[];
+  let fail=false, nextId=20;
+  const doc={id:2,width:11,height:13,path,layers:[],activeLayers:[],createLayerGroup:async options=>groups.push(options)};
+  const host={app:{activeDocument:doc,documents:[doc],open:async file=>{
+    const source={layers:[{}],width:11,height:13,duplicateLayers:async(layers,target)=>{
+      assert.equal(target,doc);const layer={id:nextId++};doc.layers.unshift(layer);doc.activeLayers=[layer];return [{id:2}];},
+      closeWithoutSaving:async()=>{host.app.activeDocument=doc;closed.push(file.name);}};
+    host.app.activeDocument=source;return source;
+  }},core:{executeAsModal:fn=>fn({hostControl:{suspendHistory:async()=>5,resumeHistory:async(id,commit)=>history.push(commit)}})},
+  action:{batchPlay:async items=>items.map(item=>{
+    commands.push(item);
+    if (item._obj==="get") return {enabled:true,frameRate:23.976};
+    return fail && item._obj==="moveOutTime" ? {_obj:"error",message:"写入失败"} : {};
+  })}};
+  await module.importRecording(host,receipt);
+  assert.deepEqual(commands.filter(c=>c._obj==="moveAllTime").map(c=>[c.timeOffset.frame,c.timeOffset.frameRate]),[[7,23.976],[8,23.976]]);
+  assert.deepEqual(commands.filter(c=>c._obj==="select").map(c=>c._target[0]._id),[20,21]);
+  assert.equal(groups[0].name,"[Rec] 7-9: 雨");
+  assert.equal(groups[0].fromLayers.length,2);
+  assert.deepEqual(closed,frames.map(f=>f.file));
+  fail=true;
+  await assert.rejects(module.importRecording(host,receipt),/写入失败/);
+  assert.deepEqual(history,[true,false]);
+  assert.equal(groups.length,1);
 });
 
 test("live capture coalesces edits, ignores unchanged pixels and drains work on stop", async () => {

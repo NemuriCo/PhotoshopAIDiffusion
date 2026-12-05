@@ -83,8 +83,21 @@ def main(widths):
             qt.processEvents()
             if not live.grab().save(str(PREVIEW / f"live-{width}.png")):
                 raise OSError("Writing original live screenshot failed")
+        strength_steps = []
+        for step in [1, 1, -1]:
+            live.strength_slider._input.stepBy(step)
+            strength_steps.append(live.strength_slider._input.value())
+        model.live.strength = .3
+        from PyQt5.QtCore import Qt
+        from PyQt5.QtTest import QTest
+        slider_steps = []
+        slider = live.strength_slider._slider
+        for key in [Qt.Key_Home, Qt.Key_Right, Qt.Key_PageUp, Qt.Key_End, Qt.Key_Left]:
+            QTest.keyClick(slider, key)
+            slider_steps.append(slider.value())
+        model.live.strength = .3
         (PREVIEW / "live.json").write_text(json.dumps({
-            "play":live.active_button.toolTip(), "apply":live.apply_button.toolTip(),
+            "sliderSteps": slider_steps, "strengthSteps": strength_steps, "record":live.record_button.toolTip(), "play":live.active_button.toolTip(), "apply":live.apply_button.toolTip(),
             "layer":live.apply_layer_button.toolTip(), "seed":int(live.seed_input.value()),
             "strength":round(model.live.strength*100)}), "utf-8")
         live.hide()

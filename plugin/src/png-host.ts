@@ -1,14 +1,15 @@
 import { Bounds, Capture, frameBounds, Host, Layer } from "./host.js";
 
-type Entry = {
+export type Entry = {
   read(options: { format: symbol }): Promise<ArrayBuffer>;
   write(data: ArrayBuffer, options: { format: symbol }): Promise<void>;
   delete(): Promise<void>;
 };
-type Folder = { nativePath: string; createFile(name: string, options: {overwrite: false}): Promise<Entry> };
+export type Folder = { nativePath: string; getEntry(name:string):Promise<Entry | Folder>; createFile(name: string, options: {overwrite: false}): Promise<Entry> };
 type Uxp = { storage: { formats: { binary: symbol }; localFileSystem: { getFolder(): Promise<Folder | null> } } };
 declare function require(name: "uxp"): Uxp;
 type PngDoc = Host["app"]["activeDocument"] & {
+  createLayerGroup(options:{name:string; fromLayers:Layer[]}):Promise<Layer>;
   bitsPerChannel: string; colorProfileName: string;
   saveAs: { png(file: Entry, options: object, asCopy: boolean): Promise<void> };
   duplicateLayers(layers: Layer[], destination: PngDoc): Promise<Layer[]>;
@@ -24,17 +25,18 @@ let folder: Folder | undefined;
 function normalized(path: string) { return path.replace(/\\/g, "/").replace(/\/$/, "").toLowerCase(); }
 
 export async function chooseExchange(path: string) {
-  if (folder && normalized(folder.nativePath) === normalized(path)) return;
+  if (folder && normalized(folder.nativePath) === normalized(path)) return folder;
   const selected = await require("uxp").storage.localFileSystem.getFolder();
   if (!selected || normalized(selected.nativePath) !== normalized(path)) {
     throw new Error("Select the project exchange folder / 请选择项目交换目录 " + path);
   }
   folder = selected;
+  return folder;
 }
-async function temporary<T>(fn: (file: Entry, binary: symbol) => Promise<T>): Promise<T> {
-  if (!folder) throw new Error("Connect and select the project exchange folder");
+async function temporary<T>(fn: (file: Entry, binary: symbol) => Promise<T>, directory = folder): Promise<T> {
+  if (!directory) throw new Error("Connect and select the project exchange folder");
   const name = "ps-" + Date.now() + "-" + Math.random().toString(36).slice(2) + ".png";
-  const file = await folder.createFile(name, {overwrite: false});
+  const file = await directory.createFile(name, {overwrite: false});
   try { return await fn(file, require("uxp").storage.formats.binary); }
   finally { await file.delete(); }
 }
@@ -113,24 +115,53 @@ export async function openUpscaledPng(host: PngHost, frame: Capture, data: Array
   });
 }
 
-export async function applyPng(host: PngHost, frame: Capture, data: ArrayBuffer, name: string) {
+export function pngLayerImporter(host:PngHost, target:PngDoc) {
+  function* allLayers(list:ArrayLike<Layer>):Generator<Layer> {
+    for (const layer of Array.from(list)) {
+      yield layer;
+      if (layer.kind==="group" && layer.layers) yield* allLayers(layer.layers);
+    }
+  }
+  const known = new Set(Array.from(allLayers(target.layers),layer=>layer.id));
+  const open = new Set(Array.from(host.app.documents,doc=>doc.id));
+  return async (file:Entry) => {
+    const source=await host.app.open(file);
+    if (open.has(source.id)) {
+      await host.action.batchPlay([{_obj:"select",_target:[{_ref:"document",_id:target.id}]}],{});
+      throw new Error("请先关闭已打开的结果文件，再重试导入");
+    }
+    try {
+      if (source.width!==target.width || source.height!==target.height || !source.layers[0])
+        throw new Error("结果图像与原画布尺寸不一致");
+      await source.duplicateLayers([source.layers[0]],target);
+    } finally { await source.closeWithoutSaving(); }
+    if (host.app.activeDocument.id!==target.id) throw new Error("源文档已切换");
+    // Photoshop 24.7 can return a source ID from cross-document duplicateLayers.
+    const active=target.activeLayers[0];
+    const added=active && !known.has(active.id) ? [active] : Array.from(allLayers(target.layers)).filter(l=>!known.has(l.id));
+    if (added.length!==1) throw new Error("无法确定刚导入的图层");
+    const layer=added[0]!;
+    known.add(layer.id);
+    return layer;
+  };
+}
+
+export async function applyPng(host: PngHost, frame: Capture, data: ArrayBuffer, name: string, directory: Folder) {
   return temporary(async (file, binary) => {
     await file.write(data, {format: binary});
-    return host.core.executeAsModal(async () => {
+    return host.core.executeAsModal(async context => {
       const target = host.app.activeDocument;
       if (target.id !== frame.id || target.width !== frame.docWidth || target.height !== frame.docHeight) {
         throw new Error("Return to the original document / 请切回原文档");
       }
-      const source = await host.app.open(file);
+      const history=await context.hostControl.suspendHistory({documentID:target.id,name});
+      let commit=false;
       try {
-        if (source.width !== target.width || source.height !== target.height || !source.layers[0]) {
-          throw new Error("Unexpected result dimensions");
-        }
-        const [layer] = await source.duplicateLayers([source.layers[0]], target);
-        if (!layer) throw new Error("Photoshop did not return the new layer");
-        try { layer.name = name; } catch (err) { await layer.delete(); throw err; }
+        const layer=await pngLayerImporter(host,target)(file);
+        layer.name=name;
+        commit=true;
         return layer.id;
-      } finally { await source.closeWithoutSaving(); }
+      } finally { await context.hostControl.resumeHistory(history,commit); }
     }, {commandName: name});
-  });
+  },directory);
 }

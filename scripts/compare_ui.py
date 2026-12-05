@@ -212,9 +212,57 @@ async def compare(widths, versions):
                                   if(el('livePlay').disabled || el('livePlay').getAttribute('aria-pressed')!=='false'
                                       || !el('liveApplyLayer').disabled) throw Error('Unexpected live state');
                                   return {play:el('livePlay').title,apply:el('liveApply').title,layer:el('liveApplyLayer').title,
-                                    seed:Number(el('liveSeed').value),strength:Number(el('liveStrength').value)};
+                                    seed:Number(el('liveSeed').value),strength:Number(el('liveStrength').getAttribute('aria-valuenow') || el('liveStrength').value)};
                                 })()""")
-                                if actual != json.loads((WORK / "krita-1.53.0/live.json").read_text("utf-8")):
+                                expected_live = json.loads((WORK / "krita-1.53.0/live.json").read_text("utf-8"))
+                                if "recording.js" in files:
+                                    actual["record"] = await dev.evaluate("""(() => {
+                                      const buttons = Array.from(document.querySelectorAll('#liveActions button'));
+                                      if (buttons.map(b=>b.id).join(',') !== 'livePlay,liveRecord,liveApply,liveApplyLayer'
+                                          || buttons[1].disabled || buttons[1].getAttribute('aria-pressed') !== 'false')
+                                        throw Error('Unexpected live recording actions');
+                                      return buttons[1].title;
+                                    })()""")
+                                    actual["strengthSteps"] = await dev.evaluate("""(() => {
+                                      const el=id=>document.getElementById(id);
+                                      const results=['strengthUp','strengthUp','strengthDown'].map(id=>{
+                                        el(id).click(); return Number(el('livePercent').value);
+                                      });
+                                      el('livePercent').value='30'; el('livePercent').dispatchEvent(new Event('change'));
+                                      el('seedUp').click(); el('seedDown').click();
+                                      if (Number(el('liveSeed').value)!==42) throw Error('Seed stepping failed');
+                                      return results;
+                                    })()""")
+                                    actual["sliderSteps"] = await dev.evaluate("""(() => {
+                                      const slider=document.getElementById('liveStrength');
+                                      const steps=['Home','ArrowRight','PageUp','End','ArrowLeft'].map(key=>{
+                                        slider.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true}));
+                                        return Number(slider.getAttribute('aria-valuenow'));
+                                      });
+                                      const input=document.getElementById('livePercent');
+                                      input.value='30'; input.dispatchEvent(new Event('change'));
+                                      return steps;
+                                    })()""")
+                                    drag = await dev.evaluate("""(() => {
+                                      const h=document.getElementById('liveHandle').getBoundingClientRect();
+                                      const s=document.getElementById('liveStrength').getBoundingClientRect();
+                                      return {x:h.left+h.width/2,y:h.top+h.height/2,end:s.right-h.width/2};
+                                    })()""")
+                                    await dev.call("Input.dispatchMouseEvent",type="mousePressed",button="left",clickCount=1,x=drag["x"],y=drag["y"])
+                                    await dev.call("Input.dispatchMouseEvent",type="mouseMoved",buttons=1,x=drag["end"],y=drag["y"])
+                                    await dev.call("Input.dispatchMouseEvent",type="mouseReleased",button="left",x=drag["end"],y=drag["y"])
+                                    if await dev.evaluate("document.getElementById('livePercent').value") != "100":
+                                        raise ValueError("Live slider drag did not reach maximum strength")
+                                    await dev.evaluate("""(() => {
+                                      const el=id=>document.getElementById(id);
+                                      el('liveStrength').blur();
+                                      el('livePercent').value='30'; el('livePercent').dispatchEvent(new Event('change'));
+                                    })()""")
+                                else:
+                                    expected_live.pop("sliderSteps", None)
+                                    expected_live.pop("record", None)
+                                    expected_live.pop("strengthSteps", None)
+                                if actual != expected_live:
                                     raise ValueError(f"Live controls differ from Krita: {actual!r}")
                             if scene == "prompts":
                                 prompt_ref = json.loads((WORK / "krita-1.53.0/prompts.json").read_text("utf-8"))

@@ -7,7 +7,8 @@ import { bindPrompt } from "./prompt.js";
 import { ConditioningLayers, Modes } from "./conditioning.js";
 import { GenerationModes, ModeStyle } from "./generation.js";
 import { QueueOptions } from "./queue.js";
-import { LiveScheduler } from "./live.js";
+import { importRecording, RecordedFrame, Recording } from "./recording.js";
+import { bindLiveSlider, LiveScheduler } from "./live.js";
 declare function require(name: "photoshop"): PngHost;
 declare function require(name: "uxp"): {host: {version: string; uiLocale?: string}};
 declare function require(name: "./zh-cn.json"): {translations: Record<string, string>};
@@ -24,7 +25,7 @@ const generate = el<HTMLButtonElement>("generate"), connect = el<HTMLButtonEleme
 const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 let busy = false;
 type Sampling = {sampler:string; scheduler:string; steps:number; cfg:number};
-type Preset = ModeStyle & PickerStyle & Sampling & { checkpoint: string; live_sampling:Sampling; edit: boolean; unblur: boolean; controls: Modes };
+type Preset = ModeStyle & PickerStyle & Sampling & { checkpoint: string; live_sampling:Sampling & {snap?:(number|null)[]}; edit: boolean; unblur: boolean; controls: Modes };
 let presets: Preset[] = [];
 let link: "untried" | "bridge" | "catalog" | "offline" | "comfyError" = "untried";
 let modelCount = 0, loraCount = 0;
@@ -46,7 +47,14 @@ const liveStrengths = new Map<number,number>();
 const liveResults = new Map<number,{id:string; frame:Capture; preview:string}>();
 let liveDocument:number|undefined;
 let liveProgress = "";
-const live = new LiveScheduler(liveSignature,()=>buildPacket(undefined,false,true),generateLive,controls,say);
+let recording:Recording|undefined;
+const pendingRecordings = new Map<number,Recording>();
+const importing = new Set<number>();
+let startingRecord = false, canRecord = false;
+const live = new LiveScheduler(liveSignature,()=>buildPacket(undefined,false,true),generateLive,()=>{
+  if (!live.active && recording) stopRecording();
+  controls();
+},say);
 const generation = new GenerationModes(tr,controls);
 const queue = new QueueOptions(tr, scope => void run(async () => {
   const jobs = [...outstanding.values()].filter(j => j.frame.id === documentId && (scope === "all" || j.state === scope));
@@ -92,13 +100,24 @@ function showLive(preset:Preset|undefined) {
   for (const name of ["strengthRow","customInpaint","modeMenu","queueOptions","preview","result"])
     el(name).style.display="none";
   const play=el<HTMLButtonElement>("livePlay");
-  play.disabled = !live.active && (generate.disabled || !preset);
+  play.disabled = importing.has(id!) || (!live.active && (generate.disabled || !preset));
   play.setAttribute("aria-pressed",String(live.active));
   el("playIcon").setAttribute("src","assets/"+(live.active?"pause":"play")+"-dark.svg");
+  const recordButton=el<HTMLButtonElement>("liveRecord");
+  recordButton.disabled = startingRecord || importing.has(id!) ||
+    (!recording && !pendingRecordings.has(id!) && (generate.disabled || !preset || !canRecord));
+  recordButton.title = pendingRecordings.has(id!) ? tr("导入已保存的录制帧","Import saved frames") :
+    link==="catalog" && !canRecord ? tr("请重启项目的新版 Bridge","Restart the updated project Bridge") :
+    tr("开始实时生成并将图像作为关键帧插入动画","Start live generation and insert images as keyframes into an animation");
+  recordButton.setAttribute("aria-label",recordButton.title);
+  recordButton.setAttribute("aria-pressed",String(recording?.document===id && !!recording));
+  el("recordIcon").setAttribute("src","assets/"+(recording?"record-active":"record")+"-dark.svg");
   const amount=liveStrengths.get(id!) ?? 30;
-  el<HTMLInputElement>("liveStrength").value=String(amount);
-  el<HTMLInputElement>("livePercent").value=String(amount);
+  drawLiveSlider(amount);
+  if (document.activeElement!==el("livePercent")) el<HTMLInputElement>("livePercent").value=String(amount);
+  el("livePercent").setAttribute("aria-valuenow",String(amount));
   if (id && document.activeElement !== el("liveSeed")) el<HTMLInputElement>("liveSeed").value=String(queue.liveSeed(id));
+  if (id) el("liveSeed").setAttribute("aria-valuenow",String(queue.liveSeed(id)));
   const editing=generation.editing(preset);
   el<HTMLButtonElement>("liveEdit").disabled=!preset?.edit_style || preset.edit;
   el("liveEdit").title=editing ? tr("切换至生成模式","Switch to generate mode") : tr("切换至编辑模式","Switch to edit mode");
@@ -150,7 +169,20 @@ async function generateLive(packet:Awaited<ReturnType<typeof buildPacket>>,curre
     const previous=liveResults.get(packet.frame.id);
     liveResults.set(packet.frame.id,{id:reply.id,frame:packet.frame,preview:"data:image/png;base64,"+btoa(binary)});
     retained=true; liveProgress=""; controls();
-    if (previous) await releaseLive(previous.id);
+    try {
+      if (recording && recording.document===packet.frame.id) {
+        const take = recording, f = packet.frame;
+        if (f.docWidth!==take.width || f.docHeight!==take.height || host.app.activeDocument.path!==take.path)
+          throw new Error(tr("录制文档或尺寸已改变","Recording document or dimensions changed"));
+        take.writing = (async()=>{
+          const body = JSON.stringify({source:take.path,document:f.id,width:f.docWidth,height:f.docHeight,x:f.area.left,y:f.area.top});
+          const frame:RecordedFrame = await (await api(path+"/record","POST",body)).json();
+          take.frames.push(frame);
+          take.prompt = packet.prompt;
+        })();
+        await take.writing;
+      }
+    } finally { if (previous) await releaseLive(previous.id); }
   } finally {
     if (finished && !retained) await releaseLive(reply.id);
   }
@@ -172,10 +204,55 @@ async function applyLive(newLayer:boolean) {
     const f=result.frame, cropped=f.width!==f.docWidth || f.height!==f.docHeight;
     const suffix=cropped ? "/live-png?width="+f.docWidth+"&height="+f.docHeight+"&x="+f.area.left+"&y="+f.area.top : "/png";
     const bytes=await (await api("/jobs/"+result.id+suffix)).arrayBuffer();
-    await chooseExchange(exchange);
-    await applyPng(host,result.frame,bytes,name);
+    await applyPng(host,result.frame,bytes,name,await chooseExchange(exchange));
   }
 }
+async function finishRecording(take:Recording) {
+  if (importing.has(take.document)) return;
+  importing.add(take.document);
+  controls();
+  try {
+    try { await take.writing; }
+    finally {
+      if (take.frames.length) {
+        if (!host.app.documents.length || host.app.activeDocument.id!==take.document)
+          throw new Error(tr("切回原文档，再点录制按钮导入已保存的帧","Return to the source document and press Record to import saved frames"));
+        await importRecording(host,take);
+      }
+      pendingRecordings.delete(take.document);
+    }
+  } catch (error) { say(String(error)); }
+  finally { importing.delete(take.document); controls(); }
+}
+function stopRecording() {
+  const take = recording!;
+  recording = undefined;
+  pendingRecordings.set(take.document,take);
+  void finishRecording(take);
+}
+el("liveRecord").addEventListener("click",async()=>{
+  if (startingRecord || !documentId || importing.has(documentId)) return;
+  const pendingTake = pendingRecordings.get(documentId);
+  if (pendingTake) { await finishRecording(pendingTake); return; }
+  if (recording) { live.stop(); return; }
+  if (!canRecord || generate.disabled || !inLive()) return;
+  const doc = host.app.activeDocument;
+  let path:string|undefined;
+  try { path = doc.path; } catch { /* Unsaved documents may have no file reference. */ }
+  if (!path || (!doc.cloudDocument && !/[\\\\/]/.test(path))) {
+    say(tr("请先保存文档，再录制帧！","Cannot save recorded frames, document must be saved first!"));
+    return;
+  }
+  startingRecord=true; controls();
+  try {
+    const root = await chooseExchange(exchange);
+    if (!host.app.documents.length || host.app.activeDocument.id!==doc.id || doc.path!==path || !inLive() || generate.disabled) return;
+    recording={document:doc.id,path,width:doc.width,height:doc.height,exchange:root,
+      prompt:el<HTMLTextAreaElement>("positive").value,frames:[]};
+    liveDocument=doc.id; liveProgress=""; say(""); live.start();
+  } catch (error) { say(String(error)); }
+  finally { startingRecord=false; controls(); }
+});
 el("livePlay").addEventListener("click",()=>{
   if (live.active) { live.stop(); return; }
   if (!documentId || generate.disabled || !inLive()) return;
@@ -184,15 +261,43 @@ el("livePlay").addEventListener("click",()=>{
 el("liveEdit").addEventListener("click",()=>generation.toggleEdit());
 el("liveApply").addEventListener("click",()=>run(()=>applyLive(false)));
 el("liveApplyLayer").addEventListener("click",()=>run(()=>applyLive(true)));
-for (const [id,event] of [["liveStrength","input"],["liveStrength","change"],["livePercent","change"]] as const)
-  el(id).addEventListener(event,()=>{
-    const amount=Number(el<HTMLInputElement>(id).value);
-    if (documentId && Number.isInteger(amount) && amount>=1 && amount<=100) liveStrengths.set(documentId,amount);
-    controls();
-  });
-el("liveSeed").addEventListener("change",()=>{
-  if (documentId) el<HTMLInputElement>("liveSeed").value=String(queue.liveSeed(documentId,Number(el<HTMLInputElement>("liveSeed").value)));
+function snapStrength(value:number) {
+  const chosen = presets.find(p=>p.id===style.value);
+  const active = generation.editing(chosen) && chosen?.edit_style ? presets.find(p=>p.id===chosen.edit_style) : chosen;
+  return active?.live_sampling?.snap?.[value-1];
+}
+const drawLiveSlider=bindLiveSlider(()=>liveStrengths.get(documentId!) ?? 30,value=>{
+  if (documentId) liveStrengths.set(documentId,snapStrength(value)||value);
+  controls();
 });
+for (const [field,up,down] of [["livePercent","strengthUp","strengthDown"],["liveSeed","seedUp","seedDown"]] as const) {
+  const input=el<HTMLInputElement>(field), percent=field==="livePercent";
+  const min=percent?1:0, max=percent?100:2**32-1;
+  const set=(step:number)=>{
+    if (!documentId) return;
+    const previous=percent ? liveStrengths.get(documentId) ?? 30 : queue.liveSeed(documentId);
+    const clamp=(v:number)=>Math.max(min,Math.min(max,v));
+    let value=previous;
+    if (step===0) {
+      if (/^\d+$/.test(input.value.trim())) value=clamp(Number(input.value));
+    } else if (percent) {
+      const point=(v:number)=>clamp(snapStrength(v) || Math.floor(v/5)*5);
+      let next=clamp(previous+step);
+      while (next>min && next<max && point(next)===point(previous)) next+=step;
+      value=point(next);
+    } else value=clamp(previous+step);
+    if (percent) liveStrengths.set(documentId,value); else queue.liveSeed(documentId,value);
+    input.value=String(value); controls();
+  };
+  input.addEventListener("change",()=>set(0));
+  for (const [id,step] of [[up,1],[down,-1]] as const) el(id).addEventListener("click",()=>set(step));
+  input.addEventListener("keydown",e=>{
+    if (e.key==="ArrowUp" || e.key==="ArrowDown") { e.preventDefault(); set(e.key==="ArrowUp"?1:-1); }
+  });
+  input.addEventListener("wheel",e=>{
+    if (document.activeElement===input && e.deltaY) { e.preventDefault(); set(e.deltaY<0?1:-1); }
+  });
+}
 el("liveRandom").addEventListener("click",()=>{ if (documentId) { queue.liveSeed(documentId,Math.floor(Math.random()*2**32)); controls(); } });
 function controls() {
   const preset = presets.find(s => s.id === style.value);
@@ -228,12 +333,17 @@ function controls() {
 }
 function labels() {
   upscaleLabels(tr);
-  for (const [id,key] of [["livePlay","Start/stop live preview"],["liveApply","Copy the current result to the active layer"],
+  for (const [id,key] of [["livePlay","Start/stop live preview"],["liveRecord","Start live generation and insert images as keyframes into an animation"],["liveApply","Copy the current result to the active layer"],
     ["liveApplyLayer","Create a new layer with the current result"],["liveRandom","Generate a random seed value to get a variation of the image."]] as const) {
     el(id).title=tr(key,key); el(id).setAttribute("aria-label",tr(key,key));
   }
   el("liveStrengthLabel").textContent = tr("强度","Strength")+": ";
   el("liveSeedLabel").textContent = tr("种子","Seed")+": ";
+  const seedTip="The seed controls the random part of the output. The same seed value will always produce the same result.";
+  el("liveSeedBox").title=tr(seedTip,seedTip);
+  for (const [id,zh,en] of [["strengthUp","增加强度","Increase strength"],["strengthDown","降低强度","Decrease strength"],
+    ["seedUp","增加种子值","Increase seed"],["seedDown","减小种子值","Decrease seed"]])
+    el(id!).setAttribute("aria-label",tr(zh!,en!));
   const selected = source.value;
   source.innerHTML = "";
   option(source, "canvas", tr("合成画布", "Canvas")); option(source, "layer", tr("当前图层", "Active Layer"));
@@ -386,7 +496,7 @@ function connectPanel(preferred?: string) { return run(async () => {
   link = "bridge"; controls();
   say(tr("正在检查 ComfyUI 节点、模型和风格…", "Checking ComfyUI nodes, models and styles…"));
   let data: {styles: Preset[]; models: string[]; loras: string[]; upscalers: string[];
-    recentStyles:string[]; recentStylesCount:number; initialStyle:PickerStyle};
+    recording?:boolean; recentStyles:string[]; recentStylesCount:number; initialStyle:PickerStyle};
   try {
     data = await (await api("/connect", "POST")).json();
     if (!("live" in data) || !("generation_modes" in data) || !data.initialStyle?.id || !Array.isArray(data.recentStyles) || !Array.isArray(data.upscalers)
@@ -397,6 +507,7 @@ function connectPanel(preferred?: string) { return run(async () => {
     el("preferences").style.display = "block";
     throw e;
   }
+  canRecord = data.recording === true;
   link = "catalog"; presets = data.styles; modelCount = data.models.length; loraCount = data.loras.length;
   loadUpscalers(data.upscalers, tr);
   style.load(presets,data.recentStyles,data.recentStylesCount,data.initialStyle,origin === documentId ? old : undefined);
@@ -501,7 +612,7 @@ async function submitJob(preprocessor?:Preprocessor,replace=false) {
   if (fromRegions && preprocessor) {
     const output = await (await api("/segmentation/" + (nativePixels ? "pixels" : "png"), "POST", body.buffer)).arrayBuffer();
     const name = "[Control] " + tr("分割", "Segment");
-    const layer = nativePixels ? await apply(host, frame, new Uint8Array(output), name) : await applyPng(host, frame, output, name);
+    const layer = nativePixels ? await apply(host, frame, new Uint8Array(output), name) : await applyPng(host, frame, output, name, await chooseExchange(exchange));
     preprocessor.bind(layer); say(tr("已从区域建立分割图层", "Created segmentation layer from regions")); return;
   }
   const {jobs} = await (await api("/jobs", "POST", body.buffer)).json() as {
@@ -532,10 +643,10 @@ el("apply").addEventListener("click", () => run(async () => {
     if (target) await openUpscaledPixels(host, selected.frame, rgba, target.width, target.height, selected.name);
     else { const id = await apply(host, selected.frame, rgba, selected.name); selected.bindControl?.(id); }
   } else {
-    await chooseExchange(exchange);
+    const directory=await chooseExchange(exchange);
     const png = await (await api(path + "/png")).arrayBuffer();
     if (target) await openUpscaledPng(host, selected.frame, png, target.width, target.height, selected.name);
-    else { const id = await applyPng(host, selected.frame, png, selected.name); selected.bindControl?.(id); }
+    else { const id = await applyPng(host, selected.frame, png, selected.name, directory); selected.bindControl?.(id); }
   }
   say(target ? tr("已打开放大文档", "Opened upscaled document") : tr("已写入新图层", "Applied to a new layer"));
 }));
