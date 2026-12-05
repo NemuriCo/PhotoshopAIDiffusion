@@ -64,10 +64,18 @@ def unpack(body):
     graph = meta.get("workflow")
     if graph is not None and (
             not isinstance(graph, dict) or not isinstance(graph.get("id"), str)
-            or not isinstance(graph.get("revision"), str) or graph.get("source", "local") not in ("remote","local")
+            or not isinstance(graph.get("revision"), str) or graph.get("source", "local") not in ("remote","local","document")
             or editing or live or meta.get("upscale") or meta.get("preprocessor") or meta.get("animation_quality")
             or meta.get("mode", "automatic") != "automatic"):
         raise ValueError("无效的自定义工作流设置")
+    if graph and graph.get("source") == "document":
+        length = meta.get("graph_bytes")
+        if type(length) is not int or not 0 < length <= len(pixels):
+            raise ValueError("缺少文档内的工作流")
+        graph["graph"] = json.loads(bytes(pixels[:length]))
+        pixels = pixels[length:]
+    elif "graph_bytes" in meta:
+        raise ValueError("仅文档工作流可携带内嵌图")
     quality = meta.get("animation_quality")
     if quality is not None and (quality not in ("fast", "quality") or live or
             meta.get("upscale") or meta.get("preprocessor") or meta.get("mask") is not None or
@@ -170,7 +178,7 @@ def application(engine, exchange=None):
     exchange.mkdir(exist_ok=True)
 
     async def health(request):
-        return web.json_response({"bridge": "0.11.0", "upstream": "1.53.0", "comfy": engine.url,
+        return web.json_response({"bridge": "0.11.1", "upstream": "1.53.0", "comfy": engine.url,
                                   "connected": engine.connected.is_set(), "exchange": str(exchange)})
 
     async def catalog(request):
@@ -363,7 +371,8 @@ def application(engine, exchange=None):
             return web.Response(status=204)
         await engine.connect()
         importing = request.path == "/workflows"
-        source = payload.get("graph") if importing else library.read(name, payload.get("source", "local"))
+        source = (payload.get("graph") if importing or payload.get("source")=="document"
+                  else library.read(name, payload.get("source", "local")))
         graph = custom_workflows.import_graph(source, engine.client.models.node_inputs)
         metadata = custom_workflows.describe(graph)
         if importing:

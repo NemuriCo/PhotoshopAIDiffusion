@@ -11,10 +11,10 @@ export type GraphOutput={images:[number,number][];offset:[number,number];name:st
   batch_mode:string;text:Record<string,{name:string;text:string;mime:string}>};
 function token(){return Array.from({length:4},()=>Math.floor(Math.random()*2**32).toString(16).padStart(8,"0")).join("");}
 
-export function packPixels(meta:object,frame:Capture,parts:Part[]) {
+export function packPixels(meta:object,frame:Capture,parts:Part[],graph?:Uint8Array) {
   const header=unescape(encodeURIComponent(JSON.stringify(meta)));
   if(header.length>65536)throw Error("提示词和图层设置超过 64 KiB");
-  const data=[frame.pixels,frame.mask,...parts.map(p=>p.bytes)];
+  const data=[graph,frame.pixels,frame.mask,...parts.map(p=>p.bytes)];
   const body=new Uint8Array(4+header.length+data.reduce((n,b)=>n+(b?.byteLength || 0),0));
   new DataView(body.buffer).setUint32(0,header.length);
   for(let i=0;i<header.length;i++)body[i+4]=header.charCodeAt(i);
@@ -24,7 +24,7 @@ export function packPixels(meta:object,frame:Capture,parts:Part[]) {
 }
 
 export async function captureGraph(host:PngHost,native:boolean,directory:()=>Promise<Folder>,api:Api,
-    spec:GraphRequest,params:Param[],selection:boolean,settings:Record<string,unknown>) {
+    spec:GraphRequest,params:Param[],selection:boolean,settings:Record<string,unknown>,embedded?:object) {
   const {frame:whole,doc}=await frameBounds(host,true);
   if(!native)await directory();
   const frame=native?await capture(host,true,false,async()=>whole.area,!selection):await capturePng(host,true,false,!selection);
@@ -86,9 +86,10 @@ export async function captureGraph(host:PngHost,native:boolean,directory:()=>Pro
     } finally {if(snapshot)await snapshot.delete();}
   }
   const mask=frame.mask?[frame.area.left,frame.area.top,frame.width,frame.height]:undefined;
-  const meta={...settings,workflow:spec,document:doc.id,width:whole.width,height:whole.height,components:frame.components,
+  const graph=embedded?Uint8Array.from(unescape(encodeURIComponent(JSON.stringify(embedded))),c=>c.charCodeAt(0)):undefined;
+  const meta={...settings,workflow:spec,graph_bytes:graph?.length,document:doc.id,width:whole.width,height:whole.height,components:frame.components,
     encoding:frame.encoding,mask,layers:parts.map(p=>p.meta)};
-  return {frame:whole,body:packPixels(meta,frame,parts),location:JSON.stringify([whole.id,whole.area,spec.revision])};
+  return {frame:whole,body:packPixels(meta,frame,parts,graph),location:JSON.stringify([whole.id,whole.area,spec.revision])};
 }
 
 export async function applyGraph(host:PngHost,frame:Capture,output:GraphOutput,index:number,mode:string,

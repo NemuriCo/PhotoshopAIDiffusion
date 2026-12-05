@@ -119,6 +119,7 @@ def main(scene):
             with urlopen(request, timeout=20) as response:
                 config["catalogResponses"][method+" "+request.full_url] = json.load(response)
         if scene == "graph":
+            config["testFolder"] = "file:/" + directory.as_posix()
             origin = "http://127.0.0.1:7823"
             samples = graph_responses(config["catalogResponses"]["POST "+origin+"/connect"]["comfy"])
             for route, value in samples.items():

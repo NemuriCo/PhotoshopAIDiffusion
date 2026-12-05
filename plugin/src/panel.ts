@@ -1,6 +1,7 @@
 import { Layer, apply, inverseBounds, MaskPlan, capture, Capture, frameBounds, imagingAPI, openUpscaledPixels, unpackPixels } from "./host.js";
 import { applyPng, capturePng, chooseExchange, openUpscaledPng, PngHost, readLayerPng } from "./png-host.js";
 import {GraphWorkspace, GraphMode, inGraph} from "./graph.js";
+import {GraphDocuments} from "./graph-document.js";
 import {applyGraph, captureGraph, GraphOutput, packPixels} from "./graph-host.js";
 import {animationLayers, AnimationWorkspace, FrameRequest, inAnimation} from "./animation.js";
 import { bindUpscale, inUpscale, loadUpscalers, updateUpscale, upscaleLabels, upscaleSettings, upscaleStrength } from "./upscale.js";
@@ -62,7 +63,7 @@ async function confirmGraph(title:string,message:string) {
   try {return await (dlg as HTMLDialogElement & {uxpShowModal(o:object):Promise<string>}).uxpShowModal({title})==="yes";}
   finally {dlg.remove();}
 }
-const graph=new GraphWorkspace(api,tr,controls,say,()=>{if(!generate.disabled)void run(primary);},confirmGraph);
+const graph=new GraphWorkspace(api,tr,controls,say,()=>{if(!generate.disabled)void run(primary);},confirmGraph,new GraphDocuments(host));
 const graphLive=new LiveScheduler(()=>inGraph() && graph.mode==="live" && graph.valid && documentId===graphLiveDoc && link==="catalog" ?
   JSON.stringify([documentId,graph.request,host.app.activeDocument.activeHistoryState?.id,documentRevision,
     style.value,el<HTMLTextAreaElement>("positive").value,el<HTMLTextAreaElement>("negative").value]):undefined,
@@ -760,7 +761,8 @@ async function buildGraphPacket() {
   if(spec.mode==="live")Object.assign(prefs,{seed:queue.liveSeed(id),batches:1,replace:[]});
   const prompt=el<HTMLTextAreaElement>("positive").value, negative=el<HTMLTextAreaElement>("negative").value;
   const settings={...prefs,style:style.value || "",strength:Number(strength.value)/100,prompt,negative};
-  const packet=await captureGraph(host,nativePixels,()=>chooseExchange(exchange),api,spec,def.parameters,!!def.selection,settings);
+  const packet=await captureGraph(host,nativePixels,()=>chooseExchange(exchange),api,spec,def.parameters,!!def.selection,settings,
+    spec.source==="document"?def.graph:undefined);
   if(!inGraph() || documentId!==id || JSON.stringify(graph.request)!==JSON.stringify(spec))throw Error("读取期间工作流或文档已改变");
   return {...packet,spec};
 }

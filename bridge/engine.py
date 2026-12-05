@@ -363,7 +363,8 @@ class Engine:
             region_size = bounds.extent
         works = []
         if spec:
-            graph = import_graph(self.workflows.read(spec["id"], spec.get("source", "local")), client.models.node_inputs)
+            source = spec["graph"] if spec.get("source")=="document" else self.workflows.read(spec["id"], spec.get("source","local"))
+            graph = import_graph(source, client.models.node_inputs)
             bindings = {}
             for item, payload in layers:
                 kind = item["kind"]

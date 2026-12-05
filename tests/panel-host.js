@@ -3,10 +3,18 @@ const ps = require("photoshop");
 const result = {host:require("uxp").host.version,version:config.version,archive:config.archive,requests:[],passed:false};
 const sleep = ms => new Promise(ok=>setTimeout(ok,ms));
 const el = id => document.getElementById(id);
+let externalWorkflow=true;
 const readBridge = (url, options={}) => {
   const route = (options.method || "GET") + " " + url;
   if (!Object.prototype.hasOwnProperty.call(config.catalogResponses,route)) throw Error("Unexpected panel request: "+route);
   result.requests.push(route);
+  if(!externalWorkflow && route.endsWith("/workflows"))return Promise.resolve({ok:true,json:async()=>[]});
+  if(!externalWorkflow && route.endsWith("/workflows/describe")){
+    const spec=JSON.parse(options.body);
+    if(spec.source!=="document" || JSON.stringify(spec.graph)!==JSON.stringify(config.catalogResponses[route].graph))
+      throw Error("重新打开后未加载 PSD 内保存的工作流图");
+    result.embeddedGraph=true;
+  }
   return Promise.resolve({ok:true,json:async()=>config.catalogResponses[route]});
 };
 function bundled(name) {
@@ -122,6 +130,53 @@ try {
   }
   require("fs").writeFileSync(config.ready,JSON.stringify(result.rects),"utf8");
   await sleep(2500);
+  if(config.scene==="graph" && factories["graph-document.js"]){
+    // Photoshop document save/close must run outside the script's modal UI.
+    dialog.close(); await opened; opened=undefined;
+    const checkpoint=step=>require("fs").writeFileSync(config.ready,JSON.stringify({step}),"utf8");
+    checkpoint("编辑参数");
+    const field=name=>Array.from(el("graphParams").querySelectorAll("[data-graph-param]")).find(p=>p.getAttribute("aria-label")===name);
+    const set=(p,value)=>{p.value=value;p.dispatchEvent(new Event("input",{bubbles:true}));};
+    const getMetadata=async()=> (await ps.action.batchPlay([{_obj:"get",
+      _target:[{_property:"generatorSettings"},{_ref:"document",_id:doc.id}]}],{}))[0].generatorSettings;
+    const original=doc.id;
+    const [other]=await ps.action.batchPlay([{_obj:"set",_target:[{_property:"generatorSettings"},{_ref:"document",_id:doc.id}],
+      property:"graphReviewOther",to:{_obj:"null",json:"保留"}}],{});
+    if(other._obj==="error")throw Error(other.message);
+    set(field("Prompt"),"雨后的上海");set(field("Steps"),"17");
+    await click(el("mode"));await click(el("graphModeMenu").children[2]);
+    const split=el("graphSplitter"), move=new Event("keydown",{bubbles:true});
+    const initialHeight=parseInt(el("graphParams").style.height);
+    Object.defineProperty(move,"key",{value:"ArrowDown"});split.dispatchEvent(move);
+    const height=parseInt(el("graphParams").style.height);
+    if(height===initialHeight || !Number.isFinite(height))throw Error("参数区域高度未改变");
+    let saved;
+    for(let n=0;n<50;n++){
+      const m=await getMetadata();
+      if(m.photoshopAIDiffusion)saved=JSON.parse(m.photoshopAIDiffusion.json);
+      if(saved?.height===height && saved?.mode==="animation")break;
+      await sleep(100);
+    }
+    if(saved?.height!==height || saved?.mode!=="animation" || !saved.graph)throw Error("图或参数未写入 PSD");
+    checkpoint("保存 PSD");
+    const folder=await require("uxp").storage.localFileSystem.getEntryWithUrl(config.testFolder);
+    const file=await folder.createFile("参数恢复.psd",{overwrite:false});
+    await doc.saveAs.psd(file);
+    checkpoint("关闭 PSD");
+    await doc.closeWithoutSaving(); doc=undefined;
+    externalWorkflow=false;doc=await ps.app.open(file);
+    checkpoint("重开 PSD");
+    document.dispatchEvent(new Event("pointerenter"));
+    for(let n=0;n<50 && !result.embeddedGraph;n++)await sleep(100);
+    const m=await getMetadata();
+    result.reopened={newDocumentId:doc.id!==original,prompt:field("Prompt")?.value,steps:Number(field("Steps")?.value),
+      mode:el("generateLabel").textContent,height:el("graphParams").style.height,other:m.graphReviewOther?.json,
+      selection:el("workflow").children[0]?.textContent};
+    const r=result.reopened;
+    if(!result.embeddedGraph || !r.newDocumentId || r.prompt!=="雨后的上海" || r.steps!==17 || r.height!==height+"px" ||
+       r.mode!=="生成动画" || r.other!=="保留" || !r.selection?.includes("Embedded Workflow"))
+      throw Error("重开 PSD 后界面不符："+JSON.stringify(r));
+  }
   result.passed=true;
 } catch(e) {result.error=String(e);result.stack=String(e.stack || "");}
 finally {

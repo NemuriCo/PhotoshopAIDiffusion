@@ -1,5 +1,6 @@
 """Loopback protocol fixture. This test does not run a model or Photoshop."""
 import asyncio
+import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -154,9 +155,20 @@ class TransportTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(selected["revision"],entry["revision"])
                     for with_images in [True, False]:
                         graph_spec = choices[0] | {"revision":entry["revision"], "params":{"图像":with_images}}
+                        embedded = b""
+                        if not with_images:
+                            graph_spec.update(source="document",id="仅存在于测试文档")
+                            described=await client.post("/workflows/describe",json=graph_spec | {"graph":graph})
+                            self.assertEqual(described.status,200)
+                            self.assertEqual((await described.json())["revision"],entry["revision"])
+                            embedded=json.dumps(graph).encode()+bytes([32])*65536
                         header = dict(width=8,height=8,components=3,style="",prompt="",negative="",strength=1,
                                       seed=42,workflow=graph_spec)
-                        submitted = await client.post("/jobs",data=packet(header,bytes([7,15,33])*64))
+                        if embedded:
+                            missing=await client.post("/jobs",data=packet(header,bytes([7,15,33])*64))
+                            self.assertEqual(missing.status,400)
+                            header["graph_bytes"]=len(embedded)
+                        submitted = await client.post("/jobs",data=packet(header,embedded+bytes([7,15,33])*64))
                         self.assertEqual(submitted.status,202,await submitted.text())
                         path = "/jobs/" + (await submitted.json())["id"]
                         while (state := await (await client.get(path)).json())["state"] in ("queued","running"):

@@ -1,7 +1,7 @@
 import type {PickerStyle} from "./style-picker.js";
+import type {GraphDocuments,GraphRef as Reference,GraphValues} from "./graph-document.js";
 
 type Value = string | boolean | number;
-type Reference = {id:string; source:"remote"|"local"};
 type Parameter = {name:string; label:string; group:string; kind:string; default:Value|null;
   min:number|null; max:number|null; choices:string[]|null};
 export type GraphMode = "regular" | "live" | "animation";
@@ -11,7 +11,8 @@ export type GraphRequest = Reference & {revision:string; params:Record<string,Va
 type Api = (url:string, method?:string, body?:string)=>Promise<Response>;
 type LayerChoice = {id:number; name:string};
 type Texts = Record<string,{name:string; text:string; mime:string}>;
-type State = {selected?:Reference; params:Map<string,Record<string,Value>>; mode:GraphMode; height:number; outputs:Texts};
+type State = {selected?:Reference; embedded?:{id:string;graph:object}; loaded?:boolean;
+  params:Map<string,GraphValues>; mode:GraphMode; height:number; outputs:Texts};
 type Tr = (zh:string,en:string)=>string;
 type Uxp = {storage:{localFileSystem:{getFileForOpening(options:{types:string[]}):Promise<null|{name:string;read():Promise<string>}>}};
   shell:{openExternal(url:string,description:string):Promise<string>}};
@@ -43,6 +44,7 @@ export class GraphWorkspace {
   private online=false;
   private serial=0;
   private items:Reference[]=[];
+  private documentEntry?:{id:string;graph:object};
   private formKey="";
   private outputKey="";
   private edit=false;
@@ -56,9 +58,9 @@ export class GraphWorkspace {
   definition?:Definition;
 
   constructor(private api:Api,private tr:Tr,private changed:()=>void,private error:(s:string)=>void,
-      private generate:()=>void,private confirm:(title:string,message:string)=>Promise<boolean>) {
+      private generate:()=>void,private confirm:(title:string,message:string)=>Promise<boolean>,private documents?:GraphDocuments) {
     const action=(id:string,fn:()=>Promise<void>)=>button(id).addEventListener("click",()=>void fn().catch(e=>this.error(String(e))));
-    select("workflow").addEventListener("change",()=>void this.choose(this.items[Number(select("workflow").value)]).catch(e=>this.error(String(e))));
+    select("workflow").addEventListener("change",()=>void this.choose(this.items[Number(select("workflow").value)],true).catch(e=>this.error(String(e))));
     action("importWorkflow",async()=>{
       const file=await require("uxp").storage.localFileSystem.getFileForOpening({types:["json"]});
       if (!file) return;
@@ -88,7 +90,10 @@ export class GraphWorkspace {
     action("deleteWorkflow",async()=>{
       const ref=this.state.selected;
       if (ref?.source!=="local" || !await this.confirm(this.t("Delete Workflow"),this.t("Are you sure you want to delete the current workflow?")+"\n"+ref.id)) return;
-      await this.api("/workflows","DELETE",JSON.stringify(ref)); await this.reload();
+      const state=this.state;
+      await this.api("/workflows","DELETE",JSON.stringify(ref));
+      if(this.state!==state)return;
+      state.embedded=undefined;state.selected=undefined;await this.reload(undefined,true);
     });
     action("openComfy",async()=>{
       if (!/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/?$/i.test(this.comfy)) throw Error("仅支持打开本机 ComfyUI 地址");
@@ -100,7 +105,7 @@ export class GraphWorkspace {
         if (!this.active || this.serial!==epoch) break;
         const entries=await (await this.api("/workflows")).json() as Reference[];
         const next=entries.find(r=>r.source==="remote" && !known.has(key(r)));
-        if (next) {await this.reload(next); break;}
+        if (next) {await this.reload(next,true); break;}
       }
     });
     button("graphSettings").addEventListener("click",()=>{el("preferences").style.display="block";});
@@ -109,8 +114,8 @@ export class GraphWorkspace {
     let drag:{y:number;height:number}|undefined;
     split.addEventListener("pointerdown",e=>{drag={y:e.clientY,height:this.state.height};split.setPointerCapture?.(e.pointerId);});
     split.addEventListener("pointermove",e=>{if(drag)this.resize(drag.height+e.clientY-drag.y);});
-    for (const event of ["pointerup","pointercancel"]) split.addEventListener(event,()=>{drag=undefined;});
-    split.addEventListener("keydown",e=>{if(e.key==="ArrowUp"||e.key==="ArrowDown"){e.preventDefault();this.resize(this.state.height+(e.key==="ArrowUp"?-10:10));}});
+    for (const event of ["pointerup","pointercancel"]) split.addEventListener(event,()=>{if(drag)this.persist();drag=undefined;});
+    split.addEventListener("keydown",e=>{if(e.key==="ArrowUp"||e.key==="ArrowDown"){e.preventDefault();this.resize(this.state.height+(e.key==="ArrowUp"?-10:10));this.persist();}});
   }
   private t(s:string) {return this.tr(s,s);}
   private resize(height:number) {
@@ -118,6 +123,13 @@ export class GraphWorkspace {
     el("graphParams").style.height=this.state.height+"px";
   }
   get mode() {return this.state.mode;}
+  private persist() {
+    if(!this.documents || this.doc===undefined || !this.state.loaded)return;
+    const {selected,params,mode,height,embedded}=this.state;
+    if(selected && selected.id!==embedded?.id)return;
+    void this.documents.write(this.doc,{version:1,selected,graph:embedded?.graph,params:Object.fromEntries(params),mode,height})
+      .catch(e=>this.error(String(e)));
+  }
   get valid() {return this.online && !!this.definition && !this.definition.validation;}
   get request():GraphRequest {
     if (!this.valid || !this.state.selected) throw Error("请选择有效的工作流");
@@ -126,29 +138,66 @@ export class GraphWorkspace {
   }
   output(doc:number,text:Texts) {const state=this.docs.get(doc);if(state) state.outputs=text;this.changed();}
   private async save(id:string,graph:object,overwrite:boolean) {
+    const state=this.state;
     const result=await (await this.api("/workflows","POST",JSON.stringify({id,graph,overwrite}))).json();
-    this.edit=false; await this.reload({source:"local",id:result.id});
+    if(this.state!==state || !this.active)return;
+    this.edit=false; await this.reload({source:"local",id:result.id},true);
   }
-  private async reload(preferred=this.state.selected) {
+  private async reload(preferred?:Reference,save=false) {
     const epoch=++this.serial;
     this.definition=undefined;this.formKey="";this.changed();
+    const state=this.state;
+    if(!state.loaded && this.documents && this.doc!==undefined){
+      const stored=await this.documents.read(this.doc);
+      if(epoch!==this.serial)return;
+      if(stored){
+        state.selected=stored.selected;state.mode=stored.mode;state.height=stored.height;
+        state.params=new Map(Object.entries(stored.params));
+        if(stored.graph && stored.selected)state.embedded={id:stored.selected.id,graph:stored.graph};
+      }
+    }
+    state.loaded=true;preferred??=state.selected;
     const items:Reference[]=await (await this.api("/workflows")).json();
     if(epoch!==this.serial)return;
+    let matching=items.find(r=>preferred && key(r)===key(preferred)) || items.find(r=>r.id===preferred?.id);
+    this.documentEntry=undefined;
+    if(!matching && preferred && state.embedded?.id===preferred.id){
+      this.documentEntry=state.embedded;
+      matching={source:"document",id:preferred.id};items.push(matching);
+    }
+    if(matching && preferred && key(matching)!==key(preferred)){
+      const saved=state.params.get(key(preferred));
+      if(saved)state.params.set(key(matching),saved);
+    }
     this.items=items;
     const selectBox=select("workflow");selectBox.innerHTML="";
-    items.forEach((r,i)=>option(selectBox,String(i),r.id));
-    await this.choose(items.find(r=>preferred && key(r)===key(preferred)) || items[0]);
+    items.forEach((r,i)=>option(selectBox,String(i),r.source==="document" ? "Embedded Workflow ("+this.documents?.name(this.doc!)+")" : r.id));
+    await this.choose(matching || items[0],save);
   }
-  private async choose(ref?:Reference) {
+  private async choose(ref?:Reference,save=false) {
     const epoch=++this.serial;
     this.definition=undefined;this.formKey="";this.state.selected=ref;this.changed();
-    if (!ref) return;
-    const def:Definition=await (await this.api("/workflows/describe","POST",JSON.stringify(ref))).json();
+    if (!ref) {if(save)this.persist();return;}
+    const request=ref.source==="document"?{...ref,graph:this.documentEntry?.graph}:ref;
+    const def:Definition=await (await this.api("/workflows/describe","POST",JSON.stringify(request))).json();
     if (this.serial!==epoch) return;
-    this.definition=def;
+    // The library definition can change while the document is closed. Only restore
+    // parameters still declared by the current graph with a compatible value.
+    const saved=this.state.params.get(key(ref));
+    if(saved){
+      const values:GraphValues=Object.create(null);
+      for(const p of def.parameters){
+        const v=saved[p.name];
+        if(v!==undefined && (p.default===null || typeof v===typeof p.default))
+          values[p.name]=typeof v==="number" && p.kind.startsWith("number_") ?
+            Math.max(p.min!,Math.min(p.max!,p.kind==="number_int"?Math.round(v):v)) : v;
+      }
+      this.state.params.set(key(ref),values);
+    }
+    this.definition=def;this.state.embedded={id:ref.id,graph:def.graph};
     const selectedIndex=this.items.findIndex(i=>key(i)===key(ref));
     select("workflow").value=String(selectedIndex);
-    this.changed();
+    this.changed();if(save)this.persist();
   }
   update(doc:number|undefined,online:boolean,comfy:string,styles:PickerStyle[],layers:LayerChoice[],
       lang:string,live:boolean,hasLive:boolean) {
@@ -186,7 +235,7 @@ export class GraphWorkspace {
       const menu=el("graphModeMenu");menu.innerHTML="";
       for(const [mode,label,art] of modes){
         const b=document.createElement("button");b.appendChild(icon(art,16));const span=document.createElement("span");span.textContent=this.t(label);b.appendChild(span);
-        b.addEventListener("click",()=>{this.state.mode=mode;this.menu=false;this.changed();});menu.appendChild(b);
+        b.addEventListener("click",()=>{this.state.mode=mode;this.menu=false;this.changed();this.persist();});menu.appendChild(b);
       }
     }
     const formKey=JSON.stringify([doc,this.state.selected,this.definition?.revision,lang,layers,styles.map(s=>[s.id,s.name])]);
@@ -217,7 +266,7 @@ export class GraphWorkspace {
     this.state.params.set(refKey,values);
     const reset=(group?:string)=>{
       for(const p of def.parameters)if((group===undefined || group===p.group) && p.default!==null && p.kind!=="style")delete values[p.name];
-      this.renderForm();
+      this.renderForm();this.persist();
     };
     const header=(group?:string)=>{
       const row=document.createElement("div");row.className="graphHeader";
@@ -259,6 +308,7 @@ export class GraphWorkspace {
           const slider=document.createElement("sp-slider") as HTMLInputElement;
           for(const [k,v] of Object.entries({min:input.min,max:input.max,step:p.kind==="number_int"?"1":"0.01",value:String(value)}))slider.setAttribute(k,v);
           slider.addEventListener("input",()=>{input.value=String(slider.value);values[p.name]=Number(slider.value);});
+          slider.addEventListener("change",()=>{values[p.name]=Number(slider.value);this.persist();});
           input.addEventListener("change",()=>slider.setAttribute("value",input.value));row.appendChild(slider);
         }
       }else if(p.kind.startsWith("prompt_")){
@@ -272,7 +322,8 @@ export class GraphWorkspace {
           if(control.value.trim()!=="" && Number.isFinite(parsed))values[p.name]=Math.max(p.min!,Math.min(p.max!,p.kind==="number_int"?Math.round(parsed):parsed));
         }else values[p.name]=p.kind==="toggle"?(control as HTMLInputElement).checked:p.kind.endsWith("_layer")?Number(control.value):control.value;
       };
-      control.addEventListener("input",change);control.addEventListener("change",change);
+      const edit=()=>{change();this.persist();};
+      control.addEventListener("input",edit);control.addEventListener("change",edit);
       if(p.kind.startsWith("number_")){
         const box=document.createElement("div");box.className="graphNumber";box.appendChild(control);
         const stepper=document.createElement("div");stepper.className="stepButtons";

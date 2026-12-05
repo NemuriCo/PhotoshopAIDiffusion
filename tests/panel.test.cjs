@@ -45,7 +45,7 @@ function mountPanel(host,fetch,overrides={}) {
   const animation={};
   runInNewContext(readFileSync("dist/plugin/animation.js","utf8"),{document,exports:animation,require:id=>modules[id]});
   modules["./animation.js"]=animation;
-  for(const name of ["graph","graph-host"]){
+  for(const name of ["graph-document","graph","graph-host"]){
     const module={};runInNewContext(readFileSync("dist/plugin/"+name+".js","utf8"),{document,exports:module,require:id=>modules[id],setTimeout,clearTimeout});
     modules["./"+name+".js"]=module;
   }
@@ -65,6 +65,31 @@ const catalog = {recording:true,live:true,generation_modes:true,queue:true,recen
     {id: "one", icon:"sd-version-xl", name: "One", sampler: "euler", scheduler: "normal", steps: 10, cfg: 4, controls:{reference:{supported:true}}},
     {id: "two", icon:"sd-version-flux-2", name: "Two", sampler: "dpmpp_2m", scheduler: "karras", steps: 20, cfg: 7, controls:{reference:{supported:true}}}
   ]};
+
+test("PSD graph settings serialize concurrent edits by document and keep failed writes retryable",async()=>{
+  const {GraphDocuments}=require("../dist/plugin/graph-document.js");
+  const storage=new Map(), writes=[];
+  let reject=false,release;
+  const gate=new Promise(r=>{release=r;});
+  const host={app:{documents:[{id:1,name:"甲.psd"},{id:2,name:"乙.psd"}]},
+    core:{executeAsModal:async cb=>{await gate;await cb();}},
+    action:{batchPlay:async ([descriptor])=>{
+      const id=descriptor._target[1]._id;
+      if(descriptor._obj==="get")return [{generatorSettings:storage.get(id) || {}}];
+      if(reject)return [{_obj:"error",message:"写入失败"}];
+      assert.equal(descriptor.property,"photoshopAIDiffusion");
+      writes.push(id);storage.set(id,{...storage.get(id),[descriptor.property]:descriptor.to});return [{}];
+    }}};
+  const docs=new GraphDocuments(host), state={version:1,params:{},mode:"regular",height:100};
+  const jobs=[docs.write(1,state),docs.write(1,{...state,height:125}),docs.write(2,state)];
+  release();await Promise.all(jobs);
+  assert.equal(writes.filter(id=>id===1).length,1);
+  assert.equal((await docs.read(1)).height,125);assert.equal((await docs.read(2)).height,100);
+  reject=true;await assert.rejects(docs.write(1,state),/写入失败/);
+  reject=false;await docs.write(1,state);assert.equal((await docs.read(1)).height,100);
+  storage.set(2,{photoshopAIDiffusion:{json:JSON.stringify({...state,version:2})}});
+  await assert.rejects(docs.read(2),/版本/);
+});
 
 test("custom workspace opens the configured loopback ComfyUI only on a button click", async () => {
   const boxes=new Map(), element=id=>{
