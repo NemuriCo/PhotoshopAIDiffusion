@@ -68,7 +68,7 @@ export class QueueOptions {
     const queued = local.some(item => item.state === "queued");
     input("queueCount").textContent = String(local.length);
     input("queueCounts").textContent = tr("任务数","Jobs") + "　" + tr("当前文档:","Document:") + " " + local.length + " · " + tr("总计:","Total:") + " " + all.length;
-    input("queueIcon").setAttribute("src","assets/queue-" + (running ? "active" : queued ? "waiting" : "inactive") + "-dark.svg");
+    input("queueIcon").setAttribute("src","assets/queue-" + (running ? "active" : queued ? "waiting" : "inactive") + "-dark.png");
     input("cancelActive").disabled = !running; input("cancelQueued").disabled = !queued; input("cancelAll").disabled = !local.length;
   }
   settings(id: number, supportsBatch: boolean, all: QueueItem[]) {

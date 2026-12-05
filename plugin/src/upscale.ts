@@ -73,7 +73,7 @@ export function bindUpscale(changed: () => void) {
   for (const [id,value] of [["chooseGeneration","generation"],["chooseUpscale","upscale"],["chooseLive","live"]] as const) {
     get(id).addEventListener("click", () => {
       input("workspace").value = value;
-      get("workspaceIcon").setAttribute("src","assets/workspace-" + (value === "upscale" ? "upscaling" : value) + "-dark.svg");
+      get("workspaceIcon").setAttribute("src","assets/workspace-" + (value === "upscale" ? "upscaling" : value) + "-dark.png");
       get("workspaceMenu").style.display = "none"; changed();
     });
   }

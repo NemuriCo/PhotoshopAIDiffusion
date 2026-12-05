@@ -7,18 +7,18 @@ from tempfile import NamedTemporaryFile
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 
+from build_icons import ICONS
+
+
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "dist/plugin"
 PACKAGES = ROOT / "dist/packages"
 # This panel's release inventory. Fail visibly if the build adds or loses a file.
 FILES = {
-    "manifest.json", "index.html", "panel.css", "entry.js", "panel.js", "host.js", "prompt.js", "live.js", "assets/play-dark.svg", "assets/pause-dark.svg", "assets/record-dark.svg", "assets/record-active-dark.svg", "recording.js", "assets/apply-layer-dark.svg", "assets/workspace-live-dark.svg",
-    "png-host.js", "conditioning.js", "zh-cn.json", "LICENSE", "NOTICE.md", "assets/generate-dark.svg",
-    "assets/apply-dark.svg", "assets/discard-dark.svg", "assets/settings-dark.svg", "style-editor.js", "style-picker.js", "upscale.js", "queue.js", "generation.js",
-    "assets/queue-inactive-dark.svg", "assets/queue-active-dark.svg", "assets/queue-waiting-dark.svg", "assets/random-dark.svg", "assets/control-add-dark.svg", "assets/region-add-dark.svg", "assets/workspace-generation-dark.svg", "assets/workspace-upscaling-dark.svg",
-  "assets/edit-dark.svg", "assets/refine-dark.svg", "assets/inpaint-automatic-dark.svg", "assets/inpaint-fill-dark.svg", "assets/inpaint-expand-dark.svg", "assets/inpaint-add_object-dark.svg", "assets/inpaint-remove_object-dark.svg", "assets/inpaint-replace_background-dark.svg", "assets/inpaint-custom-dark.svg",
-    "assets/warning-dark.svg",
-    *("assets/" + p.name for p in (ROOT / "reference/krita-ai-diffusion/ai_diffusion/icons").glob("sd-version-*-dark.svg")),
+    "manifest.json", "index.html", "panel.css", "entry.js", "panel.js", "host.js", "prompt.js", "live.js",
+    "recording.js", "png-host.js", "conditioning.js", "zh-cn.json", "LICENSE", "NOTICE.md",
+    "style-editor.js", "style-picker.js", "upscale.js", "queue.js", "generation.js",
+    *(f"assets/{name}-dark.png" for name in ICONS),
 }
 
 

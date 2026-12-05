@@ -83,7 +83,7 @@ export class StylePicker {
   }
   private draw(selected:PickerStyle) {
     const label = (s:PickerStyle) => s.name + (s === this.unavailableInitial || this.recent.includes(s.id) ? " ★" : "");
-    const icon = (s:PickerStyle) => "assets/"+s.icon+"-dark.svg";
+    const icon = (s:PickerStyle) => "assets/"+s.icon+"-dark.png";
     element("styleIcon").setAttribute("src",icon(selected));
     element("styleIcon").style.display = "block";
     element("styleLabel").textContent = label(selected);

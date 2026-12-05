@@ -14,6 +14,7 @@ from aiohttp import ClientSession, web
 from aiohttp.test_utils import TestServer
 from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QColor, QFont, QFontDatabase, QGuiApplication, QImage, QPainter
+from check_ui_icons import toolbar_icons
 import sys
 
 
@@ -130,7 +131,7 @@ async def compare(widths, versions):
                 return web.Response(text=html,content_type="text/html")
             if name not in files:
                 raise web.HTTPNotFound()
-            kind = "image/svg+xml" if name.endswith(".svg") else "text/css" if name.endswith(".css") else "text/javascript"
+            kind = {".svg":"image/svg+xml", ".png":"image/png", ".css":"text/css"}.get(Path(name).suffix, "text/javascript")
             return web.Response(body=files[name],content_type=kind)
 
         app = web.Application()
@@ -201,6 +202,14 @@ async def compare(widths, versions):
                         measurements = {}
                         for scene in scenes:
                             if scene == "generation" and b'id="strengthHandle"' in files["index.html"]:
+                                if "assets/settings-dark.png" in files:
+                                    await dev.evaluate("document.getElementById('style').focus()")
+                                    for event in ("keyDown","keyUp"):
+                                        await dev.call("Input.dispatchKeyEvent",type=event,key=" ",code="Space",
+                                                       windowsVirtualKeyCode=32)
+                                    if await dev.evaluate("document.getElementById('style').getAttribute('aria-expanded')") != "true":
+                                        raise ValueError("Space did not open the native style button")
+                                    await dev.click_visible(selector)
                                 steps = await dev.evaluate("""(() => {
                                   const box = document.getElementById('strengthNumber');
                                   box.value='67'; box.dispatchEvent(new Event('change'));
@@ -369,13 +378,17 @@ async def compare(widths, versions):
                                   const rect = document.querySelector('{selector}').getBoundingClientRect();
                                   return {{top:Math.floor(rect.top),height:Math.ceil(rect.height),
                                     left:Math.floor(rect.left),width:Math.ceil(rect.width),overflow:document.documentElement.scrollWidth>innerWidth,
-                                    style:document.getElementById('style').getAttribute('data-selected-style') || document.getElementById('style').value, action:action.textContent || action.title,
+                                    style:document.getElementById('style').getAttribute('data-selected-style') || document.getElementById('style').value,
+                                    action:action.textContent || action.title || document.getElementById(action.getAttribute('aria-labelledby'))?.textContent,
                                     enabled:!action.disabled}};
                                 }})()""")
                                 if state["style"] != STYLE or not state["action"] or state["height"] < 25:
                                     raise ValueError(f"Panel did not reach comparison state: {state}")
                                 if style_picker and (state["overflow"] or not state["enabled"]):
-                                    raise ValueError(f"Panel overflows or primary action is unavailable: {state}")
+                                    outside = await dev.evaluate("""Array.from(document.querySelectorAll('body *'))
+                                      .filter(e=>e.getBoundingClientRect().right>innerWidth+0.5)
+                                      .map(e=>[e.id || e.tagName,Math.round(e.getBoundingClientRect().right)]).slice(0,12)""")
+                                    raise ValueError(f"Panel overflows or primary action is unavailable: {state}; {outside}")
                                 if scene == "generation" and b'id="strengthHandle"' in files["index.html"]:
                                     baseline = json.loads((WORK / "krita-1.53.0" / f"geometry-{width}.json").read_bytes())
                                     measured = await dev.evaluate(f"""Object.fromEntries({json.dumps(list(baseline))}.map(id => {{
@@ -392,8 +405,24 @@ async def compare(widths, versions):
                                 elif same_height:
                                     clip.update(y=0,height=viewport_height)
                                 png = await dev.call("Page.captureScreenshot",format="png",clip=clip)
+                                rendered = base64.b64decode(png["data"])
+                                if scene == "generation" and "assets/settings-dark.png" in files:
+                                    rects = await dev.evaluate("""Object.fromEntries(['addControl','addRegion','settingsToggle'].map(id=>{
+                                      const r=document.getElementById(id).getBoundingClientRect(); return [id,[r.x,r.y,r.width,r.height]];
+                                    }))""")
+                                    scores = toolbar_icons(QImage.fromData(rendered,"PNG"),rects,files.__getitem__)
+                                    if min(scores.values()) < .7:
+                                        raise ValueError(f"Toolbar artwork differs at {width}px: {scores}")
+                                    measurements[width]["iconScores"] = scores
+                                    obstructed = await dev.evaluate("""['workspace','style','settingsToggle','addControl','addRegion',
+                                      'generate','mode','queueToggle'].filter(id=>{
+                                        const button=document.getElementById(id), r=button.getBoundingClientRect();
+                                        return !button.disabled && !button.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+                                      })""")
+                                    if obstructed:
+                                        raise ValueError(f"Toolbar click targets are covered at {width}px: {obstructed}")
                                 output = directory / f"{scene}-{width}.png"
-                                compose(reference,base64.b64decode(png["data"]),version,clip["width"],output)
+                                compose(reference,rendered,version,clip["width"],output)
                                 print(version,scene,width,state,hashlib.sha256(archive.read_bytes()).hexdigest(),flush=True)
                             if scene == "styles":
                                 await dev.evaluate("document.getElementById('style').click()")

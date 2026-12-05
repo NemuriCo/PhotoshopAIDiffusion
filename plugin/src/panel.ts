@@ -88,7 +88,7 @@ function showLive(preset:Preset|undefined) {
   if (visible !== liveLayout) {
     liveLayout=visible;
     const slot=el(visible ? "liveLayerActions" : "strengthRow");
-    for (const button of visible ? ["addRegion","addControl"] : ["addControl","addRegion"]) slot.appendChild(el(button));
+    for (const button of visible ? ["addRegionFace","addControlFace"] : ["addControlFace","addRegionFace"]) slot.appendChild(el(button));
     if (!visible && pending?.frame.id === id && pending?.preview) {
       el<HTMLImageElement>("preview").src=pending.preview; el("preview").style.display="block";
     }
@@ -103,7 +103,7 @@ function showLive(preset:Preset|undefined) {
   const play=el<HTMLButtonElement>("livePlay");
   play.disabled = importing.has(id!) || (!live.active && (generate.disabled || !preset));
   play.setAttribute("aria-pressed",String(live.active));
-  el("playIcon").setAttribute("src","assets/"+(live.active?"pause":"play")+"-dark.svg");
+  el("playIcon").setAttribute("src","assets/"+(live.active?"pause":"play")+"-dark.png");
   const recordButton=el<HTMLButtonElement>("liveRecord");
   recordButton.disabled = startingRecord || importing.has(id!) ||
     (!recording && !pendingRecordings.has(id!) && (generate.disabled || !preset || !canRecord));
@@ -112,7 +112,7 @@ function showLive(preset:Preset|undefined) {
     tr("开始实时生成并将图像作为关键帧插入动画","Start live generation and insert images as keyframes into an animation");
   recordButton.setAttribute("aria-label",recordButton.title);
   recordButton.setAttribute("aria-pressed",String(recording?.document===id && !!recording));
-  el("recordIcon").setAttribute("src","assets/"+(recording?"record-active":"record")+"-dark.svg");
+  el("recordIcon").setAttribute("src","assets/"+(recording?"record-active":"record")+"-dark.png");
   const amount=liveStrengths.get(id!) ?? 30;
   drawLiveSlider(amount);
   if (document.activeElement!==el("livePercent")) el<HTMLInputElement>("livePercent").value=String(amount);
@@ -122,7 +122,7 @@ function showLive(preset:Preset|undefined) {
   const editing=generation.editing(preset);
   el<HTMLButtonElement>("liveEdit").disabled=!preset?.edit_style || preset.edit;
   el("liveEdit").title=editing ? tr("切换至生成模式","Switch to generate mode") : tr("切换至编辑模式","Switch to edit mode");
-  el("liveEditIcon").setAttribute("src","assets/"+(editing?"workspace-generation":"edit")+"-dark.svg");
+  el("liveEditIcon").setAttribute("src","assets/"+(editing?"workspace-generation":"edit")+"-dark.png");
   const result=liveResults.get(id!);
   el<HTMLButtonElement>("liveApplyLayer").disabled=busy || !result;
   el<HTMLButtonElement>("liveApply").disabled=busy || !result || !nativePixels;
@@ -361,6 +361,10 @@ function labels() {
   source.setAttribute("value", selected || "canvas");
   el("connect").textContent = tr("连接", "Connect");
   el("settingsToggle").title = el("workspaceSettings").textContent = tr("设置","Settings");
+  el("settingsToggle").setAttribute("aria-label",el("settingsToggle").title);
+  el("queueToggle").setAttribute("aria-label",tr("任务队列","Job Queue"));
+  el("addControl").setAttribute("aria-label",tr("添加控制层","Add Control Layer"));
+  el("addRegion").setAttribute("aria-label",tr("添加区域","Add Region"));
   el("editStyles").textContent = tr("风格预设","Style Presets");
   el("negativeLabel").textContent = tr("负面提示词","Negative Prompt");
   el<HTMLTextAreaElement>("positive").placeholder = tr("描述你想看到的内容，也可留空。", "Describe the content you want to see, or leave empty.");

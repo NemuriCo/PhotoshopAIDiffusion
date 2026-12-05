@@ -87,7 +87,7 @@ test("offline startup, reconnect and style changes work without requesting PNG f
   elements.style.handlers.click();
   elements.styleMenu.children[0].handlers.click();
   assert.equal(elements.styleLabel.textContent,"Two ★");
-  assert.equal(elements.styleIcon.src,"assets/sd-version-flux-2-dark.svg");
+  assert.equal(elements.styleIcon.src,"assets/sd-version-flux-2-dark.png");
   assert.match(elements.sampling.textContent, /dpmpp_2m.*20.*CFG 7/);
   assert.equal(elements.generate.disabled, true); // no host document
   elements.workspace.handlers.click();

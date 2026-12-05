@@ -59,7 +59,7 @@ export class GenerationModes {
     const canToggle=!!base?.edit_style && !base.edit;
     const show=!upscale && (!!selection || canToggle);
     const custom=!!selection && this.state.mode==="custom" && !upscale;
-    field("mode").style.display=show?"flex":"none";
+    field("modeFace").style.display=show?"flex":"none";
     field("customInpaint").style.display=custom?"flex":"none";
     const signature=JSON.stringify([id,base?.id,active?.id,canToggle,base?.edit,active?.can_focus,active?.can_seamless,
       editing,this.state.mode,refine,selection,upscale,locale,custom?layers.map(l=>[l.id,l.name]):[]]);
@@ -69,7 +69,7 @@ export class GenerationModes {
       const choices=modeChoices(!!selection,refine,!!base?.edit,!!base?.edit_style);
       for (const item of choices) {
         const button=document.createElement("button"), icon=document.createElement("img");
-        icon.setAttribute("src","assets/"+item.icon+"-dark.svg"); icon.setAttribute("width","16"); icon.setAttribute("height","16");
+        icon.setAttribute("src","assets/"+item.icon+"-dark.png"); icon.setAttribute("width","16"); icon.setAttribute("height","16");
         const label=document.createElement("span"); label.textContent=this.tr(item.key,item.key);
         button.appendChild(icon); button.appendChild(label); button.disabled=!!item.disabled;
         button.addEventListener("click",()=>{
@@ -103,7 +103,7 @@ export class GenerationModes {
       const label=editing?"Edit":refine?"Refine":!selection?"Generate":mode==="custom"?"Generate":operations[mode]!;
       field("generateLabel").textContent=this.tr(label,label)+(custom?" "+this.tr("（自定义）","(Custom)"):"");
       field("generateIcon").setAttribute("src","assets/"+(custom?"inpaint-custom":editing?"edit":refine?"refine":
-        selection?"inpaint-"+mode:"workspace-generation")+"-dark.svg");
+        selection?"inpaint-"+mode:"workspace-generation")+"-dark.png");
     }
   }
   private setMenu(id:string, options:string[][], current:string, layers:ContextLayer[] = []) {

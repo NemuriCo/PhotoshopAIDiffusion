@@ -1,0 +1,51 @@
+"""Render the pinned Krita artwork for Photoshop's bitmap image controls."""
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SOURCE = ROOT / "reference/krita-ai-diffusion/ai_diffusion/icons"
+ICONS = {
+    "generate", "apply", "discard", "settings", "warning", "queue-inactive", "queue-active",
+    "queue-waiting", "random", "control-add", "region-add", "play", "pause", "record",
+    "record-active", "apply-layer", "workspace-live", "workspace-generation", "workspace-upscaling",
+    "edit", "refine", "inpaint-automatic", "inpaint-fill", "inpaint-expand", "inpaint-add_object",
+    "inpaint-remove_object", "inpaint-replace_background", "inpaint-custom",
+    *(p.stem.removesuffix("-dark") for p in SOURCE.glob("sd-version-*-dark.svg")),
+}
+
+
+def build():
+    from PyQt5.QtCore import Qt
+    from PyQt5.QtGui import QGuiApplication, QImage, QPainter
+    from PyQt5.QtSvg import QSvgRenderer
+
+    app = QGuiApplication(["build-krita-icons", "-platform", "offscreen"])
+    dest = ROOT / "dist/plugin/assets"
+    if dest.resolve() != dest:
+        raise ValueError("Unexpected linked icon directory")
+    dest.mkdir(parents=True, exist_ok=True)
+    for name in sorted(ICONS):
+        source = SOURCE / f"{name}-dark.svg"
+        output = dest / f"{name}-dark.png"
+        legacy = dest / source.name
+        if output.resolve() != output or legacy.resolve() != legacy:
+            raise ValueError("Unexpected linked icon")
+        renderer = QSvgRenderer(str(source))
+        if not renderer.isValid():
+            raise ValueError(f"Invalid original artwork: {source}")
+        # The largest control draws a 24-point image. Retain detail at high display scales.
+        image = QImage(72, 72, QImage.Format_ARGB32_Premultiplied)
+        image.fill(Qt.transparent)
+        painter = QPainter(image)
+        renderer.render(painter)
+        painter.end()
+        if not any(image.pixelColor(x,y).alpha() for y in range(72) for x in range(72)):
+            raise ValueError(f"Empty icon: {source}")
+        if not image.save(str(output)):
+            raise OSError(output)
+        if legacy.is_file() and legacy.read_bytes() == source.read_bytes():
+            legacy.unlink()
+
+
+if __name__ == "__main__":
+    build()

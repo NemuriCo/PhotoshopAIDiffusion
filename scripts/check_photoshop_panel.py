@@ -15,6 +15,7 @@ from zipfile import ZipFile
 
 from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QColor, QFont, QFontDatabase, QGuiApplication, QImage, QPainter
+from check_ui_icons import toolbar_icons
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -45,6 +46,10 @@ def publish(directory, archive):
     if original.isNull() or raw.isNull():
         raise ValueError("Missing original Qt or native Photoshop capture")
     scale = raw.width() / 422
+    with ZipFile(archive) as package:
+        data["iconScores"] = toolbar_icons(raw, data["rects"], package.read, scale)
+    if min(data["iconScores"].values()) < .7:
+        raise ValueError(f"Photoshop toolbar artwork mismatch: {data['iconScores']}")
     x, y = data["rects"]["workspace"][:2]
     y -= 3
     height = min(original.height(), int(raw.height()/scale)-y)
@@ -85,8 +90,8 @@ def main():
     title = "面板尺寸测试 " + directory.name
     with ZipFile(archive) as package:
         html = package.read("index.html").decode().split("<body", 1)[1].split(">", 1)[1].split("<script", 1)[0]
-        icons = {n:"data:image/svg+xml;base64," + base64.b64encode(package.read(n)).decode()
-                 for n in package.namelist() if n.endswith(".svg")}
+        icons = {n:"data:image/png;base64," + base64.b64encode(package.read(n)).decode()
+                 for n in package.namelist() if n.endswith(".png")}
         html = re.sub(r'src="(assets/[^"]+)"', lambda m:'src="' + icons[m[1]] + '"', html)
         config = {"html":html, "css":package.read("panel.css").decode(), "result":report.as_posix(),
                   "icons":icons, "title":title, "ready":(directory/"ready.json").as_posix(),

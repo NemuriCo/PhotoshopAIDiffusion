@@ -59,7 +59,7 @@ try {
   }
   await sleep(200);
   result.rects={};
-  for (const id of ["workspace","style","positive","strength","strengthValue","addControl","addRegion","generate","mode","queueToggle","progress"]) {
+  for (const id of ["workspace","style","settingsToggle","positive","strength","strengthValue","addControl","addRegion","generate","mode","queueToggle","progress"]) {
     const r=el(id).getBoundingClientRect();
     if (!(r.width>0 && r.height>0)) throw Error("控件不可见："+id);
     result.rects[id]=[r.x,r.y,r.width,r.height];
