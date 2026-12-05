@@ -1,8 +1,9 @@
-import { apply, Bounds, capture, Capture, frameBounds, imagingAPI, openUpscaledPixels } from "./host.js";
+import { apply, inverseBounds, MaskPlan, capture, Capture, frameBounds, imagingAPI, openUpscaledPixels } from "./host.js";
 import { applyPng, capturePng, chooseExchange, openUpscaledPng, PngHost } from "./png-host.js";
 import { bindUpscale, inUpscale, loadUpscalers, updateUpscale, upscaleLabels, upscaleSettings, upscaleStrength } from "./upscale.js";
 import { bindStyleEditor } from "./style-editor.js";
 import { ConditioningLayers, Modes } from "./conditioning.js";
+import { GenerationModes, ModeStyle } from "./generation.js";
 import { QueueOptions } from "./queue.js";
 declare function require(name: "photoshop"): PngHost;
 declare function require(name: "uxp"): {host: {version: string; uiLocale?: string}};
@@ -19,7 +20,7 @@ const strength = el<HTMLElement & { value: number }>("strength");
 const generate = el<HTMLButtonElement>("generate"), connect = el<HTMLButtonElement>("connect");
 const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 let busy = false;
-type Preset = { id: string; name: string; checkpoint: string; sampler: string; scheduler: string; steps: number; cfg: number; edit: boolean; unblur: boolean; controls: Modes };
+type Preset = ModeStyle & { id: string; name: string; checkpoint: string; sampler: string; scheduler: string; steps: number; cfg: number; edit: boolean; unblur: boolean; controls: Modes };
 let presets: Preset[] = [];
 let link: "untried" | "bridge" | "catalog" | "offline" | "comfyError" = "untried";
 let modelCount = 0, loraCount = 0;
@@ -36,6 +37,7 @@ let selectionMode: "fill" | "expand" | undefined;
 let documentError = "";
 const say = (s: string) => { el("status").textContent = s; };
 const tr = (zh: string, en: string) => lang.value === "zh" ? translations[en] || zh : en;
+const generation = new GenerationModes(tr,controls);
 const queue = new QueueOptions(tr, scope => void run(async () => {
   const jobs = [...outstanding.values()].filter(j => j.frame.id === documentId && (scope === "all" || j.state === scope));
   const failures = [];
@@ -60,7 +62,6 @@ function option(menu: HTMLSelectElement, value: string, label: string) {
 }
 function controls() {
   const preset = presets.find(s => s.id === style.value);
-  conditioning.setModes(preset?.controls, lang.value);
   const upscale = inUpscale();
   const canUpscale = updateUpscale(preset, tr, documentWidth, documentHeight);
   queue.refresh(documentId,lang.value,!upscale,[...outstanding.values()]);
@@ -71,19 +72,14 @@ function controls() {
   el<HTMLButtonElement>("discard").disabled = busy;
   el<HTMLButtonElement>("apply").textContent = pending?.upscale ? tr("打开为新文档", "Open as New Document") : tr("应用", "Apply");
   el("discard").textContent = tr("丢弃图像", "Discard Image");
-  const mode = el<HTMLSelectElement>("mode");
-  const refine = Number(strength.value) < 100;
-  const showModes = !upscale && !!selectionMode && !refine;
-  mode.style.display = showModes ? "flex" : "none";
-  const selectedMode = mode.value || "automatic";
-  const activeMode = selectedMode === "automatic" ? selectionMode : selectedMode;
-  el("generateLabel").textContent = upscale ? tr("放大", "Upscale") : refine ? tr("优化", "Refine") : !showModes ? tr("生成", "Generate") :
-    activeMode === "fill" ? tr("填充", "Fill") : activeMode === "expand" ? tr("扩图", "Expand") :
-    activeMode === "add_object" ? tr("添加内容", "Add Content") :
-    activeMode === "remove_object" ? tr("移除内容", "Remove Content") : tr("替换背景", "Replace Background");
+  generation.refresh(documentId,preset,presets,selectionMode,Number(strength.value)<100,upscale,conditioning.contextLayers(),lang.value);
+  conditioning.setDocument(documentId,!upscale && generation.editing(preset));
+  const effective = !upscale && generation.editing(preset) ? presets.find(p=>p.id===preset?.edit_style) || preset : preset;
+  conditioning.setModes(effective?.controls,lang.value);
+  if (upscale) el("generateLabel").textContent=tr("放大","Upscale");
   source.disabled = busy;
   el<HTMLInputElement>("strengthNumber").value = String(strength.value);
-  el("sampling").textContent = preset ? [preset.sampler, preset.scheduler, preset.steps + tr(" 步", " steps"), "CFG " + preset.cfg].join(" · ") : "";
+  el("sampling").textContent = effective ? [effective.sampler, effective.scheduler, effective.steps + tr(" 步", " steps"), "CFG " + effective.cfg].join(" · ") : "";
   const unknown = tr("待检查", "unchecked");
   const available = tr("已连接", "connected");
   const offline = tr("不可用", "unavailable");
@@ -99,14 +95,6 @@ function labels() {
   source.innerHTML = "";
   option(source, "canvas", tr("合成画布", "Canvas")); option(source, "layer", tr("当前图层", "Active Layer"));
   source.setAttribute("value", selected || "canvas");
-  const mode = el<HTMLSelectElement>("mode"), previous = mode.value;
-  mode.innerHTML = "";
-  for (const [id, zh, en] of [
-    ["automatic", "默认（自动检测）", "Default (Auto-detect)"], ["fill", "填充", "Fill"], ["expand", "扩图", "Expand"],
-    ["add_object", "添加内容", "Add Content"], ["remove_object", "移除内容", "Remove Content"],
-    ["replace_background", "替换背景", "Replace Background"]
-  ] as const) option(mode, id, tr(zh, en));
-  mode.setAttribute("value", previous || "automatic");
   el("connect").textContent = tr("连接", "Connect");
   el("settingsToggle").title = el("workspaceSettings").textContent = tr("设置","Settings");
   el("editStyles").textContent = tr("风格预设","Style Presets");
@@ -256,7 +244,7 @@ function connectPanel(preferred?: string) { return run(async () => {
   let data: {styles: Preset[]; models: string[]; loras: string[]; upscalers: string[]};
   try {
     data = await (await api("/connect", "POST")).json();
-    if (!("queue" in data) || !Array.isArray(data.upscalers) || !data.styles.every(s => s.controls?.reference))
+    if (!("generation_modes" in data) || !Array.isArray(data.upscalers) || !data.styles.every(s => s.controls?.reference))
       throw new Error(tr("请重启项目的新版 Bridge", "Restart the updated project Bridge"));
   } catch (e) {
     link = "comfyError";
@@ -296,19 +284,26 @@ async function submitJob(preprocessor?: {mode: string; bind: (id: number) => voi
     queueSettings.replace = [...outstanding.values()].filter(j => j.frame.id === origin && j.state === "queued").map(j => j.id);
   }
   const styleId = style.value || "";
+  const editing = !upscale && !preprocessor && generation.editing(presets.find(p=>p.id===styleId));
+  const options = generation.snapshot();
   const negative = el<HTMLTextAreaElement>("negative").value;
   const fromRegions = !!preprocessor?.fromRegions;
   const amount = fromRegions ? 1 : upscale ? upscaleStrength() : Number(strength.value) / 100;
   const wholeCanvas = !!upscale || !!preprocessor;
-  const read = !fromRegions && (wholeCanvas || amount < 1);
+  const read = !fromRegions && (wholeCanvas || amount < 1 || editing);
   const layerOnly = !wholeCanvas && source.value === "layer";
   const useLayers = fromRegions || (!preprocessor && (!upscale || (upscale.refine && upscale.use_prompt)));
-  if (!nativePixels && (read || (useLayers && documentId && conditioning.hasLayers(documentId)))) await chooseExchange(exchange);
+  if (!nativePixels && (/<layer:[^>]+>/i.test(el<HTMLTextAreaElement>("positive").value) || read || (useLayers && documentId && conditioning.hasLayers(documentId)))) await chooseExchange(exchange);
   const prompt = el<HTMLTextAreaElement>("positive").value;
   const frame = nativePixels ? await capture(host, read, layerOnly, async f => {
-    const result = await api("/context", "POST", JSON.stringify({width: f.docWidth, height: f.docHeight,
-      mask: [f.area.left, f.area.top, f.width, f.height], strength: amount}));
-    return await result.json() as Bounds;
+    const mode=options.mode==="automatic" ? (f.width>=f.docWidth || f.height>=f.docHeight?"expand":"fill") : options.mode;
+    const layer=options.layer;
+    const left=layer ? Math.max(0,Math.floor(layer.left)) : 0, top=layer ? Math.max(0,Math.floor(layer.top)) : 0;
+    const result = await api("/context", "POST", JSON.stringify({width:f.docWidth,height:f.docHeight,plan:true,mode,editing,
+      context:options.context,layer_bounds:layer?[left,top,Math.min(f.docWidth,Math.ceil(layer.right))-left,Math.min(f.docHeight,Math.ceil(layer.bottom))-top]:undefined,
+      inverse_bounds:mode==="replace_background" && amount===1?inverseBounds(f):undefined,
+      mask:[f.area.left,f.area.top,f.width,f.height],strength:amount}));
+    return await result.json() as MaskPlan;
   }, wholeCanvas) : await capturePng(host, read, layerOnly, wholeCanvas);
   if (frame.id !== origin) throw new Error(tr("源文档已改变", "Source document changed"));
   let selection: number[] | undefined;
@@ -317,15 +312,13 @@ async function submitJob(preprocessor?: {mode: string; bind: (id: number) => voi
     if (current.frame.id !== frame.id) throw new Error("Source document changed");
     if (current.selected) selection = [current.frame.area.left, current.frame.area.top, current.frame.width, current.frame.height];
   }
-  let mode = frame.mask && amount === 1 ? el<HTMLSelectElement>("mode").value || "automatic" : "automatic";
-  if (frame.mask && mode === "automatic") {
-    mode = frame.width >= frame.docWidth || frame.height >= frame.docHeight ? "expand" : "fill";
-  }
+  const original=frame.selectionSize || [frame.width,frame.height];
+  const mode=frame.mask ? (options.mode==="automatic" ? (original[0]!>=frame.docWidth || original[1]!>=frame.docHeight?"expand":"fill") : options.mode) : "automatic";
   const context = frame.context || frame.area;
-  const attachments = useLayers ? await conditioning.capture(frame, nativePixels, fromRegions) : [];
+  const attachments = useLayers ? await conditioning.capture(frame, nativePixels, fromRegions, wholeCanvas ? undefined : prompt) : [];
   const mask = frame.mask ? [frame.area.left-context.left, frame.area.top-context.top, frame.width, frame.height] : undefined;
   const metadata = JSON.stringify({ width: context.right-context.left, height: context.bottom-context.top,
-    components: frame.components, encoding: frame.encoding, mask, mode, style: styleId, prompt, upscale, ...queueSettings,
+    components: frame.components, encoding: frame.encoding, mask, mode, editing, custom:mode==='custom'?options.custom:undefined, selection_size:frame.selectionSize, style: styleId, prompt, upscale, ...queueSettings,
     preprocessor: fromRegions ? undefined : preprocessor?.mode, selection,
     negative, strength: amount, layers: attachments.map(a => a.meta) });
   // UXP versions without TextEncoder can still encode Unicode through URI encoding.
@@ -341,6 +334,7 @@ async function submitJob(preprocessor?: {mode: string; bind: (id: number) => voi
   let offset = primarySize;
   for (const a of attachments) { body.set(a.bytes, offset); offset += a.bytes.length; }
   delete frame.pixels;
+  if (frame.selectionSize) delete frame.mask;
   if (fromRegions && preprocessor) {
     const output = await (await api("/segmentation/" + (nativePixels ? "pixels" : "png"), "POST", body.buffer)).arrayBuffer();
     const name = "[Control] " + tr("分割", "Segment");
@@ -399,7 +393,6 @@ el("strengthNumber").addEventListener("change", () => {
   controls();
 });
 strength.addEventListener("change", controls);
-el("mode").addEventListener("change", controls);
 lang.setAttribute("value", "zh");
 lang.addEventListener("change", labels);
 el("version").textContent = "Photoshop " + runtime.version + (nativePixels ? " · Imaging" : " · PNG");

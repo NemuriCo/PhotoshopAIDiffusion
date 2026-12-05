@@ -6,11 +6,12 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from uuid import uuid4
 
+from ai_diffusion.backend.client import resolve_arch
 from ai_diffusion.settings import Setting
 from ai_diffusion.style import SamplerPresets, Style, StyleSettings, Styles
 
 
-FIELDS = ("name", "checkpoints", "loras", "style_prompt", "negative_prompt", "sampler",
+FIELDS = ("name", "checkpoints", "loras", "linked_edit_style", "style_prompt", "negative_prompt", "sampler",
           "sampler_steps", "cfg_scale", "live_sampler", "live_sampler_steps", "live_cfg_scale")
 USER_FOLDER = Path(__file__).resolve().parents[1] / ".runtime/data/styles"
 
@@ -63,6 +64,14 @@ def update_style(payload, models):
         if field in ("name", "style_prompt", "negative_prompt"):
             if not isinstance(value, str) or len(value) > 65536 or (field == "name" and not value.strip()):
                 raise ValueError("Invalid " + field)
+        elif field == "linked_edit_style":
+            if not isinstance(value, str):
+                raise ValueError("无效的关联编辑风格")
+            if value and value != edited.linked_edit_style:
+                linked = styles.find(value)
+                if (not linked or linked.filepath == target or linked.preferred_checkpoint(models.checkpoints) == "not-found"
+                        or not resolve_arch(linked, models).supports_edit):
+                    raise ValueError("所选风格无法用于编辑")
         elif field == "checkpoints":
             if not isinstance(value, list) or not value or any(not isinstance(v, str) for v in value):
                 raise ValueError("Invalid checkpoint list")

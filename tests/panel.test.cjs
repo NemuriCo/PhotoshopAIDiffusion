@@ -20,7 +20,7 @@ test("offline startup, reconnect and style changes work without requesting PNG f
     getElementById: id => elements[id], createElement: () => new Element()
   });
   const host = {app: {version: "24.7", documents: {length: 0}}, action: {}};
-  const catalog = {queue:true, models: ["a", "b"], loras: [], upscalers: ["real-upscaler.pth"], styles: [
+  const catalog = {generation_modes:true,queue:true, models: ["a", "b"], loras: [], upscalers: ["real-upscaler.pth"], styles: [
     {id: "one", name: "One", sampler: "euler", scheduler: "normal", steps: 10, cfg: 4, controls:{reference:{supported:true}}},
     {id: "two", name: "Two", sampler: "dpmpp_2m", scheduler: "karras", steps: 20, cfg: 7, controls:{reference:{supported:true}}}
   ]};
@@ -39,7 +39,9 @@ test("offline startup, reconnect and style changes work without requesting PNG f
   runInNewContext(readFileSync("dist/plugin/upscale.js", "utf8"), {document, exports: upscale});
   const queue = {};
   runInNewContext(readFileSync("dist/plugin/queue.js", "utf8"), {document, exports: queue});
-  const modules = {"./queue.js": queue,
+  const generation = {};
+  runInNewContext(readFileSync("dist/plugin/generation.js","utf8"),{document,exports:generation});
+  const modules = {"./generation.js":generation,"./queue.js": queue,
     "photoshop": host, "uxp": {host: {version: "24.7", uiLocale: "en_US"}},
     "./zh-cn.json": {translations: {}}, "./host.js": require("../dist/plugin/host.js"),
     "./png-host.js": {chooseExchange: () => assert.fail("PNG access requested during connection")},

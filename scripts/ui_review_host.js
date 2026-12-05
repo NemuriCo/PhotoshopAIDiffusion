@@ -4,7 +4,7 @@ const modules = {};
 const layer = {id: 1, name: "背景", kind: "pixel", bounds: {left:0,top:0,right:512,bottom:512}};
 const doc = {id: 1, width:512, height:512, layers:[layer], activeLayers:[layer]};
 const host = {app:{version:"24.7", documents:[doc], activeDocument:doc},
-  action:{batchPlay:async () => [{}]}, imaging:{getPixels(){throw Error("layout only");},
+  action:{batchPlay:async () => [window.reviewSelection ? {selection:window.reviewSelection} : {}]}, imaging:{getPixels(){throw Error("layout only");},
     createImageDataFromBuffer(){throw Error("layout only");}, putPixels(){throw Error("layout only");}}};
 window.require = function require(name) {
   if (name === "photoshop") return host;

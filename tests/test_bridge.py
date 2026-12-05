@@ -4,6 +4,7 @@ import unittest
 from bridge.engine import image_from_pixels, prepare_work, prepare_upscale, result_pixels
 from bridge.server import unpack
 from ai_diffusion.backend import workflow
+from ai_diffusion.backend.api import InpaintMode
 from ai_diffusion.backend.client import ClientModels, CheckpointInfo
 from ai_diffusion.backend.resources import Arch
 from ai_diffusion.files import FileCollection, FileLibrary
@@ -18,6 +19,32 @@ def packet(meta, pixels=b""):
 
 
 class ContractTests(unittest.TestCase):
+    def test_full_strength_edit_and_custom_fill(self):
+        style = Styles.list().find("built-in/digital-artwork-xl.json")
+        models = ClientModels()
+        cp = style.checkpoints[0]
+        models.checkpoints[cp] = CheckpointInfo(cp, Arch.sdxl)
+        files = FileLibrary(FileCollection(), FileCollection())
+        raw = bytes(512 * 512 * 3)
+        image = image_from_pixels(raw, 512, 512, 3)
+        meta = dict(width=512, height=512, components=3, style=style.filename,
+                    prompt="landscape", negative="", strength=1, editing=True)
+        unpack(packet(meta, raw))
+        with self.assertRaises(ValueError):
+            unpack(packet(meta, b""))
+        work = prepare_work(style, models, files, 512, 512, "landscape", "", 1, image, editing=True)
+        self.assertEqual(work.kind.name, "refine")
+        self.assertTrue(work.conditioning.edit_reference)
+        custom = dict(fill="border", seamless=False, focus=True)
+        mask = Mask(Bounds(128, 128, 256, 256), QByteArray(bytes([255]) * 256**2))
+        work = prepare_work(style, models, files, 512, 512, "landscape", "", 1, image, mask,
+                            InpaintMode.custom, custom=custom, selection_size=[128, 128])
+        self.assertEqual(work.inpaint.fill.name, "border")
+        self.assertTrue(work.inpaint.use_condition_mask)
+        self.assertFalse(work.inpaint.use_inpaint_model)
+        self.assertGreater(work.inpaint.feather, 0)
+        self.assertTrue(workflow.create(work, models).node_count)
+
     def test_simple_and_tiled_upscale(self):
         opts = dict(model="upscale.pth", factor=1.5, refine=False, overlap=48, guidance=0.0, use_prompt=True)
         style = Styles.list().find("built-in/digital-artwork-xl.json")

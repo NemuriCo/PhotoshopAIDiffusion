@@ -156,6 +156,10 @@ async def compare(widths, versions):
                             while not await dev.evaluate(f"Array.from(document.getElementById('style').options).some(o => o.value === '{STYLE}')"):
                                 await asyncio.sleep(.1)
                         await dev.evaluate(f"document.getElementById('style').value='{STYLE}';document.getElementById('style').dispatchEvent(new Event('change'))")
+                        if "generation.js" in files:
+                            async with asyncio.timeout(8):
+                                while not await dev.evaluate("!document.getElementById('generate').disabled"):
+                                    await asyncio.sleep(.05)
                         directory = ROOT / "docs/ui" / version
                         if directory.resolve() != directory:
                             raise ValueError("Unexpected linked output directory")
@@ -165,7 +169,38 @@ async def compare(widths, versions):
                             scenes.append("queue")
                         if "upscale.js" in files:
                             scenes.append("upscale")
+                        if "generation.js" in files:
+                            scenes.extend(["modes", "custom"])
                         for scene in scenes:
+                            if scene == "modes":
+                                await dev.evaluate("""(async () => {
+                                  const el = id => document.getElementById(id);
+                                  el('workspace').click(); el('chooseGeneration').click();
+                                  window.reviewSelection = {left:128,top:128,right:384,bottom:384};
+                                  document.dispatchEvent(new Event('pointerenter'));
+                                  await new Promise(resolve => setTimeout(resolve, 250));
+                                  el('mode').click();
+                                })()""")
+                                expected = json.loads((WORK / "krita-1.53.0/modes.json").read_text("utf-8"))
+                                actual = await dev.evaluate("Array.from(document.querySelectorAll('#modeMenu button'), b => [b.textContent,!b.disabled])")
+                                if actual != expected:
+                                    raise ValueError(f"Mode menu differs from Krita: {actual!r} / {expected!r}")
+                            if scene == "custom":
+                                opened = await dev.evaluate("""(() => {
+                                  document.querySelector('#modeMenu button:last-child').click();
+                                  return document.getElementById('customInpaint').getBoundingClientRect().height > 0;
+                                })()""")
+                                if not opened:
+                                    raise ValueError("Custom inpaint controls did not open")
+                                expected = json.loads((WORK / "krita-1.53.0/custom.json").read_text("utf-8"))
+                                actual = await dev.evaluate("""(() => {
+                                  const el = id => document.getElementById(id);
+                                  const checks = [['seamless','seamlessLabel'],['focusMask','focusLabel'],['customEdit','customEditLabel']];
+                                  return checks.map(([id,label]) => [el(label).textContent,el(id).checked,!el(id).disabled])
+                                    .concat(['fillMethod','contextMethod'].map(id => [el(id).selectedOptions[0].textContent,!el(id).disabled]));
+                                })()""")
+                                if actual != expected:
+                                    raise ValueError(f"Custom controls differ from Krita: {actual!r} / {expected!r}")
                             if scene == "queue":
                                 await dev.evaluate("""(() => {
                                   document.getElementById('queueToggle').click();
@@ -180,13 +215,18 @@ async def compare(widths, versions):
                                   if (el('chooseUpscale')) {el('workspace').click(); el('chooseUpscale').click();}
                                   else {el('workspace').value = 'upscale'; el('workspace').dispatchEvent(new Event('change'));}
                                 })()""")
-                            for width in widths:
-                                reference = QImage(str(WORK / "krita-1.53.0" / f"{scene}-{width}.png"))
+                            references = {width:QImage(str(WORK / "krita-1.53.0" / f"{scene}-{width}.png"))
+                                          for width in widths}
+                            if "generation.js" in files:
+                                for ref in list(references.values()):
+                                    if not ref.isNull():
+                                        references.setdefault(ref.width(), ref)
+                            for width, reference in references.items():
                                 if reference.isNull():
                                     raise ValueError("Invalid original Qt capture")
                                 await dev.call("Emulation.setDeviceMetricsOverride",width=width,height=700,deviceScaleFactor=1,mobile=False)
                                 await dev.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
-                                selector = "#queueOptions" if scene == "queue" else "body"
+                                selector = {"queue":"#queueOptions", "modes":"#modeMenu"}.get(scene, "body")
                                 state = await dev.evaluate(f"""(() => {{
                                   const rect = document.querySelector('{selector}').getBoundingClientRect();
                                   return {{top:Math.floor(rect.top),height:Math.ceil(rect.height),

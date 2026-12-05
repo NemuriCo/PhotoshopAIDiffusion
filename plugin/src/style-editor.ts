@@ -1,10 +1,10 @@
 type Lora = { name: string; strength: number; enabled?: boolean };
 type Style = {
-  id: string; revision: string; builtin: boolean; name: string; checkpoints: string[];
+  id: string; revision: string; builtin: boolean; name: string; checkpoints: string[]; linked_edit_style: string;
   loras: Lora[]; style_prompt: string; negative_prompt: string; sampler: string;
   sampler_steps: number; cfg_scale: number; live_sampler: string; live_sampler_steps: number; live_cfg_scale: number;
 };
-type Catalog = {styles: Style[]; samplers: string[]; models: string[]; loras: string[]};
+type Catalog = {styles: Style[]; samplers: string[]; models: string[]; loras: string[]; editStyles:string[]; editModels:string[]};
 type Api = (path: string, method?: string, body?: string) => Promise<Response>;
 type Translate = (zh: string, en: string) => string;
 
@@ -67,6 +67,15 @@ export function bindStyleEditor(open: HTMLElement, panel: HTMLElement, api: Api,
     const cp = preset.checkpoints.find(c => data.models.includes(c)) || preset.checkpoints[0] || "";
     const checkpoint = menu(row(form, tr("模型", "Checkpoint")),
       options(Array.from(new Set([...preset.checkpoints, ...data.models]))), cp);
+    const editRow = row(form, tr("关联编辑风格", "Linked Edit Style"));
+    const targets = data.styles.filter(s => s.id !== preset.id && (data.editStyles.includes(s.id) || s.id === preset.linked_edit_style));
+    const links: [string,string][] = [[ "", tr("无","None") ], ...targets.map((s):[string,string] => [s.id,s.name])];
+    if (preset.linked_edit_style && !targets.some(s => s.id === preset.linked_edit_style))
+      links.push([preset.linked_edit_style, preset.linked_edit_style]);
+    const editStyle = menu(editRow, links, preset.linked_edit_style);
+    const showLink = () => { editRow.style.display = data.editModels.includes(checkpoint.value) ? "none" : "flex"; };
+    checkpoint.addEventListener("change", showLink);
+    showLink();
     function prompt(label: string, value: string) {
       const line = document.createElement("div"); line.textContent = label; form.appendChild(line);
       const area = document.createElement("textarea"); area.value = value; form.appendChild(area); return area;
@@ -111,7 +120,7 @@ export function bindStyleEditor(open: HTMLElement, panel: HTMLElement, api: Api,
         const [sampler, sampler_steps, cfg_scale] = quality();
         const [live_sampler, live_sampler_steps, live_cfg_scale] = live();
         const values = {name: name.value, style_prompt: positive.value, negative_prompt: negative.value, loras,
-          checkpoints: checkpoint.value === cp ? preset.checkpoints : [checkpoint.value],
+          checkpoints: checkpoint.value === cp ? preset.checkpoints : [checkpoint.value], linked_edit_style:editStyle.value,
           sampler, sampler_steps, cfg_scale, live_sampler, live_sampler_steps, live_cfg_scale};
         const body = {id: preset.id, revision: preset.revision, action, values:
           action === "new" ? {name: tr("新风格", "New Style"), checkpoints: [checkpoint.value]} :

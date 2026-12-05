@@ -29,6 +29,9 @@ function hasArea(b: Bounds) { return b.right > b.left && b.bottom > b.top; }
 
 export class ConditioningLayers {
   private documents = new Map<number, Bindings>();
+  private editDocuments = new Map<number, Bindings>();
+  private editing = false;
+  private get activeDocuments() { return this.editing ? this.editDocuments : this.documents; }
   private id?: number;
   private entries: StackItem[] = [];
   private signature = "";
@@ -68,14 +71,15 @@ export class ConditioningLayers {
   }
   private el(id: string) { return document.getElementById(id)!; }
   private activeLayer() { return this.host.app.activeDocument.activeLayers[0]?.id || this.entries[0]!.layer.id; }
-  private bindings() { return this.id === undefined ? undefined : this.documents.get(this.id); }
-  setDocument(id?: number) {
+  private bindings() { return this.id === undefined ? undefined : this.activeDocuments.get(this.id); }
+  setDocument(id?: number, editing = this.editing) {
     const doc = id === undefined ? undefined : this.host.app.activeDocument;
     const entries = doc && doc.id === id ? stack(doc.layers) : [];
     const signature = JSON.stringify(entries.map(e => [e.layer.id, e.name]));
-    if (id === this.id && signature === this.signature) return;
+    if (id === this.id && signature === this.signature && this.editing === editing) return;
+    this.editing = editing;
     this.id = id; this.signature = signature; this.entries = entries;
-    if (id !== undefined && !this.documents.has(id)) this.documents.set(id, {controls: [], regions: []});
+    if (id !== undefined && !this.activeDocuments.has(id)) this.activeDocuments.set(id, {controls: [], regions: []});
     this.draw();
   }
   setModes(modes: Modes | undefined, locale: string) {
@@ -191,11 +195,14 @@ export class ConditioningLayers {
     }
   }
   hasLayers(id: number) {
-    const b = this.documents.get(id); return !!b && !!(b.controls.length || b.regions.length);
+    const b = this.activeDocuments.get(id); return !!b && !!(b.controls.length || b.regions.length);
   }
-  async capture(frame: Capture, native: boolean, regionsOnly = false): Promise<Attachment[]> {
-    const bindings = this.documents.get(frame.id);
-    if (!bindings || !this.hasLayers(frame.id)) return [];
+  contextLayers() {
+    return this.entries.map(({layer,name}) => ({id:layer.id, name, bounds:layer.bounds}));
+  }
+  async capture(frame: Capture, native: boolean, regionsOnly = false, prompt?: string): Promise<Attachment[]> {
+    const bindings = this.activeDocuments.get(frame.id);
+    if (!bindings || (!this.hasLayers(frame.id) && !prompt?.match(/<layer:[^>]+>/i))) return [];
     const source = this.host.app.activeDocument;
     if (source.id !== frame.id) throw new Error("Source document changed");
     const entries = stack(source.layers), modes = this.modes;
@@ -251,6 +258,24 @@ export class ConditioningLayers {
       const [strength,start,end] = ctrl.custom ? [ctrl.strength,ctrl.start,ctrl.end] : spec.presets[ctrl.preset]!;
       if (start > end) throw new Error("Control start must not exceed end");
       await read(item, area, false, {kind:"control", mode:ctrl.mode, region:ctrl.scope, strength, start, end});
+    }
+    if (prompt !== undefined && !regionsOnly) {
+      const names = new Set<string>();
+      for (const text of [prompt,...regions.filter(r => included.has(r.layer)).map(r => r.prompt)]) {
+        const pattern = /<layer:([^>]+)>/gi;
+        let match: RegExpExecArray | null;
+        while ((match = pattern.exec(text))) names.add(match[1]!);
+      }
+      for (const name of names) {
+        const item = entries.find(e => e.layer.name === name);
+        if (!item) throw new Error(this.tr("找不到图层","Layer not found") + " " + name);
+        const spec = modes.reference;
+        if (!spec?.supported) throw new Error(this.tr("当前风格缺少参考图资源","Reference unavailable for this style"));
+        const area = intersection(canvas,item.layer.bounds);
+        if (!hasArea(area)) throw new Error(this.tr("参考图层没有像素","Reference layer is empty"));
+        const [strength,start,end] = spec.presets[2]!;
+        await read(item,area,false,{kind:"control",mode:"reference",region:0,named:name,strength,start,end});
+      }
     }
     if (this.host.app.activeDocument.id !== frame.id) throw new Error("Source document changed during capture");
     return results;

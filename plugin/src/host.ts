@@ -29,7 +29,7 @@ export type Host = {
 export type Capture = {
   id: number; docWidth: number; docHeight: number; area: Bounds;
   width: number; height: number; components: number; pixels?: Uint8Array; mask?: Uint8Array;
-  context?: Bounds; encoding?: "png";
+  context?: Bounds; encoding?: "png"; selectionSize?: [number, number];
 };
 const profile = "sRGB IEC61966-2.1";
 const maxPixels = 8 * 1024 * 1024;
@@ -99,15 +99,56 @@ export async function frameBounds(host: Host, wholeCanvas = false) {
   return { frame, selected: Boolean(selection), doc };
 }
 
+export type MaskPlan = {target: Bounds; context: Bounds; invert: boolean};
+
+export function inverseBounds(frame: Capture): number[] {
+  // Outside the original selection rectangle every pixel belongs to its inverse.
+  const a = frame.area, w = frame.docWidth, h = frame.docHeight;
+  let left = w, right = 0, top = h, bottom = 0;
+  function include(x: number, y: number, r: number, b: number) {
+    if (r <= x || b <= y) return;
+    left = Math.min(left,x); right = Math.max(right,r); top = Math.min(top,y); bottom = Math.max(bottom,b);
+  }
+  include(0,0,w,a.top); include(0,a.bottom,w,h); include(0,a.top,a.left,a.bottom); include(a.right,a.top,w,a.bottom);
+  if (left !== 0 || right !== w || top !== 0 || bottom !== h) {
+    const mask = frame.mask!;
+    for (let i=0; i<mask.length; i++) if (mask[i] !== 255) {
+      const x = a.left+i%frame.width, y = a.top+Math.floor(i/frame.width);
+      include(x,y,x+1,y+1);
+    }
+  }
+  return [left,top,right-left,bottom-top];
+}
+
+function alignMask(frame: Capture, plan: MaskPlan) {
+  const a = frame.area, b = plan.target, width = b.right-b.left, height = b.bottom-b.top;
+  if (width < 1 || height < 1 || width*height > maxPixels) throw new Error("重绘选区超过像素上限");
+  const mask = new Uint8Array(width*height);
+  const x = Math.max(a.left,b.left), end = Math.min(a.right,b.right);
+  if (end > x) for (let y=Math.max(a.top,b.top);y<Math.min(a.bottom,b.bottom);y++) {
+    const offset = (y-a.top)*frame.width+x-a.left;
+    mask.set(frame.mask!.subarray(offset,offset+end-x), (y-b.top)*width+x-b.left);
+  }
+  if (plan.invert) for (let i=0;i<mask.length;i++) mask[i] = 255-mask[i]!;
+  frame.selectionSize = [frame.width,frame.height];
+  Object.assign(frame,{area:b,width,height,mask,context:plan.context});
+}
+
 export async function capture(host: Host, readPixels: boolean, layerOnly = false,
-  selectionContext?: (frame: Capture) => Promise<Bounds>, wholeCanvas = false): Promise<Capture> {
+  selectionContext?: (frame: Capture) => Promise<Bounds | MaskPlan>, wholeCanvas = false): Promise<Capture> {
   const api = imagingAPI(host);
   const { frame, selected, doc } = await frameBounds(host, wholeCanvas);
   const area = frame.area;
   if (selected) {
     if (!api.getSelection) throw new Error("This Photoshop build cannot read a selection mask");
     frame.mask = (await unpackPixels(await api.getSelection({ documentID: doc.id, sourceBounds: area }), area, true)).pixels;
-    if (selectionContext) frame.context = await selectionContext(frame);
+    if (frame.width === frame.docWidth && frame.height === frame.docHeight && frame.mask.every(value => value === 255)) {
+      delete frame.mask;
+    } else if (selectionContext) {
+      const plan = await selectionContext(frame);
+      if ("target" in plan) alignMask(frame,plan);
+      else frame.context = plan;
+    }
   }
   if (readPixels || frame.context) {
     const bounds = frame.context || area;
@@ -125,7 +166,7 @@ export async function capture(host: Host, readPixels: boolean, layerOnly = false
 export async function apply(host: Host, frame: Capture, pixels: Uint8Array, name: string) {
   const api = imagingAPI(host);
   if (pixels.length !== frame.width * frame.height * 4) throw new Error("Invalid result dimensions");
-  if (frame.mask) {
+  if (frame.mask && !frame.selectionSize) {
     for (let i = 0; i < frame.mask.length; i++) {
       const a = i * 4 + 3;
       // Inpainting already applied the backend compositing mask. Cap its coverage

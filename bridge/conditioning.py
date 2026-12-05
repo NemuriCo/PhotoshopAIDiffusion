@@ -157,7 +157,7 @@ def segmentation_image(extent, layers):
     return image
 
 
-def build_conditioning(meta, layers, client, arch):
+def build_conditioning(meta, layers, client, arch, named=None):
     extent = Extent(meta["width"], meta["height"])
     result = ConditioningInput(meta["prompt"], meta["negative"])
     if not layers:
@@ -194,6 +194,13 @@ def build_conditioning(meta, layers, client, arch):
                 image = Image.scale(image, Extent(224, 224))
             elif h > extent.height:
                 image = Image.scale(image, Extent(max(1, w*extent.height//h), extent.height))
-        scope.append(ControlInput(mode, image, item["strength"], (item["start"], item["end"])))
+        control = ControlInput(mode, image, item["strength"], (item["start"], item["end"]))
+        if "named" in item:
+            name = item["named"]
+            if named is None or mode is not ControlMode.reference or not isinstance(name, str) or not name or name in named:
+                raise ValueError("无效的参考图层名称")
+            named[name] = control
+        else:
+            scope.append(control)
     region_conditioning(result, list(regions.values()), extent, 0 if meta.get("upscale") else .02)
     return result

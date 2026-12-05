@@ -1,9 +1,11 @@
 """Render the pinned plugin's actual Qt widgets using its own design-preview host."""
 from pathlib import Path
+import json
 import shutil
 import sys
 from time import monotonic, sleep
 
+from PyQt5.QtCore import QByteArray
 from PyQt5.QtGui import QColor, QFont, QFontDatabase, QPalette
 from PyQt5.QtWidgets import QApplication
 
@@ -85,6 +87,36 @@ def main(widths):
                 if not panel.grab().save(str(PREVIEW / f"{name}-{width}.png")):
                     raise OSError("Writing Qt screenshot failed")
             panel.hide()
+        model.workspace = Workspace.generation
+        selection = krita.Selection()
+        selection.setPixelData(QByteArray(bytes([255]) * 256**2), 128, 128, 256, 256)
+        doc.setSelection(selection)
+        model.document._poll()
+        widget.update_generate_options()
+        menu = widget.inpaint_menu
+        menu.actions()[-2].setEnabled(model.can_edit)
+        (PREVIEW / "modes.json").write_text(json.dumps(
+            [[a.text(), a.isEnabled()] for a in menu.actions()], ensure_ascii=False), "utf-8")
+        menu.ensurePolished()
+        for width in widths:
+            menu.setFixedWidth(width)
+            menu.resize(width, menu.sizeHint().height())
+            if not menu.grab().save(str(PREVIEW / f"modes-{width}.png")):
+                raise OSError("Writing Qt menu screenshot failed")
+        menu.actions()[-1].trigger()
+        widget.show()
+        if not widget.custom_inpaint.isVisible():
+            raise ValueError("Original custom inpaint controls did not open")
+        custom = widget.custom_inpaint
+        state = [[box.text(), box.isChecked(), box.isEnabled()] for box in
+                 (custom.use_inpaint_button, custom.use_prompt_focus_button, custom.edit_mode_switch)]
+        state += [[box.currentText(), box.isEnabled()] for box in (custom.fill_mode_combo, custom.context_combo)]
+        (PREVIEW / "custom.json").write_text(json.dumps(state, ensure_ascii=False), "utf-8")
+        for width in widths:
+            widget.resize(width, 240)
+            qt.processEvents()
+            if not widget.grab().save(str(PREVIEW / f"custom-{width}.png")):
+                raise OSError("Writing custom inpaint screenshot failed")
     finally:
         finish(root.connection.disconnect())
 

@@ -5,7 +5,7 @@ from time import monotonic
 
 from PyQt5.QtCore import QByteArray
 from PyQt5.QtGui import QImage
-from ai_diffusion.backend.api import ConditioningInput, ControlInput, InpaintMode, UpscaleInput, WorkflowKind
+from ai_diffusion.backend.api import ConditioningInput, ControlInput, FillMode, InpaintMode, InpaintParams, UpscaleInput, WorkflowKind
 from ai_diffusion.backend.resources import ControlMode, UpscalerName
 from ai_diffusion.backend.client import ClientEvent, MissingResources, loras_to_upload, resolve_arch
 from ai_diffusion.backend.comfy_client import ComfyClient
@@ -14,6 +14,8 @@ from ai_diffusion.files import File, FileCollection, FileFormat, FileLibrary
 from ai_diffusion.image import Bounds, Extent, Image, Mask
 from ai_diffusion.settings import PerformanceSettings, settings
 from ai_diffusion.style import Styles
+from ai_diffusion.model.selection import calc_selection_pre_process, get_selection_modifiers
+from ai_diffusion.text import extract_layers
 from .conditioning import build_conditioning, control_catalog, split_layers
 
 
@@ -65,18 +67,30 @@ def result_pixels(image):
 
 
 def prepare_work(style, models, files, width, height, prompt, negative, strength, image=None,
-                 mask=None, mode=InpaintMode.automatic, conditioning=None, seed=None, resolution=1.0):
+                 mask=None, mode=InpaintMode.automatic, conditioning=None, seed=None, resolution=1.0,
+                 *, editing=False, prompt_style=None, custom=None, selection_size=None, references=None):
     seed = workflow.generate_seed() if seed is None else seed
     arch = resolve_arch(style, models)
     if mask and mode is InpaintMode.automatic:
         mode = workflow.detect_inpaint_mode(Extent(width, height), mask.bounds)
-    cond = workflow.prepare_prompts(conditioning or ConditioningInput(prompt, negative), style, seed, arch,
-                                    inpaint=mode if mask else None, files=files)
-    kind = WorkflowKind.generate if strength == 1 else WorkflowKind.refine
+    editing = editing or arch.is_edit
+    source = conditioning or ConditioningInput(prompt, negative)
+    source.edit_reference = editing
+    cond = workflow.prepare_prompts(source, prompt_style or style, seed, arch, ref_layers=references,
+                                    inpaint=mode if mask and strength == 1 else None, files=files)
+    kind = WorkflowKind.generate if strength == 1 and not editing else WorkflowKind.refine
     inpaint = None
     if mask:
-        kind = WorkflowKind.inpaint if strength == 1 else WorkflowKind.refine_region
-        inpaint = workflow.detect_inpaint(mode, mask.bounds, arch, cond.conditioning, strength)
+        kind = WorkflowKind.inpaint if kind is WorkflowKind.generate else WorkflowKind.refine_region
+        if mode is InpaintMode.custom:
+            inpaint = InpaintParams(mode, mask.bounds, FillMode.none if editing else FillMode[custom["fill"]])
+            inpaint.use_inpaint_model = custom["seamless"]
+            inpaint.use_condition_mask = custom["focus"]
+        else:
+            inpaint = workflow.detect_inpaint(mode, mask.bounds, arch, cond.conditioning, strength)
+        if selection_size:
+            mods = get_selection_modifiers(arch, mode, strength)
+            inpaint = calc_selection_pre_process(inpaint, Bounds(0, 0, *selection_size), mods)
     if kind is WorkflowKind.refine and image is None:
         raise ValueError("Refine needs canvas pixels")
     return workflow.prepare(kind, image if image is not None else Extent(width, height),
@@ -217,8 +231,15 @@ class Engine:
             result.append({"id": style.filename, "name": style.name, "checkpoint": cp,
                            "sampler": sampling.sampler, "scheduler": sampling.scheduler,
                            "steps": sampling.total_steps, "cfg": sampling.cfg_scale, "edit": arch.is_edit,
+                           "edit_style": (style.filename if arch.supports_edit else style.linked_edit_style),
+                           "supports_edit": arch.supports_edit, "can_focus": arch.name == "sd15" or arch.is_sdxl_like,
+                           "can_seamless": arch.is_sdxl_like or arch.has_controlnet_inpaint,
                            "unblur": bool(self.client.models.for_arch(arch).find_control(ControlMode.blur)),
                            "controls": control_catalog(self.client, arch)})
+        available = {entry["id"] for entry in result if entry["supports_edit"]}
+        for entry in result:
+            if entry["edit_style"] not in available:
+                entry["edit_style"] = ""
         return result
 
     async def submit(self, meta, data):
@@ -230,7 +251,13 @@ class Engine:
         if seed is None:
             seed = workflow.generate_seed()
         style = Styles.list().find(meta["style"])
+        prompt_style = style
         upscale = meta.get("upscale")
+        editing = meta.get("editing", False)
+        if editing and style and not resolve_arch(style, client.models).supports_edit:
+            style = Styles.list().find(style.linked_edit_style) if style.linked_edit_style else None
+            if style is None or not resolve_arch(style, client.models).supports_edit:
+                raise ValueError("所选风格没有可用的关联编辑风格")
         if not meta.get("preprocessor") and (not upscale or upscale["refine"]) and (
                 not style or style.preferred_checkpoint(client.models.checkpoints) == "not-found"):
             raise ValueError("Style checkpoint is unavailable")
@@ -238,7 +265,19 @@ class Engine:
         data, layers = split_layers(meta, data)
         if layers and upscale and not (upscale["refine"] and upscale["use_prompt"]):
             raise ValueError("Layer conditioning requires tiled refinement with prompts")
-        conditioning = build_conditioning(meta, layers, client, resolve_arch(style, client.models)) if layers else None
+        named = {}
+        conditioning = build_conditioning(meta, layers, client, resolve_arch(style, client.models), named) if layers else None
+        references = {}
+        if conditioning is not None and not upscale:
+            conditioning.edit_reference = editing or resolve_arch(style, client.models).is_edit
+            for region in [None, *conditioning.regions]:
+                links = extract_layers(conditioning, region)
+                controls = region.control if region else conditioning.control
+                for name in links:
+                    if name not in named:
+                        raise ValueError(f"找不到引用的图层：{name}")
+                    controls.append(named[name])
+                references.update(links)
         canvas_size = w * h * c
         image = None
         if meta.get("encoding") == "png":
@@ -270,7 +309,9 @@ class Engine:
                 works.append(prepare_work(style, client.models, self.files, w, h, meta["prompt"],
                                           meta["negative"], meta["strength"], image, mask,
                                           InpaintMode[meta.get("mode", "automatic")], conditioning,
-                                          seed + offset, resolution))
+                                          seed + offset, resolution, editing=editing, prompt_style=prompt_style,
+                                          custom=meta.get("custom"), selection_size=meta.get("selection_size"),
+                                          references=references))
             extent = mask.bounds.extent if mask else Extent(w, h)
         document = meta.get("document", 0)
         for key in meta.get("replace", []):

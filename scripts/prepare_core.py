@@ -52,6 +52,15 @@ def prepare():
     (dst / "util.py").write_text(util.replace("log_dir = _get_log_dir()\n", ""), encoding="utf-8")
     copy2(REF / "LICENSE", dst.parent / "LICENSE")
     prepare_control_presets(src, dst)
+    # The mask calculations are host-independent; their original modules also import Krita.
+    document = (src / "document.py").read_text(encoding="utf-8")
+    model = (src / "model/model.py").read_text(encoding="utf-8")
+    selection = ("from __future__ import annotations\nfrom typing import NamedTuple\nfrom copy import copy\n"
+                 "from ..backend import resolution\nfrom ..backend.api import InpaintContext, InpaintMode, InpaintParams\n"
+                 "from ..settings import settings\n\n"
+                 + document[document.index("class SelectionModifiers("):document.index("class Document(QObject")]
+                 + model[model.index("def get_selection_modifiers("):model.index("async def _report_errors(")])
+    (dst / "model/selection.py").write_text(selection, encoding="utf-8")
     print(f"Krita AI Diffusion v1.53.0 {revision}")
 
 

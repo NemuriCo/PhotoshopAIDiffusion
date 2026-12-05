@@ -14,7 +14,8 @@ from .engine import Engine, MAX_PIXELS, MAX_UPSCALED_PIXELS, available_upscalers
 from .style_editor import describe, update_style
 from .conditioning import MAX_LAYER_BYTES, segmentation_image, split_layers
 from ai_diffusion.style import SamplerPresets, Styles
-from ai_diffusion.backend.api import InpaintMode, WorkflowKind
+from ai_diffusion.backend.api import InpaintContext, InpaintMode, WorkflowKind
+from ai_diffusion.model.selection import get_selection_modifiers
 from ai_diffusion.backend.resources import ControlMode
 from ai_diffusion.backend.resolution import compute_bounds
 from ai_diffusion.image import Bounds, Extent, Image
@@ -51,8 +52,22 @@ def unpack(body):
     strength = meta.get("strength")
     if type(strength) not in (float, int) or not math.isfinite(strength) or not 0 < strength <= 1:
         raise ValueError("Strength must be between 0 and 100 percent (exclusive of zero)")
-    if meta.get("mode", "automatic") not in {m.name for m in InpaintMode if m is not InpaintMode.custom}:
+    if meta.get("mode", "automatic") not in InpaintMode.__members__:
         raise ValueError("Unknown inpaint mode")
+    editing = meta.get("editing", False)
+    if type(editing) is not bool or (editing and (meta.get("upscale") or meta.get("preprocessor"))):
+        raise ValueError("无效的编辑模式")
+    if meta.get("mode") == "custom":
+        custom = meta.get("custom")
+        if (meta.get("mask") is None or not isinstance(custom, dict) or
+                custom.get("fill") not in ("none","neutral","blur","border","inpaint") or
+                any(type(custom.get(k)) is not bool for k in ("seamless","focus"))):
+            raise ValueError("无效的自定义重绘设置")
+    if "selection_size" in meta:
+        size = meta["selection_size"]
+        if (not isinstance(size, list) or len(size) != 2 or
+                any(type(n) is not int or not 1 <= n <= 300000 for n in size) or not meta.get("mask")):
+            raise ValueError("无效的原选区尺寸")
     upscale = meta.get("upscale")
     preprocessor = meta.get("preprocessor")
     batches, seed, resolution = meta.get("batches", 1), meta.get("seed"), meta.get("resolution", 1.0)
@@ -91,13 +106,13 @@ def unpack(body):
         # Inspect IHDR before letting Qt allocate a decoded image.
         if (len(pixels) < 33 or bytes(pixels[:8]) != b"\x89PNG\r\n\x1a\n"
                 or bytes(pixels[12:16]) != b"IHDR" or struct.unpack_from(">II", pixels, 16) != (w, h)
-                or pixels[24] != 8 or c != 0 or (strength == 1 and not (upscale or preprocessor)) or meta.get("mask") is not None):
+                or pixels[24] != 8 or c != 0 or (strength == 1 and not (upscale or preprocessor or editing)) or meta.get("mask") is not None):
             raise ValueError("Invalid PNG canvas")
     elif meta.get("mask") is not None:
         rect = selection_bounds(meta["mask"], w, h)
         if c not in (3, 4) or len(pixels) != w*h*c + rect.width*rect.height:
             raise ValueError("Invalid canvas or selection mask data")
-    elif strength == 1 and not (upscale or preprocessor):
+    elif strength == 1 and not (upscale or preprocessor or editing):
         if c or pixels:
             raise ValueError("Generate expects dimensions only")
     elif c not in (3, 4) or len(pixels) != w*h*c:
@@ -129,12 +144,12 @@ def application(engine):
     exchange.mkdir(exist_ok=True)
 
     async def health(request):
-        return web.json_response({"bridge": "0.5.0", "upstream": "1.53.0", "comfy": engine.url,
+        return web.json_response({"bridge": "0.6.0", "upstream": "1.53.0", "comfy": engine.url,
                                   "connected": engine.connected.is_set(), "exchange": str(exchange)})
 
     async def catalog(request):
         await engine.connect()
-        return web.json_response({"styles": engine.styles(), "comfy": engine.url, "queue": True,
+        return web.json_response({"styles": engine.styles(), "comfy": engine.url, "queue": True, "generation_modes": True,
                                   "models": list(engine.client.models.checkpoints),
                                   "loras": list(engine.client.models.loras),
                                   "upscalers": available_upscalers(engine.client.models)})
@@ -145,11 +160,39 @@ def application(engine):
         if any(type(n) is not int or not 1 <= n <= 300000 for n in (width, height)):
             raise ValueError("Invalid Photoshop canvas")
         mask = selection_bounds(query["mask"], width, height)
-        kind = WorkflowKind.inpaint if query["strength"] == 1 else WorkflowKind.refine_region
-        x, y, w, h = compute_bounds(Extent(width, height), mask, kind)
-        if w*h > MAX_PIXELS:
+        strength = query["strength"]
+        if type(strength) not in (int, float) or not 0 < strength <= 1:
+            raise ValueError("无效的生成强度")
+        kind = WorkflowKind.inpaint if strength == 1 and not query.get("editing") else WorkflowKind.refine_region
+        extent = Extent(width, height)
+        original = mask
+        if query.get("plan"):
+            mode = InpaintMode[query["mode"]]
+            # These modifiers only distinguish exact mask context from ordinary architecture.
+            mods = get_selection_modifiers(InpaintContext.automatic, mode, strength)
+            factor = original.extent.diagonal
+            pad = max(int(mods.feather_rel*factor), mods.feather_min_px) + mods.pad_offset_px + int(mods.pad_rel*factor)
+            if mods.invert:
+                mask = selection_bounds(query["inverse_bounds"], width, height)
+            mask = Bounds.clamp(Bounds.pad(mask,pad,min_size=mods.size_min_px,multiple=mods.multiple),extent)
+        context = compute_bounds(extent, mask, kind)
+        if query.get("plan") and mode is InpaintMode.custom:
+            choice = query["context"]
+            if choice == "mask_bounds":
+                context = mask
+            elif choice == "entire_image":
+                context = Bounds.from_extent(extent)
+            elif choice == "layer_bounds":
+                context = Bounds.expand(selection_bounds(query["layer_bounds"],width,height),mask)
+            elif choice != "automatic":
+                raise ValueError("无效的重绘上下文")
+        if context.area > MAX_PIXELS:
             raise ValueError("Inpaint context exceeds 8 Mi pixels")
-        return web.json_response(dict(left=x, top=y, right=x+w, bottom=y+h))
+        def rectangle(b):
+            return dict(left=b.x, top=b.y, right=b.x+b.width, bottom=b.y+b.height)
+        if query.get("plan"):
+            return web.json_response(dict(target=rectangle(mask),context=rectangle(context),invert=mods.invert))
+        return web.json_response(rectangle(context))
 
     async def edit_styles(request):
         await engine.connect()
@@ -157,6 +200,9 @@ def application(engine):
             entry = update_style(await request.json(), engine.client.models)
             return web.json_response({"style": entry})
         return web.json_response({"styles": [describe(s) for s in Styles.list()],
+                                  "editStyles": [entry["id"] for entry in engine.styles() if entry["supports_edit"]],
+                                  "editModels": [name for name in engine.client.models.checkpoints
+                                                 if engine.client.models.arch_of(name).supports_edit],
                                   "samplers": SamplerPresets.instance().names(),
                                   "models": list(engine.client.models.checkpoints),
                                   "loras": list(engine.client.models.loras)})

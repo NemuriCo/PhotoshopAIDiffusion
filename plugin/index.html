@@ -26,7 +26,13 @@
 <div id="conditioning"></div>
 </div>
 <div class="row" id="strengthRow"><sp-slider id="strength" min="1" max="100" value="100"></sp-slider><div id="strengthValue"><label id="strengthLabel" for="strengthNumber"></label><input type="number" id="strengthNumber" value="100" min="1" max="100" step="1"><span>%</span></div><button id="addControl"><img src="assets/control-add-dark.svg" width="20" height="20" alt="添加控制层"></button><button id="addRegion"><img src="assets/region-add-dark.svg" width="20" height="20" alt="添加区域"></button></div>
-<div class="row"><button id="generate" disabled><img id="generateIcon" src="assets/generate-dark.svg" width="18" height="18" alt=""><span id="generateLabel"></span></button><select id="mode"></select><button id="queueToggle"><img id="queueIcon" width="16" height="16" alt=""><span id="queueCount">0</span></button></div>
+<div id="customInpaint" class="row condition-row" style="display:none">
+<label><input type="checkbox" id="seamless"><span id="seamlessLabel"></span></label>
+<label id="focusOption"><input type="checkbox" id="focusMask"><span id="focusLabel"></span></label>
+<label><input type="checkbox" id="customEdit"><span id="customEditLabel"></span></label>
+<select id="fillMethod" aria-label="预填充"></select><select id="contextMethod" aria-label="上下文"></select></div>
+<div class="row"><button id="generate" disabled><img id="generateIcon" src="assets/generate-dark.svg" width="18" height="18" alt=""><span id="generateLabel"></span></button><button id="mode" aria-label="生成模式">▾</button><button id="queueToggle"><img id="queueIcon" width="16" height="16" alt=""><span id="queueCount">0</span></button></div>
+<div id="modeMenu" style="display:none"></div>
 <div id="queueOptions" style="display:none">
   <div id="queueCounts"></div>
   <div class="row" id="batchRow"><label id="batchLabel" for="batches"></label><sp-slider id="batches" min="1" max="10" value="1" step="1"></sp-slider><span id="batchCount"></span></div>

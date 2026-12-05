@@ -2,6 +2,28 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { apply, unpackPixels, imagingAPI, openUpscaledPixels } = require("../dist/plugin/host.js");
 
+test("background replacement inverts feathered coverage in canvas coordinates", async () => {
+  const {capture, inverseBounds} = require("../dist/plugin/host.js");
+  const whole = {left:0,top:0,right:4,bottom:2};
+  const selection = {left:0,top:0,right:2,bottom:2};
+  const reading = (bounds, components, pixels) => ({sourceBounds:bounds,imageData:{
+    width:bounds.right-bounds.left,height:bounds.bottom-bounds.top,componentSize:8,components,
+    getData:async()=>pixels,dispose() {}
+  }});
+  const host = {app:{documents:[{}],activeDocument:{id:3,width:4,height:2}},
+    action:{batchPlay:async()=>[{selection}]}, imaging:{
+      getSelection:async()=>reading(selection,1,Uint8Array.of(255,127,255,255)),
+      getPixels:async opts=>{assert.deepEqual(opts.sourceBounds,whole); return reading(whole,3,new Uint8Array(24));},
+      putPixels() {},createImageDataFromBuffer() {}
+    }};
+  const frame = await capture(host,false,false,async original=>{
+    assert.deepEqual(inverseBounds(original),[1,0,3,2]);
+    return {target:whole,context:whole,invert:true};
+  });
+  assert.deepEqual(frame.selectionSize,[2,2]);
+  assert.deepEqual([...frame.mask],[0,128,255,255,0,0,255,255]);
+});
+
 test("padded layer reads preserve RGB, alpha and canvas coordinates", async () => {
   let disposed = 0;
   const result = await unpackPixels({ sourceBounds: {left: 7, top: 4}, imageData: {
