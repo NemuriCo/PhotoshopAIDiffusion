@@ -1,7 +1,8 @@
 import { Layer, apply, inverseBounds, MaskPlan, capture, Capture, frameBounds, imagingAPI, openUpscaledPixels, unpackPixels } from "./host.js";
-import { applyPng, capturePng, chooseExchange, openUpscaledPng, PngHost, readLayerPng } from "./png-host.js";
+import { applyPng, capturePng, chooseExchange, chooseHistoryFolder, writePng, openUpscaledPng, PngHost, readLayerPng } from "./png-host.js";
 import {GraphWorkspace, GraphMode, inGraph} from "./graph.js";
 import {GraphDocuments} from "./graph-document.js";
+import {HistoryView,HistoryEntry,JobMetadata} from "./history.js";
 import {applyGraph, captureGraph, GraphOutput, packPixels} from "./graph-host.js";
 import {animationLayers, AnimationWorkspace, FrameRequest, inAnimation} from "./animation.js";
 import { bindUpscale, inUpscale, loadUpscalers, updateUpscale, upscaleLabels, upscaleSettings, upscaleStrength } from "./upscale.js";
@@ -35,7 +36,7 @@ let presets: Preset[] = [];
 let link: "untried" | "bridge" | "catalog" | "offline" | "comfyError" = "untried";
 let modelCount = 0, loraCount = 0;
 let exchange = "";
-type ResultItem = { frame: Capture; id: string; name: string; state: string; preview: string; settings: string;
+type ResultItem = HistoryEntry & { frame: Capture; state: string;
   graph?: {output:GraphOutput;index:number;mode:GraphMode};
   upscale?: {width: number; height: number}; bindControl?: (id: number) => void };
 let pending: ResultItem | undefined;
@@ -464,26 +465,77 @@ function clearResult() {
   pending = undefined;
   const preview = el<HTMLImageElement>("preview"); preview.style.display = "none"; preview.removeAttribute("src");
 }
-function renderHistory() {
-  const list = el("history");
-  list.innerHTML = "";
-  for (const item of history.filter(result => result.frame.id === documentId)) {
-    const button = document.createElement("button");
-    button.className = "history-item" + (item === pending ? " history-selected" : "");
-    button.title = item.settings;
-    const thumbnail = document.createElement("img");
-    thumbnail.setAttribute("src", item.preview);
-    thumbnail.setAttribute("alt", item.name);
-    button.appendChild(thumbnail);
-    button.addEventListener("click", () => {
-      if (busy) return;
-      pending = item;
-      const preview = el<HTMLImageElement>("preview");
-      preview.src = item.preview; preview.style.display = "block";
-      say(item.settings); controls(); renderHistory();
-    });
-    list.appendChild(button);
+const historyView=new HistoryView<ResultItem>(el("history"),el("historyMenu"),s=>tr(s,s),item=>{
+  if(!item)clearResult();else{
+    pending=item;const image=el<HTMLImageElement>("preview");image.src=item.preview;image.style.display="block";
   }
+  controls();
+},items=>void run(async()=>{try{for(const item of items)await applyHistoryItem(item);}finally{renderHistory();}}),
+(op,items,confirm)=>void run(async()=>{
+  const item=items[0];if(!item || item.frame.id!==documentId)return;
+  const data=item.metadata || {};
+  if(op==="clear" || op==="discard"){
+    if(confirm && !await confirmGraph(tr(op==="clear"?"清空历史记录":"丢弃图像",op==="clear"?"Clear History":"Discard Image"),
+      op==="clear"?tr("确定要丢弃所有生成的图像吗？","Are you sure you want to discard all generated images?"):
+        tr("确定要丢弃所选图像吗？","Are you sure you want to discard the selected images?")))return;
+    const targets=op==="clear"?history.filter(i=>i.frame.id===item.frame.id):items;
+    try{for(const selected of targets)await discardHistoryItem(selected);}finally{renderHistory();}
+  }else if(op==="prompt" || op==="evaluated"){
+    const positive=String((op==="evaluated"?data.prompt_eval:undefined) ?? data.prompt ?? "");
+    if(!conditioning.restoreRegionPrompt(positive)){
+      el<HTMLTextAreaElement>("positive").value=positive;
+      el<HTMLTextAreaElement>("negative").value=String((op==="evaluated"?data.negative_prompt_eval:undefined) ?? data.negative_prompt ?? "");
+    }
+    if(inGraph())graph.restoreParameters(data);
+    await writeClipboard(positive);
+  }else if(op==="strength"){strength.value=Number(data.strength ?? 1)*100;controls();}
+  else if(op==="style"){style.select(String(data.style));controls();}
+  else if(op==="seed" && item.seed!=null){
+    queue.useFixedSeed(item.frame.id,item.seed);controls();
+  }else if(op==="info"){
+    const s=presets.find(p=>p.id===data.style);
+    await writeClipboard(JSON.stringify(s?{...data,style:s.name+" ("+s.id+")"}:data,null,2));
+  }else if(op==="save")await saveHistoryImages(items);
+}),(op,item)=>op==="save"?!!sourcePath():op==="style"?presets.some(s=>s.id===item.metadata?.style):op==="seed"?item.seed!=null:true,
+id=>presets.find(p=>p.id===id)?.name || id);
+async function writeClipboard(text:string){
+  const clipboard=navigator.clipboard as Clipboard & {setContent?:(data:Record<string,string>)=>Promise<void>};
+  if(clipboard?.setContent)await clipboard.setContent({"text/plain":text});
+  else if(clipboard?.writeText)await clipboard.writeText(text);
+  else throw Error(tr("当前宿主无法写入剪贴板","Clipboard is unavailable"));
+}
+function sourcePath(){
+  try{
+    const doc=host.app.activeDocument,p=doc.path;
+    return !doc.cloudDocument && p && /[\\/]/.test(p)?p.replace(/\\/g,"/"):"";
+  }catch{return "";}
+}
+async function saveHistoryImages(items:ResultItem[]){
+  const path=sourcePath(),id=documentId;if(!id || !path)return;
+  const slash=path.lastIndexOf("/");
+  const directory=await chooseHistoryFolder(path.slice(0,slash));if(!directory)return;
+  if(sourcePath()!==path || host.app.activeDocument.id!==id)throw Error("源文档已切换");
+  if(!nativePixels)await chooseExchange(exchange);
+  const frame=nativePixels?await capture(host,true,false,undefined,true):await capturePng(host,true,false,true);
+  if(frame.id!==id || !frame.pixels)throw Error("无法读取当前画布");
+  const names=new Set((await directory.getEntries()).map(e=>e.name.toLowerCase()));
+  const pad=(n:number)=>String(n).padStart(2,"0");
+  for(const item of items){
+    if(item.frame.id!==id)throw Error("源文档已切换");
+    const index=item.graph?.index || 0;
+    const d=new Date(item.timestamp ?? Date.now());
+    const stamp=d.getFullYear()+pad(d.getMonth()+1)+pad(d.getDate())+"-"+pad(d.getHours())+pad(d.getMinutes())+pad(d.getSeconds());
+    const prompt=(item.title || "no prompt").slice(0,40).replace(/[^\p{L}\p{N} _-]/gu,"");
+    const base=path.slice(slash+1).replace(/\.[^.]+$/,"")+"-generated-"+stamp+"-"+index+"-"+prompt;
+    let name=base+".png";for(let n=1;names.has(name.toLowerCase());n++)name=base+"-"+n+".png";
+    const q="?w="+frame.width+"&h="+frame.height+"&c="+frame.components+"&x="+item.frame.area.left+"&y="+item.frame.area.top+(item.graph?"&index="+index:"");
+    const bytes=await (await api("/jobs/"+item.id+"/history-image"+q,"POST",frame.pixels.buffer)).arrayBuffer();
+    await writePng(directory,name,bytes);
+    names.add(name.toLowerCase());
+  }
+}
+function renderHistory() {
+  historyView.show(history.filter(item=>item.frame.id===documentId),pending?.frame.id===documentId?pending:undefined);
 }
 let documentRevision = 0;
 let animationRevision="";
@@ -507,6 +559,7 @@ function scheduleDocumentRefresh() {
       }
     } catch (e) { error = String(e); }
     if (revision !== documentRevision) return;
+    const changedDocument=documentId!==id;
     documentId = id; selectionMode = selection; documentError = error;
     animationRevision=timeKey;
     documentWidth = width; documentHeight = height;
@@ -514,7 +567,7 @@ function scheduleDocumentRefresh() {
     conditioning.setDocument(id);
     const preview = el<HTMLImageElement>("preview");
     preview.style.display = pending && pending.preview && pending.frame.id === id ? "block" : "none";
-    controls(); renderHistory();
+    controls(); if(changedDocument)renderHistory();
   }, 120);
 }
 function watch(item: ResultItem) {
@@ -533,7 +586,15 @@ async function awaitJob(item:ResultItem) {
     }
     if (item.frame.id === documentId && status.state !== "queued")
       el("progress").setAttribute("value", String(Math.round(status.progress * 100)));
-    if (status.state === "done") return status as typeof status & {workflow?:GraphOutput};
+    if (status.state === "done") {
+      const result=status as typeof status & {workflow?:GraphOutput;metadata?:JobMetadata;timestamp?:number};
+      if(result.metadata){
+        item.metadata=result.metadata;
+        if(!item.upscale && !item.bindControl && typeof result.metadata.prompt_eval==="string")item.title=result.metadata.prompt_eval;
+      }
+      if(result.timestamp)item.timestamp=result.timestamp;
+      return result;
+    }
     if (item.frame.id === documentId && status.state === "running") say(tr("正在生成", "Generating"));
     controls();
     await delay(600);
@@ -554,7 +615,7 @@ async function observe(item:ResultItem) {
   if (item.frame.id === documentId) {
     pending = item;
     img.src = item.preview; img.style.display = "block";
-    say(item.settings);
+    say("");
   }
   renderHistory();
   await syncHistory();
@@ -715,7 +776,8 @@ async function submitJob(preprocessor?:Preprocessor,replace=false) {
       seed === null ? "" : tr("种子","Seed") + " " + seed].filter(Boolean).join(" · ");
     const name = preprocessor ? "[Control] " + preprocessor.mode : upscale ? "Upscale " + upscale.factor + "×" :
       "AI · " + (prompt.slice(0, 72) || "Generation");
-    const item = {frame,id,name,settings,state:"queued",preview:"",upscale:upscale ? {width,height} : undefined,
+    const item = {frame,id,name,title:preprocessor || upscale?name:prompt,timestamp:Date.now(),seed,thumbWidth:width,thumbHeight:height,
+      metadata:{prompt,negative_prompt:negative,strength:amount,style:styleId},groupKey:JSON.stringify([mode,frame.area,frame.context,upscale,preprocessor?.mode]),settings,state:"queued",preview:"",upscale:upscale ? {width,height} : undefined,
       bindControl:preprocessor?.bind};
     outstanding.set(id,item);
     watch(item);
@@ -770,7 +832,7 @@ async function sendGraph(packet:Awaited<ReturnType<typeof buildGraphPacket>>,cur
   const receipt=await (await api("/jobs","POST",packet.body.buffer)).json() as {jobs:{id:string;seed:number|null}[]};
   const observeGraph=async(id:string,seed:number|null)=>{
     const {frame,spec}=packet, path="/jobs/"+id;
-    const item:ResultItem={id,frame,name:spec.id,state:"queued",preview:"",settings:[spec.id,JSON.stringify(spec.params),
+    const item:ResultItem={id,frame,name:spec.id,title:spec.id,timestamp:Date.now(),seed,state:"queued",preview:"",settings:[spec.id,JSON.stringify(spec.params),
       tr("种子","Seed")+" "+seed].join(" · ")};
     observing.add(id);outstanding.set(id,item);
     try {
@@ -781,8 +843,9 @@ async function sendGraph(packet:Awaited<ReturnType<typeof buildGraphPacket>>,cur
       const result:ResultItem[]=[];
       for(const [index] of output.images.entries()){
         const preview=pngUrl(await (await api(path+"/preview?index="+index)).arrayBuffer());
-        result.push({...item,preview,name:output.name,graph:{output,index,mode:spec.mode}});
-        if(current)break;
+        const [w,h]=output.images[index]!;
+        result.push({...item,preview,name:output.name,title:output.name,thumbWidth:w,thumbHeight:h,graph:{output,index,mode:spec.mode}});
+        if(current || output.batch_mode==="layers")break;
       }
       if(current){
         if(!current()){await releaseLive(id);return;}
@@ -824,11 +887,10 @@ async function primary(replace=false){
   else await submitJob(undefined,replace);
 }
 generate.addEventListener("click", event => run(() => primary(event.ctrlKey)));
-el("apply").addEventListener("click", () => run(async () => {
-  const selected = pending;
+async function applyHistoryItem(selected?:ResultItem) {
   if (selected?.state !== "done" || selected.frame.id !== documentId) return;
   const path = "/jobs/" + selected.id;
-  if(selected.graph){await applyGraphItem(selected);return;}
+  if(selected.graph){await applyGraphItem(selected);selected.used=true;return;}
   const target = selected.upscale;
   if (nativePixels) {
     const rgba = new Uint8Array(await (await api(path + "/pixels")).arrayBuffer());
@@ -840,10 +902,11 @@ el("apply").addEventListener("click", () => run(async () => {
     if (target) await openUpscaledPng(host, selected.frame, png, target.width, target.height, selected.name);
     else { const id = await applyPng(host, selected.frame, png, selected.name, directory); selected.bindControl?.(id); }
   }
+  selected.used=true;
   say(target ? tr("已打开放大文档", "Opened upscaled document") : tr("已写入新图层", "Applied to a new layer"));
-}));
-el("discard").addEventListener("click", () => run(async () => {
-  const selected = pending;
+}
+el("apply").addEventListener("click",()=>run(async()=>{await applyHistoryItem(pending);renderHistory();}));
+async function discardHistoryItem(selected?:ResultItem){
   if (!selected || selected.frame.id !== documentId) return;
   if (!history.some(item=>item!==selected && item.id===selected.id)) {
     const r = await fetch("http://127.0.0.1:7823/jobs/" + selected.id, {
@@ -853,8 +916,9 @@ el("discard").addEventListener("click", () => run(async () => {
   }
   history = history.filter(item => item !== selected);
   if (pending === selected) clearResult();
-  renderHistory(); say("");
-}));
+  say("");
+}
+el("discard").addEventListener("click",()=>run(async()=>{await discardHistoryItem(pending);renderHistory();}));
 lang.setAttribute("value", "zh");
 lang.value = "zh";
 lang.addEventListener("change", labels);

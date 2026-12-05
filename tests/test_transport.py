@@ -186,6 +186,11 @@ class TransportTest(unittest.IsolatedAsyncioTestCase):
                             pixels = result_pixels(Image.from_bytes(await placed.read(),"PNG"))
                             self.assertEqual(pixels, b"".join(bytes([15,48,120,255]) if x>=2 and y>=3 else bytes(4)
                                                               for y in range(8) for x in range(8)))
+                            composed=await client.post(path+"/history-image?index=1&w=8&h=8&c=3",data=bytes([51,26,17])*64)
+                            self.assertEqual(composed.status,200)
+                            pixels=result_pixels(Image.from_bytes(await composed.read(),"PNG"))
+                            self.assertEqual(pixels,b"".join(bytes([15,48,120,255]) if x>=2 and y>=3 else bytes([51,26,17,255])
+                                                             for y in range(8) for x in range(8)))
                         else:
                             self.assertEqual((await client.get(path+"/png")).status,409)
                         out = next(n for n in observed[-1].values() if n["class_type"] == "FixtureOutput")
@@ -202,6 +207,11 @@ class TransportTest(unittest.IsolatedAsyncioTestCase):
                             break
                         await asyncio.sleep(.03)
                     self.assertEqual(state["state"], "done", state)
+                    self.assertEqual(state["metadata"]["prompt"],"hills")
+                    self.assertEqual(state["metadata"]["style"],meta["style"])
+                    self.assertEqual(state["metadata"]["checkpoint"],style_checkpoint)
+                    self.assertEqual(state["metadata"]["strength"],.5)
+                    self.assertIsInstance(state["timestamp"],int)
                     job = engine.jobs[path.split("/")[-1]]
                     job.touched -= 2000
                     engine.expire()

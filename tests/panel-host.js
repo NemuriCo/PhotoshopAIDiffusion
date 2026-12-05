@@ -4,8 +4,28 @@ const result = {host:require("uxp").host.version,version:config.version,archive:
 const sleep = ms => new Promise(ok=>setTimeout(ok,ms));
 const el = id => document.getElementById(id);
 let externalWorkflow=true;
+const reviewIds=[];
+const historyScene=config.scene==="history" || config.scene==="history-menu";
+let exportsRequested=0;
+async function renderExport(query,body){
+  const {localFileSystem,formats}=require("uxp").storage;
+  const folder=await localFileSystem.getEntryWithUrl(config.testFolder),i=++exportsRequested;
+  await (await folder.createFile("canvas-"+i+".bin",{overwrite:false})).write(body,{format:formats.binary});
+  await (await folder.createFile("history-request-"+i+".json",{overwrite:false})).write(JSON.stringify(query));
+  for(let n=0;n<100;n++){
+    const file=(await folder.getEntries()).find(f=>f.name==="history-response-"+i+".png");
+    if(file)return {ok:true,arrayBuffer:()=>file.read({format:formats.binary})};
+    await sleep(50);
+  }
+  throw Error("未收到导出的合成图片");
+}
 const readBridge = (url, options={}) => {
   const route = (options.method || "GET") + " " + url;
+  if(historyScene){
+    if(options.method==="POST" && url.includes("/jobs/history-1/history-image?"))return renderExport(url.split("?")[1],options.body);
+    const sample=reviewHistoryResponse(url.slice("http://127.0.0.1:7823".length),options.method || "GET",config.historyFixture,options.body,reviewIds);
+    if(sample){result.requests.push("本地样例 "+route);return Promise.resolve(sample);}
+  }
   if (!Object.prototype.hasOwnProperty.call(config.catalogResponses,route)) throw Error("Unexpected panel request: "+route);
   result.requests.push(route);
   if(!externalWorkflow && route.endsWith("/workflows"))return Promise.resolve({ok:true,json:async()=>[]});
@@ -19,9 +39,9 @@ const readBridge = (url, options={}) => {
 };
 function bundled(name) {
   // PSJS owns a separate permission grant. Provide the same project folder a user selects in the CCX.
-  if (name==="uxp" && config.exchangeUrl) {
+  if (name==="uxp" && (config.exchangeUrl || historyScene)) {
     const uxp=require(name), fs=uxp.storage.localFileSystem;
-    return {host:uxp.host,storage:{formats:uxp.storage.formats,localFileSystem:{getFolder:()=>fs.getEntryWithUrl(config.exchangeUrl)}}};
+    return {host:uxp.host,storage:{formats:uxp.storage.formats,localFileSystem:{getFolder:()=>fs.getEntryWithUrl(config.exchangeUrl || config.testFolder)}}};
   }
   if (!name.startsWith("./")) return require(name);
   const key=name.slice(2);
@@ -67,6 +87,41 @@ try {
     throw Error("宿主风格或强度点击未生效");
   el("strengthNumber").value="100";
   el("strengthNumber").dispatchEvent(new Event("change",{bubbles:true}));
+  if(historyScene){
+    const history=el("history"),fixture=config.historyFixture;
+    el("positive").value=fixture.metadata.prompt;el("negative").value=fixture.metadata.negative_prompt;
+    for(let i=0;i<2;i++){
+      await click(action);
+      for(let n=0;n<40 && history.querySelectorAll(".historyThumb").length<=i;n++)await sleep(100);
+    }
+    result.thumbnails=history.querySelectorAll(".historyThumb").length;
+    const origin=history.getBoundingClientRect();
+    result.historyGeometry=Array.from(history.querySelectorAll(".historyHeader,.historyThumb"),node=>{
+      const r=node.getBoundingClientRect();
+      return [r.left-origin.left,r.top-origin.top,r.width,r.height].map(Math.round);
+    });
+    result.header=history.querySelector(".historyHeader")?.textContent;
+    if(result.thumbnails!==2 || result.header!==fixture.header)throw Error("历史记录不符："+status.textContent);
+    const menu=el("historyMenu");
+    const selected=history.querySelector(".historySelected");
+    if(!selected)throw Error("宿主未标记选中项："+status.textContent);
+    const context=selected.querySelector(".historyContext");
+    if(!context)throw Error("缩略图缺少菜单按钮："+selected.style.width+" / "+status.textContent);
+    await click(context.children[0]);
+    result.historyActions=Array.from(menu.querySelectorAll("button"),b=>[b.textContent,!b.disabled]);
+    if(JSON.stringify(result.historyActions)!==JSON.stringify(fixture.actions))throw Error("历史菜单不符："+JSON.stringify(result.historyActions));
+    await click(menu.querySelector('[data-history-command="seed"]'));
+    if(!el("fixedSeed").checked || Number(el("seed").value)!==43)throw Error("复制种子未恢复 43");
+    if(el("status").textContent)throw Error("历史操作产生宿主错误："+el("status").textContent);
+    result.seed=Number(el("seed").value);
+    if(JSON.stringify(result.historyGeometry.slice(1))!==JSON.stringify(fixture.rects.slice(1)))
+      throw Error("缩略图尺寸或坐标与原版不符："+JSON.stringify(result.historyGeometry));
+    if(config.scene==="history-menu"){
+      selected.children[0].dispatchEvent(new Event("contextmenu",{bubbles:true,cancelable:true}));
+      await sleep(100);
+      if(menu.style.display!=="flex")throw Error("右键菜单未打开");
+    }
+  }
   if (config.scene==="graph") {
     await click(el("workspace"));
     await click(el("chooseGraph"));
@@ -120,8 +175,10 @@ try {
   if(config.scene==="graph") controls.push("workflow","importWorkflow","saveWorkflow","deleteWorkflow","openComfy","graphSettings","graphParams","mode");
   else {
     controls.push("style","settingsToggle","positive","strength","strengthValue","addControl");
-    controls.push(...(config.scene!=="generation"?["animationQuality","batchModeLabel","frameModeLabel"]:["addRegion","mode"]));
+    controls.push(...(["animation","frame"].includes(config.scene)?["animationQuality","batchModeLabel","frameModeLabel"]:["addRegion","mode"]));
   }
+  if(historyScene)controls.push("history");
+  if(config.scene==="history-menu")controls.push("historyMenu");
   if (config.scene==="frame") controls.push("animationTarget");
   for (const id of controls) {
     const r=el(id).getBoundingClientRect();
@@ -130,6 +187,22 @@ try {
   }
   require("fs").writeFileSync(config.ready,JSON.stringify(result.rects),"utf8");
   await sleep(2500);
+  if(config.scene==="history"){
+    dialog.close();await opened;opened=undefined;
+    const folder=await require("uxp").storage.localFileSystem.getEntryWithUrl(config.testFolder);
+    await doc.saveAs.psd(await folder.createFile("历史导出.psd",{overwrite:false}));
+    const names=async()=>(await folder.getEntries()).filter(f=>f.name.startsWith("历史导出-generated-")).map(f=>f.name).sort();
+    for(let i=0;i<2;i++){
+      await click(el("history").querySelector(".historySelected").querySelector(".historyContext").children[0]);
+      const save=el("historyMenu").querySelector('[data-history-command="save"]');
+      if(save.disabled)throw Error("保存 PSD 后仍无法导出图片");
+      await click(save);
+      for(let n=0;n<60 && (await names()).length<=i && !status.textContent;n++)await sleep(100);
+      if((await names()).length!==i+1)throw Error("导出未完成："+status.textContent);
+    }
+    result.savedImages=await names();
+    if(!result.savedImages.some(n=>n.endsWith("-1.png")))throw Error("重名图片未分别另存");
+  }
   if(config.scene==="graph" && factories["graph-document.js"]){
     // Photoshop document save/close must run outside the script's modal UI.
     dialog.close(); await opened; opened=undefined;

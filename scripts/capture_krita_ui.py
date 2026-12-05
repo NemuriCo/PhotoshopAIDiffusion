@@ -285,8 +285,53 @@ def main(widths):
             qt.processEvents()
             if not widget.grab().save(str(PREVIEW / f"custom-{width}.png")):
                 raise OSError("Writing custom inpaint screenshot failed")
+        capture_history(qt,widths,model.style.filename)
     finally:
         finish(root.connection.disconnect())
+
+
+def capture_history(qt,widths,style):
+    from datetime import datetime
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    from PyQt5.QtGui import QImage
+    from PyQt5.QtWidgets import QMenu
+    from ai_diffusion.image import Bounds, Image, ImageCollection
+    from ai_diffusion.model.jobs import Job, JobKind, JobParams, JobQueue
+    from ai_diffusion.ui.generation import HistoryWidget
+    queue=JobQueue()
+    history=HistoryWidget(None)
+    history.model_=SimpleNamespace(jobs=queue,document=SimpleNamespace(filename=""))
+    title="雨后的上海"
+    metadata={"prompt":title,"negative_prompt":"文字","style":style,"strength":1}
+    moment=datetime.now().replace(hour=10,minute=24,second=0,microsecond=0)
+    for index,(color,accent) in enumerate([("#38546b","#93b4bb"),("#4d475d","#cf9c88")]):
+        raw=QImage(96,96,QImage.Format_RGB32)
+        raw.fill(QColor(color))
+        for x in range(16,80):
+            for y in range(16,80):
+                if (x-48)**2+(y-48)**2<25**2:raw.setPixelColor(x,y,QColor(accent))
+        raw.save(str(PREVIEW/f"history-sample-{index}.png"))
+        job=queue.add_job(Job(f"history-{index}",JobKind.diffusion,JobParams(Bounds(0,0,96,96),title,metadata=metadata,seed=42+index)))
+        job.timestamp=moment;queue.set_results(job,ImageCollection([Image(raw)]));queue.notify_finished(job)
+    queue.select("history-1",0)
+    history.show()
+    rect=lambda r:[r.x(),r.y(),r.width(),r.height()]
+    result={"header":history.item(0).text(),"timestamp":int(moment.timestamp()*1000),"metadata":metadata}
+    for width in widths:
+        history.resize(width,145)
+        qt.processEvents()
+        history.update_apply_button()
+        result["rects"]=[rect(history.visualItemRect(history.item(i))) for i in range(history.count())]
+        if not history.grab().save(str(PREVIEW/f"history-{width}.png")):raise OSError("历史截图失败")
+    def capture_menu(menu,*_):
+        result["actions"]=[[a.text(),a.isEnabled()] for a in menu.actions() if not a.isSeparator()]
+        menu.ensurePolished();menu.resize(menu.sizeHint())
+        menu.grab().save(str(PREVIEW/"history-menu.png"))
+    with patch.object(QMenu,"exec",capture_menu):
+        history._show_context_menu(history.visualItemRect(history.item(2)).center())
+    (PREVIEW/"history.json").write_text(json.dumps(result,ensure_ascii=False),"utf-8")
+    history.hide()
 
 
 if __name__ == "__main__":

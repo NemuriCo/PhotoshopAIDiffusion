@@ -1,5 +1,6 @@
 """Exercise the archived panel's startup, styles and controls in a real UXP dialog."""
 import argparse
+import asyncio
 import base64
 import ctypes
 from ctypes import wintypes
@@ -18,6 +19,7 @@ from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QColor, QFont, QFontDatabase, QGuiApplication, QImage, QPainter
 from check_ui_icons import toolbar_icons
 from graph_review import graph_responses
+from history_review import history_fixture, render_export
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -43,7 +45,8 @@ def publish(directory, archive, scene):
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     if not data["passed"] or digest != data["archive"]:
         raise ValueError("Host report does not match the current archive")
-    original = QImage(str(ROOT / f".runtime/ui-review/krita-1.53.0/{scene}-360.png"))
+    filename="history-menu.png" if scene=="history-menu" else f"{scene}-360.png"
+    original = QImage(str(ROOT / ".runtime/ui-review/krita-1.53.0" / filename))
     raw = QImage(str(directory / "dialog.png"))
     if original.isNull() or raw.isNull():
         raise ValueError("Missing original Qt or native Photoshop capture")
@@ -59,6 +62,11 @@ def publish(directory, archive, scene):
             raise ValueError("Native screenshot clipped the target layer selector")
     x, y = data["rects"]["workspace"][:2]
     y -= 3
+    if scene=="history":
+        x,y=data["rects"]["history"][:2]
+    width=360
+    if scene=="history-menu":
+        x,y,width,_=data["rects"]["historyMenu"]
     if scene=="graph":
         expected = json.loads((ROOT/".runtime/ui-review/krita-1.53.0/graph-geometry-360.json").read_bytes())
         for key, rect in expected.items():
@@ -66,8 +74,8 @@ def publish(directory, archive, scene):
             if [left-x, top-y, width, height] != rect:
                 raise ValueError(f"工作流控件与原版坐标不符：{key}")
     height = min(original.height(), int(raw.height()/scale)-y)
-    right = raw.copy(round(x*scale), round(y*scale), round(360*scale), round(height*scale))
-    right = right.scaled(360, height, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+    right = raw.copy(round(x*scale), round(y*scale), round(width*scale), round(height*scale))
+    right = right.scaled(width, height, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
     picture = QImage(780, height+100, QImage.Format_RGB32)
     picture.fill(QColor("#242424"))
     painter = QPainter(picture)
@@ -76,11 +84,12 @@ def publish(directory, archive, scene):
     painter.drawText(20, 24, "Krita AI Diffusion  v1.53.0")
     painter.drawText(400, 24, "Photoshop " + data["host"] + "  ·  移植版 " + data["version"])
     painter.setFont(QFont("Microsoft YaHei UI", 9))
-    painter.drawText(20, 46, "原版 Qt 控件 · 简体中文 · 360 像素")
-    painter.drawText(400, 46, "实机脚本窗口 · 按 360 逻辑像素对齐")
-    painter.drawImage(20, 58, original.copy(0,0,360,height))
+    painter.drawText(20, 46, f"原版 Qt 控件 · 简体中文 · {original.width()} 像素")
+    painter.drawText(400, 46, f"实机脚本窗口 · {width} 逻辑像素")
+    painter.drawImage(20, 58, original.copy(0,0,original.width(),height))
     painter.drawImage(400, 58, right)
     caption = ("两侧均打开原版 workflow-custom 示例，参数已重置。" if scene=="graph"
+               else "两侧使用相同的 CPU 测试样图，第二张已选中。" if scene.startswith("history")
                else "两侧均选中 Digital Artwork，强度 100%。")
     painter.drawText(20, height+84, caption+"原始 Photoshop 窗口截图另存。")
     painter.end()
@@ -114,6 +123,9 @@ def main(scene):
                   "version":version, "archive":hashlib.sha256(archive.read_bytes()).hexdigest()}
         # A standalone PSJS does not inherit the installed CCX's network permissions.
         config["catalogResponses"] = {}
+        if scene.startswith("history"):
+            config["historyFixture"]=history_fixture()
+            config["testFolder"]="file:/"+directory.as_posix()
         for method, path in [("GET","/health"),("POST","/connect"),("GET","/jobs")]:
             request = Request("http://127.0.0.1:7823"+path, method=method, headers={"X-Photoshop-AI":"1"})
             with urlopen(request, timeout=20) as response:
@@ -137,13 +149,18 @@ def main(scene):
                                 package.read(name).decode() + "\n};")
         preamble.append("const modules = {'zh-cn.json':" + package.read("zh-cn.json").decode() + "};")
     script = directory / "panel.psjs"
-    script.write_text("\n".join(preamble) + "\n" + (ROOT / "tests/panel-host.js").read_text("utf-8"), "utf-8")
+    script.write_text("\n".join(preamble) + "\n" + (ROOT/"scripts/history_review_host.js").read_text("utf-8")+
+                      "\n"+(ROOT / "tests/panel-host.js").read_text("utf-8"), "utf-8")
     app = QGuiApplication(["photoshop-panel-check"])
     subprocess.Popen([r"C:\Program Files\Adobe\Adobe Photoshop 2023\Photoshop.exe", str(script)],
                      cwd=ROOT, creationflags=subprocess.CREATE_NO_WINDOW)
     print(script, flush=True)
     deadline = monotonic() + 50
     while monotonic() < deadline:
+        if scene=="history":
+            for index in (1,2):
+                if (directory/f"history-request-{index}.json").exists() and not (directory/f"history-response-{index}.png").exists():
+                    asyncio.run(render_export(directory,index))
         if (directory/"ready.json").is_file() and not (directory/"captured").exists():
             capture_dialog(app, directory, title)
         if report.exists():
@@ -155,6 +172,13 @@ def main(scene):
             print(json.dumps(data, ensure_ascii=False), flush=True)
             if not data.get("passed"):
                 raise RuntimeError(data.get("error", "Panel check failed"))
+            if scene=="history":
+                for name in data["savedImages"]:
+                    img=QImage(str(directory/name))
+                    if (img.width(),img.height())!=(512,512) or img.pixelColor(48,48).name()!="#cf9c88" or img.pixelColor(511,511).name()!="#ffffff":
+                        raise ValueError("历史导出 PNG 的尺寸或合成像素不符")
+                data["exportPixels"]={"size":[512,512],"resultCenter":"#cf9c88","canvasCorner":"#ffffff"}
+                report.write_text(json.dumps(data,ensure_ascii=False),"utf-8")
             publish(directory, archive, scene)
             return
         sleep(.25)
@@ -163,5 +187,5 @@ def main(scene):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--scene", choices=["generation","animation","frame","graph"], default="generation")
+    parser.add_argument("--scene", choices=["generation","animation","frame","graph","history","history-menu"], default="generation")
     main(parser.parse_args().scene)

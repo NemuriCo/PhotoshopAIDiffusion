@@ -16,6 +16,7 @@ from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QColor, QFont, QFontDatabase, QGuiApplication, QImage, QPainter
 from check_ui_icons import toolbar_icons
 from graph_review import graph_responses
+from history_review import history_fixture
 import sys
 
 
@@ -37,14 +38,15 @@ def compose(reference, capture, version, width, output):
     if panel.isNull() or panel.width() != width:
         raise ValueError("Unexpected panel capture dimensions")
     gap = 20
-    result = QImage(reference.width() + width + 3*gap, max(reference.height(),panel.height())+112,
+    left_column=max(reference.width(),285)
+    result = QImage(left_column + max(width,285) + 3*gap, max(reference.height(),panel.height())+112,
                     QImage.Format_RGB32)
     result.fill(QColor("#242424"))
     p = QPainter(result)
     p.setPen(Qt.white)
     p.setFont(QFont("Microsoft YaHei UI", 12))
     p.drawText(gap, 26, "Krita AI Diffusion  v1.53.0")
-    right = reference.width() + 2*gap
+    right = left_column + 2*gap
     p.drawText(right, 26, "Photoshop 移植版  " + version)
     p.setFont(QFont("Microsoft YaHei UI", 9))
     p.setPen(QColor("#c3c3c3"))
@@ -111,7 +113,7 @@ async def compare(widths, versions):
     # Use a unique profile. Keep browser state in the project, outside the release archive.
     profile_dir = TemporaryDirectory(prefix="chromium-",dir=WORK,ignore_cleanup_errors=True)
     profile = Path(profile_dir.name)
-    shim = (ROOT / "scripts/ui_review_host.js").read_text("utf-8")
+    shim = (ROOT / "scripts/history_review_host.js").read_text("utf-8")+(ROOT / "scripts/ui_review_host.js").read_text("utf-8")
     async with ClientSession() as session:
         responses = {}
         for method,path in [("GET","/health"),("POST","/connect"),("GET","/jobs")]:
@@ -129,6 +131,8 @@ async def compare(widths, versions):
             if name == "index.html":
                 code = {k:v.decode() for k,v in files.items() if k.endswith((".js",".json"))}
                 bootstrap = "window.panelSources="+json.dumps(code)+";window.panelResponses="+json.dumps(responses)+";"
+                if "history.js" in files:
+                    bootstrap += "window.historyFixture="+json.dumps(history_fixture())+";"
                 html = files[name].decode().replace("<head>", "<head><style>"+BROWSER_CSS+"</style>")
                 html = html.replace('<script src="entry.js">', "<script>"+bootstrap.replace("</","<\\/")+shim+"</script>"+'<script src="entry.js">')
                 return web.Response(text=html,content_type="text/html")
@@ -206,10 +210,31 @@ async def compare(widths, versions):
                             scenes.extend(["animation","frame"])
                         if "graph.js" in files:
                             scenes.append("graph")
+                        if "history.js" in files:
+                            scenes.extend(["history","history-menu"])
                         measurements = {}
                         animation_geometry = {}
                         graph_geometry = {}
                         for scene in scenes:
+                            if scene=="history":
+                                await dev.evaluate("""(async()=>{
+                                  const el=id=>document.getElementById(id);
+                                  window.reviewHistoryIds=[];window.reviewSelection=undefined;
+                                  el('workspace').click();el('chooseGeneration').click();document.dispatchEvent(new Event('pointerenter'));
+                                  await new Promise(r=>setTimeout(r,250));
+                                  el('positive').value=historyFixture.metadata.prompt;el('negative').value=historyFixture.metadata.negative_prompt;
+                                  for(let i=0;i<2;i++){
+                                    el('generate').click();
+                                    for(let n=0;n<60 && document.querySelectorAll('.historyThumb').length<=i;n++)await new Promise(r=>setTimeout(r,50));
+                                  }
+                                  if(document.querySelectorAll('.historyThumb').length!==2 || document.querySelector('.historyHeader')?.textContent!==historyFixture.header)
+                                    throw Error('历史未按原版分组：'+el('status').textContent);
+                                })()""")
+                            if scene=="history-menu":
+                                await dev.evaluate("""document.querySelector('.historySelected .historyContext button').click()""")
+                                actions=await dev.evaluate("""Array.from(document.querySelectorAll('#historyMenu button'),b=>[b.textContent,!b.disabled])""")
+                                if actions!=history_fixture()["actions"]:
+                                    raise ValueError(f"历史菜单与原版不符：{actions}")
                             if scene == "graph":
                                 await dev.click_visible("#workspace")
                                 await dev.click_visible("#chooseGraph")
@@ -411,9 +436,9 @@ async def compare(widths, versions):
                                   if (el('chooseUpscale')) {el('workspace').click(); el('chooseUpscale').click();}
                                   else {el('workspace').value = 'upscale'; el('workspace').dispatchEvent(new Event('change'));}
                                 })()""")
-                            references = {width:QImage(str(WORK / "krita-1.53.0" / f"{scene}-{width}.png"))
+                            references = {width:QImage(str(WORK / "krita-1.53.0" / ("history-menu.png" if scene=="history-menu" else f"{scene}-{width}.png")))
                                           for width in widths}
-                            if "generation.js" in files and scene != "styles":
+                            if "generation.js" in files and scene not in ("styles","history-menu"):
                                 for ref in list(references.values()):
                                     if not ref.isNull():
                                         references.setdefault(ref.width(), ref)
@@ -424,7 +449,8 @@ async def compare(widths, versions):
                                 viewport_height = reference.height() if same_height else 700
                                 await dev.call("Emulation.setDeviceMetricsOverride",width=width,height=viewport_height,deviceScaleFactor=1,mobile=False)
                                 await dev.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
-                                selector = {"queue":"#queueOptions", "modes":"#modeMenu", "styles":"#styleMenu"}.get(scene, "body")
+                                selector = {"queue":"#queueOptions", "modes":"#modeMenu", "styles":"#styleMenu",
+                                            "history":"#history","history-menu":"#historyMenu"}.get(scene, "body")
                                 action_id = "livePlay" if scene == "live" else "generate"
                                 state = await dev.evaluate(f"""(() => {{
                                   const action = document.getElementById('{action_id}');
@@ -466,7 +492,7 @@ async def compare(widths, versions):
                                         raise ValueError(f"Generation layout differs at {width}px: " +
                                                          str({k:(baseline[k],v) for k,v in measured.items() if v != baseline[k]}))
                                 clip = dict(x=0,y=state["top"],width=width,height=min(700,max(100,state["height"])),scale=1)
-                                if scene == "styles":
+                                if scene in ("styles","history-menu"):
                                     clip.update(x=state["left"], width=state["width"])
                                 elif same_height:
                                     clip.update(y=0,height=viewport_height)
@@ -490,6 +516,31 @@ async def compare(widths, versions):
                                 output = directory / f"{scene}-{width}.png"
                                 compose(reference,rendered,version,clip["width"],output)
                                 print(version,scene,width,state,hashlib.sha256(archive.read_bytes()).hexdigest(),flush=True)
+                            if scene=="history-menu":
+                                await dev.evaluate("""(async()=>{
+                                  const el=id=>document.getElementById(id),hist=el('history'),menu=el('historyMenu'),copies=[];
+                                  Object.defineProperty(navigator,'clipboard',{configurable:true,value:{
+                                    setContent:async data=>copies.push(data['text/plain'])}});
+                                  const command=async op=>{
+                                    if(menu.style.display==='none')hist.querySelector('.historySelected .historyContext button').click();
+                                    menu.querySelector('[data-history-command="'+op+'"]').click();await new Promise(r=>setTimeout(r,10));
+                                  };
+                                  el('positive').value='';el('negative').value='';
+                                  await command('prompt');await command('evaluated');await command('info');
+                                  if(el('positive').value!==historyFixture.metadata.prompt || el('negative').value!==historyFixture.metadata.negative_prompt ||
+                                     copies.length!==3 || copies[0]!==historyFixture.metadata.prompt || JSON.parse(copies[2]).strength!==1)
+                                    throw Error('复制提示词或元数据不符');
+                                  el('strengthNumber').value='50';el('strengthNumber').dispatchEvent(new Event('change'));
+                                  await command('strength');
+                                  if(Number(el('strengthNumber').value)!==100)throw Error('强度未恢复');
+                                  await command('seed');
+                                  if(!el('fixedSeed').checked || Number(el('seed').value)!==43)throw Error('种子未恢复');
+                                  hist.querySelector('.historyHit[aria-pressed="false"]').dispatchEvent(new MouseEvent('click',{ctrlKey:true,bubbles:true}));
+                                  if(hist.querySelectorAll('.historySelected').length!==2)throw Error('未选中两张图');
+                                  hist.dispatchEvent(new KeyboardEvent('keydown',{key:'Delete',bubbles:true}));
+                                  for(let n=0;n<20 && hist.querySelector('.historyThumb');n++)await new Promise(r=>setTimeout(r,10));
+                                  if(hist.querySelector('.historyThumb') || reviewHistoryIds.length)throw Error('所选历史结果未删除');
+                                })()""")
                             if scene == "styles":
                                 await dev.evaluate("document.getElementById('style').click()")
                             if scene == "prompts":

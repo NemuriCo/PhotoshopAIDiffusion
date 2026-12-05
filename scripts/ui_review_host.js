@@ -31,6 +31,10 @@ window.require = function require(name) {
 window.fetch = async (url, init = {}) => {
   const path = new URL(url).pathname, method = init.method || "GET";
   const key = method + " " + path;
+  if(window.reviewHistoryIds){
+    const response=reviewHistoryResponse(path,method,window.historyFixture,init.body,window.reviewHistoryIds);
+    if(response)return response;
+  }
   if (key==="POST /animation/preview" && window.reviewAnimation) {
     // Encode the layout fixture's transparent target layer just as the Bridge encodes host pixels.
     const canvas=document.createElement("canvas");canvas.width=canvas.height=512;

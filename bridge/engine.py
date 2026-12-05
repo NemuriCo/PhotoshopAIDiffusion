@@ -2,7 +2,7 @@ import asyncio
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
-from time import monotonic
+from time import monotonic, time
 
 from PyQt5.QtCore import QByteArray, Qt
 from PyQt5.QtGui import QBrush, QColor, QImage, QPainter
@@ -82,7 +82,7 @@ def result_pixels(image):
 def prepare_work(style, models, files, width, height, prompt, negative, strength, image=None,
                  mask=None, mode=InpaintMode.automatic, conditioning=None, seed=None, resolution=1.0,
                  *, editing=False, prompt_style=None, custom=None, selection_size=None, references=None,
-                 live=False, region_size=None, animation_quality=None):
+                 live=False, region_size=None, animation_quality=None, history_metadata=None):
     seed = workflow.generate_seed() if seed is None else seed
     arch = resolve_arch(style, models)
     if mask and mode is InpaintMode.automatic:
@@ -93,6 +93,8 @@ def prepare_work(style, models, files, width, height, prompt, negative, strength
     fast_sampling = live or animation_quality == "fast"
     cond = workflow.prepare_prompts(source, prompt_style or style, seed, arch, ref_layers=references,
                                     inpaint=mode if mask and strength == 1 and not live else None, files=files, is_live=fast_sampling)
+    if history_metadata is not None:
+        history_metadata.update(cond.metadata)
     kind = WorkflowKind.generate if strength == 1 and not editing else WorkflowKind.refine
     inpaint = None
     if mask:
@@ -217,6 +219,8 @@ class Job:
     recorded_frame: tuple[tuple, dict] | None = None
     graph_info: dict | None = None
     graph_images: list[Image] = field(default_factory=list)
+    metadata: dict = field(default_factory=dict)
+    created: float = field(default_factory=time)
     touched: float = field(default_factory=monotonic)
 
     def fail(self, message):
@@ -362,6 +366,7 @@ class Engine:
             mask = alpha.to_mask(Bounds(0,0,w,h))
             region_size = bounds.extent
         works = []
+        prompt_history = []
         if spec:
             source = spec["graph"] if spec.get("source")=="document" else self.workflows.read(spec["id"], spec.get("source","local"))
             graph = import_graph(source, client.models.node_inputs)
@@ -395,13 +400,14 @@ class Engine:
             extent = work.extent.target
         else:
             for offset in range(meta.get("batches", 1)):
+                prompt_history.append({})
                 works.append(prepare_work(style, client.models, self.files, w, h, meta["prompt"],
                                           meta["negative"], meta["strength"], image, mask,
                                           InpaintMode[meta.get("mode", "automatic")], conditioning,
                                           seed + offset, resolution, editing=editing, prompt_style=prompt_style,
                                           custom=meta.get("custom"), selection_size=meta.get("selection_size"),
                                           references=references, live=meta.get("live", False), region_size=region_size,
-                                          animation_quality=meta.get("animation_quality")))
+                                          animation_quality=meta.get("animation_quality"),history_metadata=prompt_history[-1]))
             extent = mask.bounds.extent if mask else Extent(w, h)
         document = meta.get("document", 0)
         for key in meta.get("replace", []):
@@ -412,10 +418,19 @@ class Engine:
         live_canvas = image if meta.get("live") else None
         if live_canvas is not None and mask is not None and mask.bounds.extent != live_canvas.extent:
             live_canvas = Image.crop(live_canvas, mask.bounds)
-        for work in works:
+        for index,work in enumerate(works):
             key = await client.enqueue(work, front=meta.get("front", False))
+            info = dict(prompt=meta["prompt"], negative_prompt=meta["negative"], strength=meta["strength"], style=meta["style"])
+            if prompt_history:
+                info.update(prompt_history[index])
+            if work.models:
+                info.update(checkpoint=work.models.checkpoint, loras=[dict(name=l.name,weight=l.strength) for l in work.models.loras])
+            if work.sampling:
+                info.update(sampler=work.sampling.sampler, steps=work.sampling.total_steps, guidance=work.sampling.cfg_scale)
+            if spec:
+                info.update(spec.get("params",{}))
             self.jobs[key] = Job(*extent, seed=work.sampling.seed if work.sampling else None, document=document,
-                                 live_canvas=live_canvas, is_live=bool(meta.get("live")))
+                                 live_canvas=live_canvas, is_live=bool(meta.get("live")),metadata=info)
             if spec:
                 self.jobs[key].graph_info = dict(name=spec["id"], offset=list(work.inpaint.target_bounds.offset),
                                                  resize_canvas=False, batch_mode="default", text={})

@@ -17,7 +17,7 @@ PACKAGES = ROOT / "dist/packages"
 FILES = {
     "manifest.json", "index.html", "panel.css", "entry.js", "panel.js", "host.js", "prompt.js", "live.js",
     "recording.js", "animation.js", "graph.js", "graph-host.js", "graph-document.js", "png-host.js", "conditioning.js", "zh-cn.json", "LICENSE", "NOTICE.md",
-    "style-editor.js", "style-picker.js", "upscale.js", "queue.js", "generation.js",
+    "style-editor.js", "style-picker.js", "upscale.js", "queue.js", "generation.js", "history.js", "assets/star.png",
     *(f"assets/{name}-dark.png" for name in ICONS),
 }
 
@@ -45,7 +45,7 @@ def validate_build():
     if not isinstance(host, dict) or (host["app"], host["minVersion"], host["data"]["apiVersion"]) != ("PS", "24.0.0", 2):
         raise ValueError("Expected a single Photoshop host, minimum 24.0.0, API v2")
     permissions = {"network": {"domains": ["http://127.0.0.1:7823"]}, "localFileSystem": "request",
-                   "launchProcess":{"schemes":["http"]}}
+                   "launchProcess":{"schemes":["http"]}, "clipboard":"readAndWrite"}
     if manifest["requiredPermissions"] != permissions:
         raise ValueError("Review permissions before packaging")
     if manifest["main"] != "index.html" or not any(

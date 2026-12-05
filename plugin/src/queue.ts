@@ -91,4 +91,10 @@ export class QueueOptions {
     }
     return s.seed;
   }
+  useFixedSeed(id:number,seed:number){
+    this.liveSeed(id,seed);
+    const settings=this.documents.get(id)!;
+    settings.fixed=true;
+    if(id===this.documentId)this.write(settings);
+  }
 }

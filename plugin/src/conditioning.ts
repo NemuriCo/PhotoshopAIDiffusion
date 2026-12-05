@@ -200,6 +200,12 @@ export class ConditioningLayers {
     const b = this.activeDocuments.get(id); return !!b && !!(b.controls.length || b.regions.length);
   }
   liveState() { return this.bindings(); }
+  restoreRegionPrompt(value:string){
+    const active=this.host.app.activeDocument.activeLayers[0];
+    const region=active && this.bindings()?.regions.find(r=>r.layer===active.id);
+    if(!region)return false;
+    region.prompt=value;this.draw();return true;
+  }
   liveRegion() {
     const layer=this.host.app.activeDocument.activeLayers[0];
     return layer && this.bindings()?.regions.some(r=>r.layer===layer.id) ? layer : undefined;

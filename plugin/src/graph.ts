@@ -123,6 +123,17 @@ export class GraphWorkspace {
     el("graphParams").style.height=this.state.height+"px";
   }
   get mode() {return this.state.mode;}
+  restoreParameters(metadata:Record<string,unknown>){
+    const ref=this.state.selected;
+    if(!ref || !this.definition)return;
+    const values=this.state.params.get(key(ref));
+    if(!values)return;
+    for(const p of this.definition.parameters){
+      const v=metadata[p.name];
+      if(typeof v===typeof values[p.name] && (typeof v==="string" || typeof v==="boolean" || typeof v==="number"))values[p.name]=v;
+    }
+    this.renderForm();this.persist();
+  }
   private persist() {
     if(!this.documents || this.doc===undefined || !this.state.loaded)return;
     const {selected,params,mode,height,embedded}=this.state;

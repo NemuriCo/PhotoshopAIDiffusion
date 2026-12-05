@@ -61,7 +61,7 @@ export class StylePicker {
     this.doc = id; this.toggle(false);
     if (this.styles.length) this.select(id === undefined ? this.defaultId : this.selections.get(id) || this.defaultId);
   }
-  private select(id:string) {
+  select(id:string) {
     const selected = (this.unavailableInitial?.id === id ? this.unavailableInitial : this.styles.find(s=>s.id===id))
       || this.styles.find(s=>s.id===this.defaultId) || this.styles[0];
     if (!selected) return;

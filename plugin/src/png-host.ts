@@ -7,7 +7,7 @@ export type Entry = {
 };
 export type Folder = { nativePath: string; getEntry(name:string):Promise<Entry | Folder>;
   createFolder(name:string):Promise<Folder>; createFile(name: string, options: {overwrite: false}): Promise<Entry> };
-type Uxp = { storage: { formats: { binary: symbol }; localFileSystem: { getFolder(): Promise<Folder | null> } } };
+type Uxp = { storage: { formats: { binary: symbol }; localFileSystem: { getFolder(): Promise<(Folder & {getEntries():Promise<{name:string}[]>}) | null> } } };
 declare function require(name: "uxp"): Uxp;
 type PngDoc = Host["app"]["activeDocument"] & {
   resizeCanvas(width:number,height:number,anchor:string):Promise<void>;
@@ -35,6 +35,11 @@ export async function chooseExchange(path: string) {
   }
   folder = selected;
   return folder;
+}
+export async function chooseHistoryFolder(path:string) {
+  const directory=await require("uxp").storage.localFileSystem.getFolder();
+  if(directory && normalized(directory.nativePath)!==normalized(path))throw Error("请选择源文档所在的文件夹");
+  return directory;
 }
 export async function writePng(folder:Folder, name:string, pixels:ArrayBuffer) {
   const entry=await folder.createFile(name,{overwrite:false});

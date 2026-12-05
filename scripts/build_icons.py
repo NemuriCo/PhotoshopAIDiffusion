@@ -1,5 +1,6 @@
 """Render the pinned Krita artwork for Photoshop's bitmap image controls."""
 from pathlib import Path
+from shutil import copyfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -8,7 +9,7 @@ ICONS = {
     "generate", "apply", "discard", "settings", "warning", "queue-inactive", "queue-active",
     "queue-waiting", "random", "control-add", "region-add", "play", "pause", "record",
     "record-active", "apply-layer", "workspace-live", "workspace-generation", "workspace-upscaling", "workspace-animation",
-    "workspace-custom", "save", "import", "reset", "comfyui",
+    "workspace-custom", "save", "import", "reset", "comfyui", "context",
     "edit", "refine", "inpaint-automatic", "inpaint-fill", "inpaint-expand", "inpaint-add_object",
     "inpaint-remove_object", "inpaint-replace_background", "inpaint-custom",
     *(p.stem.removesuffix("-dark") for p in SOURCE.glob("sd-version-*-dark.svg")),
@@ -25,6 +26,10 @@ def build():
     if dest.resolve() != dest:
         raise ValueError("Unexpected linked icon directory")
     dest.mkdir(parents=True, exist_ok=True)
+    star=dest/"star.png"
+    if star.resolve()!=star:
+        raise ValueError("Unexpected linked star icon")
+    copyfile(SOURCE/"star.png",star)
     for name in sorted(ICONS):
         source = SOURCE / f"{name}-dark.svg"
         output = dest / f"{name}-dark.png"

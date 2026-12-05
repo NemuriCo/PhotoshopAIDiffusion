@@ -45,7 +45,7 @@ function mountPanel(host,fetch,overrides={}) {
   const animation={};
   runInNewContext(readFileSync("dist/plugin/animation.js","utf8"),{document,exports:animation,require:id=>modules[id]});
   modules["./animation.js"]=animation;
-  for(const name of ["graph-document","graph","graph-host"]){
+  for(const name of ["graph-document","graph","graph-host","history"]){
     const module={};runInNewContext(readFileSync("dist/plugin/"+name+".js","utf8"),{document,exports:module,require:id=>modules[id],setTimeout,clearTimeout});
     modules["./"+name+".js"]=module;
   }

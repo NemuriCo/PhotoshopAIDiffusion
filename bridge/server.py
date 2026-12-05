@@ -178,7 +178,7 @@ def application(engine, exchange=None):
     exchange.mkdir(exist_ok=True)
 
     async def health(request):
-        return web.json_response({"bridge": "0.11.1", "upstream": "1.53.0", "comfy": engine.url,
+        return web.json_response({"bridge": "0.12.0", "upstream": "1.53.0", "comfy": engine.url,
                                   "connected": engine.connected.is_set(), "exchange": str(exchange)})
 
     async def catalog(request):
@@ -324,9 +324,43 @@ def application(engine, exchange=None):
                 return web.Response(body=bytes(image.to_bytes()), content_type="image/png")
             return web.Response(body=result_pixels(image), content_type="application/octet-stream")
         status = {"state": item.state, "progress": item.progress, "error": item.error}
+        if item.state=="done":
+            status["metadata"]=item.metadata
+            status["timestamp"]=int(item.created*1000)
         if item.graph_info is not None:
             status["workflow"] = item.graph_info | {"images": [list(image.extent) for image in item.graph_images]}
         return web.json_response(status)
+
+    async def save_history_image(request):
+        job = engine.jobs.get(request.match_info["id"])
+        if not job or job.state!="done":
+            raise web.HTTPConflict(text="生成结果不可用")
+        image=job.image
+        if "index" in request.query:
+            index=int(request.query["index"])
+            if not 0<=index<len(job.graph_images):
+                raise ValueError("工作流输出索引无效")
+            image=job.graph_images[index]
+        if image is None:
+            raise ValueError("生成结果没有图像")
+        width,height,components=(int(request.query[k]) for k in ("w","h","c"))
+        if min(width,height)<1 or width*height>MAX_PIXELS:
+            raise ValueError("历史图像画布尺寸无效")
+        raw=await request.read()
+        if components==0:
+            if len(raw)<33 or raw[:8]!=b"\x89PNG\r\n\x1a\n" or struct.unpack_from(">II",raw,16)!=(width,height):
+                raise ValueError("无效的 PNG 画布")
+            canvas=Image.from_bytes(raw,"PNG")
+        elif components in (3,4):
+            canvas=image_from_pixels(raw,width,height,components)
+        else:
+            raise ValueError("历史图像通道数无效")
+        from ai_diffusion.image import Point
+        from PyQt5.QtGui import QColorSpace
+        offset=job.graph_info["offset"] if job.graph_info else [int(request.query["x"]),int(request.query["y"])]
+        canvas.draw_image(image,Point(*offset))
+        canvas._qimage.setColorSpace(QColorSpace(QColorSpace.SRgb))
+        return web.Response(body=bytes(canvas.to_bytes()),content_type="image/png")
 
     async def record(request):
         job = engine.jobs.get(request.match_info["id"])
@@ -422,6 +456,7 @@ def application(engine, exchange=None):
     app.router.add_get("/jobs/{id}", job)
     app.router.add_delete("/jobs/{id}", job)
     app.router.add_get("/jobs/{id}/{output:preview|pixels|png|live-preview|live-png|graph-png}", job)
+    app.router.add_post("/jobs/{id}/history-image",save_history_image)
 
     async def lifecycle(app):
         qt = QCoreApplication.instance() or QCoreApplication([])
