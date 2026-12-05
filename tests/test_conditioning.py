@@ -2,9 +2,10 @@ import struct
 import unittest
 from types import SimpleNamespace
 from PyQt5.QtGui import QColor
-from bridge.conditioning import build_conditioning, control_catalog, split_layers
+from bridge.conditioning import build_conditioning, control_catalog, layer_mask, segmentation_image, split_layers
 from bridge.engine import image_from_pixels, prepare_work
 from bridge.server import unpack
+from ai_diffusion.image import Extent
 from ai_diffusion.backend import workflow
 from ai_diffusion.backend.client import ClientModels, CheckpointInfo
 from ai_diffusion.backend.resources import Arch
@@ -20,6 +21,17 @@ class LayerConditioningTests(unittest.TestCase):
         self.region = dict(kind="region", layer=11, x=0, y=0, width=4, height=8, components=1, prompt="blue")
         self.control = dict(kind="control", mode="reference", layer=23, region=11, width=4, height=3,
                             components=3, strength=.8, start=.1, end=.9)
+
+    def test_segmentation_uses_layer_alpha_independently_of_prompt_weight(self):
+        extent = Extent(2, 1)
+        bottom = self.region | dict(width=2, height=1, weight=1)
+        top = bottom | dict(layer=12, weight=.25)
+        alpha = bytes([128, 255])
+        image = segmentation_image(extent, [(bottom, bytes([255, 255])), (top, alpha)])
+        self.assertEqual(image._qimage.pixelColor(0, 0).getRgb(), (255, 127, 127, 255))
+        self.assertEqual(image._qimage.pixelColor(1, 0).getRgb(), (255, 0, 0, 255))
+        _, weighted = layer_mask(top, alpha, extent, weight=top["weight"])
+        self.assertEqual(weighted._qimage.pixelColor(0, 0).red(), 32)
 
     def test_layer_packet_preserves_main_selection_and_rejects_invalid_links(self):
         layers = [self.region, self.control]

@@ -12,6 +12,7 @@ from zipfile import ZipFile
 import aiohttp
 from PyQt5.QtGui import QColor, QImage
 
+from region_review import check_region_packet, check_segmentation, make_region_layers
 from selection_review import check_layer, check_packet, compile_packet, make_input, make_writeback_sample
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -54,6 +55,8 @@ def launch(directory,mode,size,archive,digest,prepare_only):
         for y in range(size):
             for x in range(size):
                 image.setPixelColor(x,y,QColor(int(255*x/(size-1)),int(255*y/(size-1)),80 if (x//16+y//16)%2 else 200))
+    if mode=="regions":
+        make_region_layers(directory)
     if not image.save(str(directory/"input.png")):raise IOError("无法写入测试源图")
     config={"folder":"file:/"+directory.as_posix(),"dir":directory.as_posix(),"archive":digest,"mode":mode,"style":STYLE,"model":MODEL,"prepareOnly":prepare_only}
     if mode in GRAPH_MODES:
@@ -65,6 +68,8 @@ def launch(directory,mode,size,archive,digest,prepare_only):
         for name in z.namelist():
             if name.endswith(".js"):pre.append("factories["+json.dumps(name)+"]=function(exports,require,fetch){\n"+z.read(name).decode()+"\n};")
         pre.append("const modules={'zh-cn.json':"+z.read("zh-cn.json").decode()+"};")
+    if mode=="regions":
+        pre.append((ROOT/"tests/region-host.js").read_text("utf8"))
     script=directory/"gpu.psjs"
     script.write_text("\n".join(pre)+"\n"+(ROOT/"tests/gpu-panel-host.js").read_text("utf8"),"utf8")
     subprocess.Popen([r"C:\Program Files\Adobe\Adobe Photoshop 2023\Photoshop.exe",str(script)],cwd=ROOT,creationflags=subprocess.CREATE_NO_WINDOW)
@@ -74,7 +79,7 @@ async def run(mode,prepare_only=False):
     masked=mode in ("fill","expand","refine-region")
     graph_job=mode in GRAPH_MODES
     # Leave room for other applications, using the observed cold-start peaks of these presets.
-    required=2816 if graph_job else 7168 if mode=="upscale" else 8192
+    required=0 if mode=="regions" else 2816 if graph_job else 7168 if mode=="upscale" else 8192
     size=128 if mode=="upscale" else 512
     version=json.loads((ROOT/"plugin/manifest.json").read_bytes())["version"]
     archive=ROOT/"dist/packages"/f"PhotoshopAIDiffusion-{version}.ccx"
@@ -104,7 +109,7 @@ async def run(mode,prepare_only=False):
             if own and (await json_get(BRIDGE+"/jobs/"+own))["state"] in ("queued","running"):
                 async with http.post(BRIDGE+"/jobs/"+own+"/cancel",headers=HEADERS) as res:log["cancelRequested"]=await res.json()
         try:
-            if not prepare_only:await guard()
+            if not prepare_only and mode!="regions":await guard()
             launch(directory,mode,size,archive,digest,prepare_only)
             processed=set()
             last_sample=0
@@ -120,6 +125,7 @@ async def run(mode,prepare_only=False):
                     path,method=spec["path"],spec["method"]
                     try:
                         if (method,path)==("POST","/jobs"):
+                            if mode=="regions":raise ValueError("从区域生成不应提交推理")
                             if log["submitted"]:raise ValueError("每次验收仅一张")
                             body=req.with_suffix(".body").read_bytes()
                             n=int.from_bytes(body[:4],"big")
@@ -158,6 +164,9 @@ async def run(mode,prepare_only=False):
                                 path==f"/jobs/{own}/{suffix}" for i in range(2 if mode=="graph-animation" else 1)
                                 for suffix in (f"preview?index={i}",f"archive?index={i}",
                                                f"graph-png?index={i}&width={size}&height={size}")):body=None
+                        elif mode=="regions" and (method,path)==("POST","/segmentation/pixels"):
+                            body=req.with_suffix(".body").read_bytes()
+                            log["regions"]=check_region_packet(body)
                         elif masked and (method,path)==("POST","/context"):
                             body=req.with_suffix(".body").read_bytes()
                         elif (method,path) in [("GET","/health"),("POST","/connect"),("GET","/jobs")]:body=None
@@ -183,6 +192,11 @@ async def run(mode,prepare_only=False):
                 if masked:log["sampleWriteback"]=check_layer(directory,sample_patch,log["selection"]["target"])
                 return
             if not log["host"]["passed"]:raise ValueError(log["host"]["error"])
+            if mode=="regions":
+                if log["submitted"] or not log.get("regions"):raise ValueError("没有收到真实分割请求")
+                log["writeback"]=check_segmentation(directory)
+                log["passed"]=True
+                return
             finished=await json_get(BRIDGE+"/jobs/"+own)
             if finished["state"]!="done":raise ValueError(str(finished))
             record=(await json_get(COMFY+"/history/"+own))[own]
@@ -256,7 +270,7 @@ async def run(mode,prepare_only=False):
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser()
-    parser.add_argument("mode",choices=["upscale","generate","fill","expand","refine-region",*GRAPH_MODES])
+    parser.add_argument("mode",choices=["upscale","generate","fill","expand","refine-region","regions",*GRAPH_MODES])
     parser.add_argument("--prepare-only",action="store_true",help="验证提交数据；有选区时编译工作流并检查样本回写，全程不提交推理")
     args=parser.parse_args()
     asyncio.run(run(args.mode,args.prepare_only))

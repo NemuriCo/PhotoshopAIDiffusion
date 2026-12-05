@@ -365,7 +365,7 @@ class Engine:
             if item is None:
                 raise ValueError("找不到当前区域的图层蒙版")
             part,payload = item
-            bounds, alpha = layer_mask(part | {"weight":1},payload,Extent(w,h))
+            bounds, alpha = layer_mask(part,payload,Extent(w,h))
             mask = alpha.to_mask(Bounds(0,0,w,h))
             region_size = bounds.extent
         works = []
@@ -377,7 +377,7 @@ class Engine:
             for item, payload in layers:
                 kind = item["kind"]
                 if kind == "mask_layer":
-                    _, layer = layer_mask(item | {"x":0,"y":0,"weight":1}, payload, Extent(w,h))
+                    _, layer = layer_mask(item | {"x":0,"y":0}, payload, Extent(w,h))
                 elif item.get("encoding") == "png":
                     layer = Image.from_bytes(payload, "PNG")
                 else:

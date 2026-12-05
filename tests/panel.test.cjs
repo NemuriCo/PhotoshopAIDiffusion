@@ -468,6 +468,19 @@ test("queue settings keep the original Chinese entries and replacement is docume
   assert.equal(elements.seed.value,"0"); assert.equal(queue.settings(1,false,jobs).batches,1);
 });
 
+test("PSD bindings retain scoped controls and reject invalid or ambiguous region references",()=>{
+  const {decodeBindings}=require("../dist/plugin/conditioning.js");
+  const region={layer:7,prompt:"流水",weight:.25};
+  const control={layer:11,region:7,mode:"segmentation",preset:2,custom:true,strength:.75,start:.1,end:.8};
+  const make=(regions,controls)=>({version:1,normal:{regions,controls},edit:{regions:[],controls:[]}});
+  const valid=make([region],[control]);
+  assert.equal(decodeBindings(valid),valid);
+  for(const invalid of [make([region,region],[]),make([],[control]),make([{...region,weight:2}],[]),
+    make([region],[{...control,start:-1}]),make([region],[{...control,preset:2.5}]),{...valid,version:2}]){
+    assert.throws(()=>decodeBindings(invalid),/区域与控制层/);
+  }
+});
+
 test("region capture keeps document bindings, layer offsets, alpha and stacking order", async () => {
   const ids = Object.fromEntries(["conditioning","addControl","addRegion","newRegionLayer"].map(id=>[id,new Element()]));
   const document = {getElementById: id => ids[id], createElement: () => new Element()};

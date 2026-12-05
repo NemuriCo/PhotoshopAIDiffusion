@@ -62,50 +62,8 @@ async function saveMaskedLayers(doc,folder){
   for(const other of doc.layers)if(other.id!==result.id)other.visible=false;
   await doc.saveAs.png(await folder.createFile("layer.png",{overwrite:false}),{},true);
 }
-try{
-  const folder=ioFolder=await uxp.storage.localFileSystem.getEntryWithUrl(config.folder);
-  source=await ps.app.open(await folder.getEntry("input.png"));
+async function verifyGeneration(folder){
   const masked=["fill","expand","refine-region"].includes(config.mode);
-  if(masked){
-    const selectionDoc=await ps.app.open(await folder.getEntry("selection.png"));
-    try{await selectionDoc.duplicateLayers([selectionDoc.layers[0]],source);}
-    finally{await selectionDoc.closeWithoutSaving();}
-    const maskLayer=source.layers[0];
-    source.activeLayers=[maskLayer];
-    const [set]=await ps.action.batchPlay([{_obj:"set",_target:[{_ref:"channel",_property:"selection"}],
-      to:{_ref:"channel",_enum:"channel",_value:"transparencyEnum"}}],{});
-    if(set._obj==="error")throw Error(set.message);
-    maskLayer.visible=false;
-    source.activeLayers=[source.layers[1]];
-  }
-  if(graphJob){
-    const {GraphDocuments}=bundled("./graph-document.js");
-    await new GraphDocuments(ps).write(source.id,{version:1,selected:{id:config.graphId,source:"document"},
-      graph:config.graph,params:{},mode:graphLive?"live":graphAnimation?"animation":"regular",height:139});
-  }
-  css=document.createElement("style");css.textContent=config.css;document.body.appendChild(css);
-  dialog=document.createElement("dialog");dialog.innerHTML=config.html;document.body.appendChild(dialog);
-  opened=dialog.uxpShowModal({title:"真实显卡验收",size:{width:422,height:430}});
-  bundled("./entry.js");
-  await waitFor(()=>!entry("generate").disabled && entry("style").getAttribute("data-selected-style"),45,"面板未就绪");
-  if(graphJob){
-    click(entry("workspace"));click(entry("chooseGraph"));
-    await waitFor(()=>!entry("generate").disabled && entry("workflow").children.length>0,30,"内嵌工作流未加载");
-  }else if(config.mode==="upscale"){
-    entry("upscaler").value=config.model;
-    entry("factor").value="4";
-    entry("refineUpscale").checked=false;
-    click(entry("workspace"));click(entry("chooseUpscale"));
-  }else{
-    click(entry("style"));click(entry("styleMenu").querySelector('[data-style-id="'+config.style+'"]'));
-    if(config.mode==="refine-region"){
-      entry("strengthNumber").value="55";
-      entry("strengthNumber").dispatchEvent(new Event("change",{bubbles:true}));
-    }
-    entry("positive").value=config.mode==="expand"?"wooden table, sunlit window, soft natural light":config.mode==="fill"?"golden floral pattern on a blue porcelain teacup":"A blue ceramic teacup on a wooden table, soft window light, still life photograph";
-  }
-  dialog.close();await opened;opened=undefined;
-  report.source={id:source.id,width:source.width,height:source.height};
   const initialLayers=source.layers.length;
   click(entry("generate"));
   await waitFor(()=>prepared || (graphLive ? !entry("graphApplyLive").disabled && entry("preview").style.display==="block"
@@ -162,6 +120,53 @@ try{
     report.result={width:output.width,height:output.height,layer:output.activeLayers[0].name,thumbnails:entry("history").querySelectorAll(".historyThumb").length};
     report.passed=true;
   }
+}
+try{
+  const folder=ioFolder=await uxp.storage.localFileSystem.getEntryWithUrl(config.folder);
+  source=await ps.app.open(await folder.getEntry("input.png"));
+  const masked=["fill","expand","refine-region"].includes(config.mode);
+  if(masked){
+    const selectionDoc=await ps.app.open(await folder.getEntry("selection.png"));
+    try{await selectionDoc.duplicateLayers([selectionDoc.layers[0]],source);}
+    finally{await selectionDoc.closeWithoutSaving();}
+    const maskLayer=source.layers[0];
+    source.activeLayers=[maskLayer];
+    const [set]=await ps.action.batchPlay([{_obj:"set",_target:[{_ref:"channel",_property:"selection"}],
+      to:{_ref:"channel",_enum:"channel",_value:"transparencyEnum"}}],{});
+    if(set._obj==="error")throw Error(set.message);
+    maskLayer.visible=false;
+    source.activeLayers=[source.layers[1]];
+  }
+  if(graphJob){
+    const {GraphDocuments}=bundled("./graph-document.js");
+    await new GraphDocuments(ps).write(source.id,{version:1,selected:{id:config.graphId,source:"document"},
+      graph:config.graph,params:{},mode:graphLive?"live":graphAnimation?"animation":"regular",height:139});
+  }
+  css=document.createElement("style");css.textContent=config.css;document.body.appendChild(css);
+  dialog=document.createElement("dialog");dialog.innerHTML=config.html;document.body.appendChild(dialog);
+  opened=dialog.uxpShowModal({title:"真实显卡验收",size:{width:422,height:430}});
+  bundled("./entry.js");
+  await waitFor(()=>!entry("generate").disabled && entry("style").getAttribute("data-selected-style"),45,"面板未就绪");
+  if(graphJob){
+    click(entry("workspace"));click(entry("chooseGraph"));
+    await waitFor(()=>!entry("generate").disabled && entry("workflow").children.length>0,30,"内嵌工作流未加载");
+  }else if(config.mode==="upscale"){
+    entry("upscaler").value=config.model;
+    entry("factor").value="4";
+    entry("refineUpscale").checked=false;
+    click(entry("workspace"));click(entry("chooseUpscale"));
+  }else{
+    click(entry("style"));click(entry("styleMenu").querySelector('[data-style-id="'+config.style+'"]'));
+    if(config.mode==="refine-region"){
+      entry("strengthNumber").value="55";
+      entry("strengthNumber").dispatchEvent(new Event("change",{bubbles:true}));
+    }
+    entry("positive").value=config.mode==="expand"?"wooden table, sunlit window, soft natural light":config.mode==="fill"?"golden floral pattern on a blue porcelain teacup":"A blue ceramic teacup on a wooden table, soft window light, still life photograph";
+  }
+  dialog.close();await opened;opened=undefined;
+  report.source={id:source.id,width:source.width,height:source.height};
+  if(config.mode==="regions")await reviewRegions(folder);
+  else await verifyGeneration(folder);
 }catch(e){report.error=String(e);report.stack=String(e.stack || "");}
 finally{
   try{if(dialog){if(opened){dialog.close();await opened;}dialog.remove();}if(css)css.remove();

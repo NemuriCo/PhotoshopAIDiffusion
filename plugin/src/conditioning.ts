@@ -1,6 +1,8 @@
 import { Bounds, Capture, imagingAPI, Layer, unpackPixels } from "./host.js";
 import { PngHost, readLayerPng } from "./png-host.js";
 
+import type {DocumentSettings} from "./graph-document.js";
+
 type Translate = (zh: string, en: string) => string;
 type Spec = {label: string; supported: boolean; reference: boolean; preprocessor: boolean; reason: string; presets: [number, number, number][]};
 export type Modes = Record<string, Spec>;
@@ -8,6 +10,39 @@ type Region = {layer: number; prompt: string; weight: number};
 type Control = {layer: number; mode: string; region?: Region; preset: number; custom: boolean;
   strength: number; start: number; end: number};
 type Bindings = {regions: Region[]; controls: Control[]};
+type StoredControl = Omit<Control,"region"> & {region?:number};
+type StoredBindings = {regions:Region[]; controls:StoredControl[]};
+type SavedBindings = {version:1; normal:StoredBindings; edit:StoredBindings};
+const emptyBindings = ():Bindings => ({regions:[],controls:[]});
+
+function packBindings(bindings:Bindings):StoredBindings {
+  return {regions:bindings.regions,controls:bindings.controls.map(({region,...control})=>({...control,region:region?.layer}))};
+}
+function unpackBindings(stored:StoredBindings):Bindings {
+  const regions=new Map(stored.regions.map(r=>[r.layer,r]));
+  return {regions:stored.regions,controls:stored.controls.map(({region,...control})=>
+    ({...control,region:region===undefined?undefined:regions.get(region)}))};
+}
+export function decodeBindings(value:unknown):SavedBindings {
+  const state=value as Partial<SavedBindings>|null;
+  const number=(n:unknown,min:number,max:number)=>typeof n==="number" && Number.isFinite(n) && n>=min && n<=max;
+  const layer=(n:number)=>Number.isSafeInteger(n) && n>0;
+  function valid(set:StoredBindings|undefined) {
+    if(!set || !Array.isArray(set.regions) || !Array.isArray(set.controls))return false;
+    const ids=new Set<number>();
+    for(const r of set.regions){
+      if(!r || !layer(r.layer) || ids.has(r.layer) || typeof r.prompt!=="string" || !number(r.weight,0,1))return false;
+      ids.add(r.layer);
+    }
+    return set.controls.every(c=>c && layer(c.layer) && typeof c.mode==="string" && c.mode.length>0 &&
+      Number.isInteger(c.preset) && number(c.preset,0,4) && typeof c.custom==="boolean" &&
+      number(c.strength,0,4) && number(c.start,0,1) && number(c.end,0,1) &&
+      (c.region===undefined || ids.has(c.region)));
+  }
+  if(state?.version!==1 || !valid(state.normal) || !valid(state.edit))throw Error("无法读取此版本的区域与控制层设置");
+  return state as SavedBindings;
+}
+
 type StackItem = {layer: Layer; path: number[]; name: string};
 type Attachment = {meta: Record<string, unknown>; bytes: Uint8Array};
 
@@ -30,7 +65,11 @@ function hasArea(b: Bounds) { return b.right > b.left && b.bottom > b.top; }
 export class ConditioningLayers {
   private documents = new Map<number, Bindings>();
   private editDocuments = new Map<number, Bindings>();
+  private loaded = new Set<number>();
+  private loading = new Map<number,Promise<void>>();
   private editing = false;
+  private editModel = false;
+  private lastControlMode = new WeakMap<Bindings|Region,string>();
   private get activeDocuments() { return this.editing ? this.editDocuments : this.documents; }
   private id?: number;
   private entries: StackItem[] = [];
@@ -39,7 +78,8 @@ export class ConditioningLayers {
   private locale = "";
   constructor(private host: PngHost, private tr: Translate,
     private preprocess: (docId: number, mode: string, bind: (id: number) => void, fromRegions?: boolean) => void,
-    private report: (message: string) => void, createLayerForRegion = () => false) {
+    private report: (message: string) => void, createLayerForRegion = () => false,
+    private storage?:DocumentSettings<SavedBindings>) {
     const createRegion = async () => {
       const bound = this.bindings(), id = this.id;
       if (!bound || id === undefined) return;
@@ -50,7 +90,8 @@ export class ConditioningLayers {
           return doc.createLayer({name: this.tr("区域", "Region") + " " + (bound.regions.length + 1)});
         }, {commandName: this.tr("新建区域图层", "New region layer")});
         bound.regions.push({layer:layer.id, prompt:"", weight:1});
-        this.setDocument(id); this.draw();
+        this.persist(id);
+        if(this.id===id){this.setDocument(id);this.draw();}
       } catch (e) { this.report(String(e)); }
     };
     this.el("newRegionLayer").addEventListener("click", createRegion);
@@ -61,18 +102,60 @@ export class ConditioningLayers {
       const id = this.activeLayer();
       const added = this.entries.find(e => e.layer.id === id && !bound.regions.some(r => r.layer === id)) ||
         this.entries.find(e => !bound.regions.some(r => r.layer === e.layer.id));
-      if (added) bound.regions.push({layer: added.layer.id, prompt: "", weight: 1});
+      if (added) {bound.regions.push({layer: added.layer.id, prompt: "", weight: 1});this.persist(this.id);}
       this.draw();
     });
     this.el("addControl").addEventListener("click", () => {
       const bound = this.bindings();
-      if (bound) bound.controls.push({layer: this.activeLayer(), mode: "reference", preset: 2,
-        custom: false, strength: 1, start: 0, end: 1});
+      if (bound) {
+        const layer=this.activeLayer();
+        const region=this.regionForLayer(bound,layer);
+        const mode=this.editModel?"reference":this.lastControlMode.get(region || bound) || "scribble";
+        bound.controls.push({layer,region,mode,preset:2,custom:false,strength:1,start:0,end:1});
+        this.persist(this.id);
+      }
       this.draw();
     });
   }
+  async load(id:number) {
+    if(!this.storage || this.loaded.has(id))return;
+    const pending=this.loading.get(id);
+    if(pending)return pending;
+    const read=this.storage.read(id).then(saved=>{
+      this.documents.set(id,saved?unpackBindings(saved.normal):emptyBindings());
+      this.editDocuments.set(id,saved?unpackBindings(saved.edit):emptyBindings());
+      for(const bindings of [this.documents.get(id)!,this.editDocuments.get(id)!]){
+        for(const c of bindings.controls)this.lastControlMode.set(c.region || bindings,c.mode);
+      }
+      this.loaded.add(id);
+      if(this.id===id)this.draw();
+    });
+    this.loading.set(id,read);
+    try{await read;}finally{this.loading.delete(id);}
+  }
+  private persist(id:number|undefined) {
+    if(id===undefined || !this.loaded.has(id) || !this.storage)return;
+    void this.storage.write(id,{version:1,normal:packBindings(this.documents.get(id)!),
+      edit:packBindings(this.editDocuments.get(id)!)}).catch(e=>this.report(String(e)));
+  }
+  releaseClosed(open:ReadonlySet<number>) {
+    for(const map of [this.documents,this.editDocuments,this.loaded]){
+      for(const id of map.keys())if(!open.has(id))map.delete(id);
+    }
+    this.storage?.releaseClosed(open);
+  }
   private el(id: string) { return document.getElementById(id)!; }
   private activeLayer() { return this.host.app.activeDocument.activeLayers[0]?.id || this.entries[0]!.layer.id; }
+  private regionForLayer(bindings:Bindings,id:number) {
+    const entry=this.entries.find(e=>e.layer.id===id);
+    if(entry && entry.layer.kind!=="group" && entry.path.length>1){
+      const parentPath=entry.path.slice(0,-1);
+      const parent=this.entries.find(e=>e.path.length===parentPath.length && e.path.every((value,i)=>value===parentPath[i]));
+      const group=bindings.regions.find(r=>r.layer===parent?.layer.id);
+      if(group)return group;
+    }
+    return bindings.regions.find(r=>r.layer===id);
+  }
   private bindings() { return this.id === undefined ? undefined : this.activeDocuments.get(this.id); }
   setDocument(id?: number, editing = this.editing) {
     const doc = id === undefined ? undefined : this.host.app.activeDocument;
@@ -81,21 +164,22 @@ export class ConditioningLayers {
     if (id === this.id && signature === this.signature && this.editing === editing) return;
     this.editing = editing;
     this.id = id; this.signature = signature; this.entries = entries;
-    if (id !== undefined && !this.activeDocuments.has(id)) this.activeDocuments.set(id, {controls: [], regions: []});
+    if (!this.storage && id !== undefined && !this.activeDocuments.has(id)) this.activeDocuments.set(id, emptyBindings());
     this.draw();
   }
-  setModes(modes: Modes | undefined, locale: string) {
+  setModes(modes: Modes | undefined, locale: string, editModel=false) {
+    this.editModel=editModel;
     if ((modes === this.modes || (!modes && !Object.keys(this.modes).length)) && locale === this.locale) return;
     this.locale = locale; this.modes = modes || {}; this.draw();
   }
   private draw() {
-    const tr = this.tr, bound = this.bindings();
+    const tr = this.tr, bound = this.bindings(), docId=this.id;
     const addControl = this.el("addControl") as HTMLButtonElement, addRegion = this.el("addRegion") as HTMLButtonElement;
     addControl.title = tr("添加控制层", "Add Control Layer"); addRegion.title = tr("添加区域", "Add Region");
-    addControl.disabled = !this.entries.length;
+    addControl.disabled = !bound || !this.entries.length;
     const newRegion = this.el("newRegionLayer") as HTMLButtonElement;
     newRegion.disabled = !bound; newRegion.textContent = tr("新建区域图层", "New region layer");
-    addRegion.disabled = !this.entries.some(e => !bound?.regions.some(r => r.layer === e.layer.id));
+    addRegion.disabled = !bound || !this.entries.some(e => !bound?.regions.some(r => r.layer === e.layer.id));
     const box = this.el("conditioning"); box.innerHTML = "";
     if (!bound) return;
     const row = (parent: HTMLElement) => {
@@ -107,9 +191,10 @@ export class ConditioningLayers {
         const opt = document.createElement("option"); opt.setAttribute("value", id); opt.textContent = label;
         select.appendChild(opt);
       }
-      select.setAttribute("value", current);
-      select.addEventListener("change", () => change(select.value));
-      parent.appendChild(select); return select;
+      parent.appendChild(select);
+      select.value = current;
+      select.addEventListener("change", () => {change(select.value);this.persist(docId);});
+      return select;
     };
     const number = (parent: HTMLElement, title: string, value: number, min: number, max: number, step: number, change: (v: number) => void) => {
       const label = document.createElement("span"); label.textContent = title; parent.appendChild(label);
@@ -117,13 +202,13 @@ export class ConditioningLayers {
       input.setAttribute("min", String(min)); input.setAttribute("max", String(max)); input.setAttribute("step", String(step));
       input.value = String(value); input.addEventListener("change", () => {
         const v = Number(input.value);
-        if (input.value.trim() && Number.isFinite(v) && v >= min && v <= max) { change(v); value = v; }
+        if (input.value.trim() && Number.isFinite(v) && v >= min && v <= max) { change(v); value = v; this.persist(docId); }
         else input.value = String(value);
       }); parent.appendChild(input);
     };
     const remove = (parent: HTMLElement, fn: () => void) => {
       const button = document.createElement("button"); button.textContent = "×"; button.title = tr("移除绑定", "Remove binding");
-      button.addEventListener("click", () => { fn(); this.draw(); }); parent.appendChild(button);
+      button.addEventListener("click", () => { fn(); this.persist(docId); this.draw(); }); parent.appendChild(button);
     };
     const layerMenu = (parent: HTMLElement, link: Region | Control) => {
       const choices: [string, string][] = this.entries
@@ -141,21 +226,23 @@ export class ConditioningLayers {
       });
       const prompt = document.createElement("textarea"); prompt.value = region.prompt;
       prompt.placeholder = tr("区域文本提示词", "Regional text prompt");
-      prompt.addEventListener("input", () => region.prompt = prompt.value); box.appendChild(prompt);
+      prompt.addEventListener("input", () => {region.prompt = prompt.value;this.persist(docId);}); box.appendChild(prompt);
     }
     for (const control of bound.controls) {
       const line = row(box);
       const specs = Object.entries(this.modes);
       const options: [string, string][] = specs.map(([id, s]) => [id, tr(s.label, s.label) + (s.supported ? "" : " ⚠")]);
       if (!options.length) options.push([control.mode, control.mode]);
-      menu(line, options, control.mode, v => { control.mode = v; this.draw(); }); layerMenu(line, control);
+      menu(line, options, control.mode, v => { control.mode = v; this.lastControlMode.set(control.region || bound,v); this.draw(); }); layerMenu(line, control);
       if (this.modes[control.mode]?.preprocessor) {
         const create = document.createElement("button");
         create.textContent = tr("生成控制图", "Generate control image"); create.disabled = !this.modes[control.mode]?.supported;
         const requestMap = (fromRegions = false) => {
           const docId = this.id!, capturedMode = control.mode, capturedLayer = control.layer;
           this.preprocess(docId, capturedMode, id => {
-            if (bound.controls.includes(control) && control.mode === capturedMode && control.layer === capturedLayer) control.layer = id;
+            if (bound.controls.includes(control) && control.mode === capturedMode && control.layer === capturedLayer) {
+              control.layer = id; this.persist(docId);
+            }
             this.setDocument(this.host.app.documents.length ? this.host.app.activeDocument.id : undefined); this.draw();
           }, fromRegions);
         };
@@ -163,7 +250,9 @@ export class ConditioningLayers {
         line.appendChild(create);
         if (control.mode === "segmentation" && bound.regions.length) {
           const fromRegions = document.createElement("button");
-          fromRegions.textContent = tr("从区域生成", "Generate from Regions");
+          fromRegions.textContent = tr("From Regions", "From Regions");
+          fromRegions.title = tr("Generate segmentation control layer from current regions", "Generate segmentation control layer from current regions");
+          fromRegions.disabled = !this.modes[control.mode]?.supported;
           fromRegions.addEventListener("click", () => requestMap(true)); line.appendChild(fromRegions);
         }
       }
@@ -204,7 +293,7 @@ export class ConditioningLayers {
     const active=this.host.app.activeDocument.activeLayers[0];
     const region=active && this.bindings()?.regions.find(r=>r.layer===active.id);
     if(!region)return false;
-    region.prompt=value;this.draw();return true;
+    region.prompt=value;this.persist(this.id);this.draw();return true;
   }
   liveRegion() {
     const layer=this.host.app.activeDocument.activeLayers[0];

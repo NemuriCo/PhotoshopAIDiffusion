@@ -1,7 +1,7 @@
 import { Layer, apply, inverseBounds, MaskPlan, capture, Capture, frameBounds, imagingAPI, openUpscaledPixels, unpackPixels } from "./host.js";
 import { applyPng, capturePng, chooseExchange, chooseHistoryFolder, writePng, openUpscaledPng, PngHost, readLayerPng } from "./png-host.js";
 import {GraphWorkspace, GraphMode, inGraph} from "./graph.js";
-import {GraphDocuments} from "./graph-document.js";
+import {DocumentSettings,GraphDocuments} from "./graph-document.js";
 import {HistoryDocuments,HistoryResult as ResultItem,archivedBody,encodeImage} from "./history-document.js";
 import {HistoryView,JobMetadata} from "./history.js";
 import {applyGraph, captureGraph, GraphOutput, packPixels} from "./graph-host.js";
@@ -10,7 +10,7 @@ import { bindUpscale, inUpscale, loadUpscalers, updateUpscale, upscaleLabels, up
 import { bindStyleEditor } from "./style-editor.js";
 import { PickerStyle, StylePicker } from "./style-picker.js";
 import { bindPrompt } from "./prompt.js";
-import { ConditioningLayers, Modes } from "./conditioning.js";
+import { ConditioningLayers, decodeBindings, Modes } from "./conditioning.js";
 import { generationSettings, GenerationModes, ModeStyle } from "./generation.js";
 import { QueueOptions } from "./queue.js";
 import { importRecording, RecordedFrame, Recording, timeline } from "./recording.js";
@@ -98,7 +98,7 @@ const conditioning = new ConditioningLayers(host, tr, (docId, mode, bind, fromRe
     if (host.app.activeDocument.id !== docId) throw new Error(tr("请切回原文档", "Return to the source document"));
     await submitJob({mode, bind, fromRegions});
   });
-}, say, inLive);
+}, say, inLive, new DocumentSettings(host,"photoshopAIDiffusionBindings","保存区域与控制层设置",decodeBindings));
 
 function option(menu: HTMLSelectElement, value: string, label: string) {
   const e = document.createElement("option");
@@ -347,7 +347,7 @@ function controls() {
   generation.refresh(documentId,preset,presets,selectionMode,Number(strength.value)<100,upscale,conditioning.contextLayers(),lang.value);
   conditioning.setDocument(documentId,!upscale && generation.editing(preset));
   const effective = !upscale && generation.editing(preset) ? presets.find(p=>p.id===preset?.edit_style) || preset : preset;
-  conditioning.setModes(effective?.controls,lang.value);
+  conditioning.setModes(effective?.controls,lang.value,!!effective?.edit);
   if (upscale) el("generateLabel").textContent=tr("放大","Upscale");
   source.disabled = busy;
   drawStrength(Number(strength.value));
@@ -554,7 +554,7 @@ function scheduleDocumentRefresh() {
       if (host.app.documents.length) {
         const {frame, selected} = await frameBounds(host);
         id = frame.id;
-        await generation.load(id);
+        await Promise.all([generation.load(id),conditioning.load(id)]);
         width = frame.docWidth; height = frame.docHeight;
         if (inAnimation()) timeKey=[id,(await timeline(host)).current,host.app.activeDocument.activeHistoryState?.id,width,height].join(":");
         if (selected) selection = frame.width >= frame.docWidth || frame.height >= frame.docHeight ? "expand" : "fill";
@@ -573,6 +573,7 @@ function scheduleDocumentRefresh() {
     if(changedDocument){
       const open=new Set(Array.from(host.app.documents,d=>d.id));
       generation.releaseClosed(open);
+      conditioning.releaseClosed(open);
       historyDocuments.releaseClosed(open);
       history=history.filter(item=>open.has(item.frame.id));
       renderHistory();

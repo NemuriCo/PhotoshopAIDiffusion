@@ -45,12 +45,14 @@ def publish(directory, archive, scene):
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     if not data["passed"] or digest != data["archive"]:
         raise ValueError("Host report does not match the current archive")
-    filename="history-menu.png" if scene=="history-menu" else f"{scene}-360.png"
+    region_scene=scene in ("regions","regions-wide")
+    filename="regions-360.png" if region_scene else "history-menu.png" if scene=="history-menu" else f"{scene}-360.png"
     original = QImage(str(ROOT / ".runtime/ui-review/krita-1.53.0" / filename))
     raw = QImage(str(directory / "dialog.png"))
     if original.isNull() or raw.isNull():
         raise ValueError("Missing original Qt or native Photoshop capture")
-    scale = raw.width() / 422
+    width = original.width() if scene=="regions-wide" else 360
+    scale = raw.width() / (width+62)
     if scene == "generation":
         with ZipFile(archive) as package:
             data["iconScores"] = toolbar_icons(raw, data["rects"], package.read, scale)
@@ -64,7 +66,6 @@ def publish(directory, archive, scene):
     y -= 3
     if scene=="history":
         x,y=data["rects"]["history"][:2]
-    width=360
     if scene=="history-menu":
         x,y,width,_=data["rects"]["historyMenu"]
     if scene=="graph":
@@ -76,20 +77,22 @@ def publish(directory, archive, scene):
     height = min(original.height(), int(raw.height()/scale)-y)
     right = raw.copy(round(x*scale), round(y*scale), round(width*scale), round(height*scale))
     right = right.scaled(width, height, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
-    picture = QImage(780, height+100, QImage.Format_RGB32)
+    right_x=original.width()+40
+    picture = QImage(right_x+width+20, height+100, QImage.Format_RGB32)
     picture.fill(QColor("#242424"))
     painter = QPainter(picture)
     painter.setPen(Qt.white)
     painter.setFont(QFont("Microsoft YaHei UI", 11))
     painter.drawText(20, 24, "Krita AI Diffusion  v1.53.0")
-    painter.drawText(400, 24, "Photoshop " + data["host"] + "  ·  移植版 " + data["version"])
+    painter.drawText(right_x, 24, "Photoshop " + data["host"] + "  ·  移植版 " + data["version"])
     painter.setFont(QFont("Microsoft YaHei UI", 9))
     painter.drawText(20, 46, f"原版 Qt 控件 · 简体中文 · {original.width()} 像素")
-    painter.drawText(400, 46, f"实机脚本窗口 · {width} 逻辑像素")
+    painter.drawText(right_x, 46, f"实机脚本窗口 · {width} 逻辑像素")
     painter.drawImage(20, 58, original.copy(0,0,original.width(),height))
-    painter.drawImage(400, 58, right)
+    painter.drawImage(right_x, 58, right)
     caption = ("两侧均打开原版 workflow-custom 示例，参数已重置。" if scene=="graph"
                else "两侧使用相同的 CPU 测试样图，第二张已选中。" if scene.startswith("history")
+               else "两侧均有一个区域和一个分割控制层。" if region_scene
                else "两侧均选中 Digital Artwork，强度 100%。")
     painter.drawText(20, height+84, caption+"原始 Photoshop 窗口截图另存。")
     painter.end()
@@ -97,7 +100,8 @@ def publish(directory, archive, scene):
     if target.resolve() != target or target.parent != ROOT/"docs/ui":
         raise ValueError("Unexpected output directory")
     target.mkdir(exist_ok=True)
-    if not picture.save(str(target/f"photoshop-{scene}-360.png")):
+    comparison_name=f"photoshop-regions-{width}.png" if region_scene else f"photoshop-{scene}-360.png"
+    if not picture.save(str(target/comparison_name)):
         raise OSError("Writing native screenshot comparison failed")
     prefix = "photoshop" if scene == "generation" else f"photoshop-{scene}"
     shutil.copyfile(directory/"dialog.png", target/f"{prefix}-dialog.png")
@@ -123,6 +127,8 @@ def main(scene):
                   "version":version, "archive":hashlib.sha256(archive.read_bytes()).hexdigest()}
         # A standalone PSJS does not inherit the installed CCX's network permissions.
         config["catalogResponses"] = {}
+        config["regionScene"]=scene in ("regions","regions-wide")
+        config["panelWidth"]=QImage(str(ROOT/".runtime/ui-review/krita-1.53.0/regions-360.png")).width() if scene=="regions-wide" else 360
         if scene=="generation":
             config["testFolder"]="file:/"+directory.as_posix()
         if scene.startswith("history"):
@@ -195,5 +201,5 @@ def main(scene):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--scene", choices=["generation","animation","frame","graph","history","history-menu"], default="generation")
+    parser.add_argument("--scene", choices=["generation","regions","regions-wide","animation","frame","graph","history","history-menu"], default="generation")
     main(parser.parse_args().scene)

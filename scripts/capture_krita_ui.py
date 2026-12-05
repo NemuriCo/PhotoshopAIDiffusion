@@ -286,6 +286,24 @@ def main(widths):
             if not widget.grab().save(str(PREVIEW / f"custom-{width}.png")):
                 raise OSError("Writing custom inpaint screenshot failed")
         capture_history(qt,widths,model.style.filename)
+        from ai_diffusion.backend.api import InpaintMode
+        from ai_diffusion.backend.resources import ControlMode
+        doc.setSelection(None)
+        model.document._poll()
+        model.inpaint.mode = InpaintMode.automatic
+        layer = model.layers.create("流水")
+        model.layers.active = layer
+        region = model.regions.create_region(group=False)
+        region.positive = "流水"
+        model.regions.active = region
+        control = region.control.emplace()
+        control.mode = ControlMode.segmentation
+        widget.update_generate_options()
+        widget.show()
+        widget.resize(360, 420)
+        qt.processEvents()
+        if not widget.grab().save(str(PREVIEW/"regions-360.png")):
+            raise OSError("保存原版区域与控制层截图失败")
     finally:
         finish(root.connection.disconnect())
 

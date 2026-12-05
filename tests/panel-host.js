@@ -58,15 +58,16 @@ function bundled(name) {
 let doc,dialog,opened,css;
 try {
   doc=await ps.app.createDocument({width:512,height:512,resolution:72,fill:config.scene==="frame"?"transparent":"white",name:"面板尺寸测试"});
+  if(config.regionScene)await doc.createLayer({name:"流水"});
   if (config.scene==="frame") doc.activeLayers[0].name="Background";
   css=document.createElement("style");
   css.textContent=config.css;
   document.body.appendChild(css);
   dialog=document.createElement("dialog");
-  if (config.scene!=="generation") dialog.style.height="400px";
+  if (config.scene!=="generation") dialog.style.height=config.regionScene?"520px":"400px";
   dialog.innerHTML=config.html;
   document.body.appendChild(dialog);
-  opened=dialog.uxpShowModal({title:config.title,size:{width:422,height:400}});
+  opened=dialog.uxpShowModal({title:config.title,size:{width:(config.panelWidth || 360)+62,height:config.regionScene?520:400}});
   bundled("./entry.js");
   const status=el("status"), style=el("style"), action=el("generate");
   for (let i=0;i<60 && (!style.getAttribute("data-selected-style") || action.disabled);i++)
@@ -91,6 +92,17 @@ try {
     throw Error("宿主风格或强度点击未生效");
   el("strengthNumber").value="100";
   el("strengthNumber").dispatchEvent(new Event("change",{bubbles:true}));
+  if(config.regionScene){
+    const box=el("conditioning");
+    await click(el("addRegion"));
+    const text=box.querySelector("textarea");text.value="流水";text.dispatchEvent(new Event("input",{bubbles:true}));
+    await click(el("addControl"));
+    const menus=()=>Array.from(box.querySelectorAll("select"));
+    const mode=menus()[1];mode.value="segmentation";mode.dispatchEvent(new Event("change",{bubbles:true}));
+    const from=Array.from(box.querySelectorAll("button")).find(b=>b.textContent==="From Regions");
+    if(!from || from.disabled || menus()[3].value!==String(doc.activeLayers[0].id))throw Error("区域分割控制层的按钮或作用范围不符");
+    result.regionUI={prompt:box.querySelector("textarea").value,mode:menus()[1].value,scope:menus()[3].value,button:from.textContent};
+  }
   if(historyScene){
     const history=el("history"),fixture=config.historyFixture;
     el("positive").value=fixture.metadata.prompt;el("negative").value=fixture.metadata.negative_prompt;

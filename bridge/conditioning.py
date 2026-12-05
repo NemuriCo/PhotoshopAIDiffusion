@@ -137,14 +137,13 @@ def region_conditioning(result, regions, extent, minimum):
         result.regions.insert(0, RegionInput(accumulated, Bounds.from_extent(extent), result.positive))
 
 
-def layer_mask(item, data, extent):
+def layer_mask(item, data, extent, *, weight=1):
     bounds = Bounds(item["x"], item["y"], item["width"], item["height"])
     if item.get("encoding") == "png":
         rgba = Image.from_bytes(data, "PNG")._qimage.convertToFormat(QImage.Format_RGBA8888)
         alpha = rgba.constBits().asstring(rgba.byteCount())[3::4]
     else:
         alpha = bytes(data)
-    weight = item.get("weight", 1)
     if weight != 1:
         alpha = alpha.translate(bytes(round(i * weight) for i in range(256)))
     return bounds, Mask(bounds, QByteArray(alpha)).to_image(extent)
@@ -177,7 +176,7 @@ def build_conditioning(meta, layers, client, arch, named=None):
         key = item["layer"]
         if key in regions:
             raise ValueError("A layer cannot have two linked regions")
-        bounds, mask = layer_mask(item, data, extent)
+        bounds, mask = layer_mask(item, data, extent, weight=item.get("weight", 1))
         region = RegionInput(mask, bounds, workflow.merge_prompt(item["prompt"], result.positive))
         regions[key] = region
         scopes[key] = region.control
