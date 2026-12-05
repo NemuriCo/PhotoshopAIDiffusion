@@ -90,6 +90,31 @@ try {
     if(doc.width!==6 || doc.height!==6 || doc.layers.length!==count)throw Error("画布未随图层一起撤销");
     result.graphUndo=true;
   }
+  const selectionDoc=await ps.app.open(await folder.getEntry("selection-source.png"));
+  try {
+    const [selection]=await ps.action.batchPlay([{_obj:"set",_target:[{_ref:"channel",_property:"selection"}],
+      to:{_ref:"channel",_enum:"channel",_value:"transparencyEnum"}}],{});
+    if(selection._obj==="error")throw Error(selection.message);
+    const host=modules["host.js"];
+    const f=await host.capture(ps,true,true);
+    const source=[[0,64,128,64,0],[64,255,255,192,64],[128,255,0,128,0],[64,255,128,0,0],[0,64,0,0,0]];
+    const full=new Uint8Array(18*14);
+    if(!f.mask)throw Error("宿主没有读取选区蒙版");
+    for(let y=0;y<f.height;y++)full.set(f.mask.subarray(y*f.width,(y+1)*f.width),(y+f.area.top)*18+f.area.left);
+    for(let y=0;y<14;y++)for(let x=0;x<18;x++){
+      if(full[y*18+x] !== (source[y-3]?.[x-6] ?? 0))throw Error("选区像素偏差 "+[x,y,full[y*18+x]]);
+    }
+    const count=selectionDoc.layers.length;
+    const rgba=new Uint8Array(f.width*f.height*4).fill(255);
+    const layerID=await host.apply(ps,f,rgba,"不规则选区回写");
+    const raw=await host.imagingAPI(ps).getPixels({documentID:f.id,layerID,sourceBounds:f.area,colorSpace:"RGB",
+      colorProfile:"sRGB IEC61966-2.1",componentSize:8,applyAlpha:false});
+    const pixels=await host.unpackPixels(raw,f.area,false);
+    if(pixels.components!==4 || f.mask.some((v,i)=>pixels.pixels[i*4+3]!==v))throw Error("回写图层的 Alpha 与羽化选区不符");
+    if(selectionDoc.layers.length!==count+1)throw Error("回写未新建独立图层");
+    result.selection={document:[18,14],bounds:f.area,coverage:[...new Set(full)].sort((a,b)=>a-b),
+      checkedPixels:full.length,layerAlpha:true};
+  } finally {await selectionDoc.closeWithoutSaving();}
   result.passed=true;
 } catch (error) { result.error=String(error); result.stack=String(error.stack || ""); }
 finally {

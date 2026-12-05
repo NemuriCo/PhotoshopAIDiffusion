@@ -8,6 +8,7 @@ from tempfile import mkdtemp
 from time import monotonic, sleep
 from zipfile import ZipFile
 
+from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QImage, QColor
 
 
@@ -39,6 +40,15 @@ def check(photoshop):
         if not image.save(str(directory / folder / name)):
             raise OSError("Could not write the test frame")
         frames.append(dict(folder=folder, file=name, index=index))
+    # A feathered L with a transparent hole and nonzero document coordinates.
+    mask = QImage(18, 14, QImage.Format_RGBA8888)
+    mask.fill(Qt.transparent)
+    for y, row in enumerate([[0,64,128,64,0], [64,255,255,192,64], [128,255,0,128,0],
+                             [64,255,128,0,0], [0,64,0,0,0]]):
+        for x, alpha in enumerate(row):
+            mask.setPixelColor(x+6, y+3, QColor(190,70,40,alpha))
+    if not mask.save(str(directory/"selection-source.png")):
+        raise OSError("无法写入选区测试图")
     report = directory / "result.json"
     script = directory / "recording.psjs"
     config = json.dumps(dict(url="file:/" + directory.as_posix(), path=report.as_posix(), frames=frames,
