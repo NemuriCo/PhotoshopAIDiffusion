@@ -11,7 +11,7 @@ import { bindStyleEditor } from "./style-editor.js";
 import { PickerStyle, StylePicker } from "./style-picker.js";
 import { bindPrompt } from "./prompt.js";
 import { ConditioningLayers, Modes } from "./conditioning.js";
-import { GenerationModes, ModeStyle } from "./generation.js";
+import { generationSettings, GenerationModes, ModeStyle } from "./generation.js";
 import { QueueOptions } from "./queue.js";
 import { importRecording, RecordedFrame, Recording, timeline } from "./recording.js";
 import { bindStrengthSlider, LiveScheduler } from "./live.js";
@@ -81,7 +81,7 @@ const live = new LiveScheduler(liveSignature,()=>buildPacket(undefined,false,tru
   if (!live.active && recording) stopRecording();
   controls();
 },say);
-const generation = new GenerationModes(tr,controls);
+const generation = new GenerationModes(tr,controls,generationSettings(host),say);
 const queue = new QueueOptions(tr, scope => void run(async () => {
   const jobs = [...outstanding.values()].filter(j => j.frame.id === documentId && (scope === "all" || j.state === scope));
   const failures = [];
@@ -485,6 +485,7 @@ const historyView=new HistoryView<ResultItem>(el("history"),el("historyMenu"),s=
     if(!conditioning.restoreRegionPrompt(positive)){
       el<HTMLTextAreaElement>("positive").value=positive;
       el<HTMLTextAreaElement>("negative").value=String((op==="evaluated"?data.negative_prompt_eval:undefined) ?? data.negative_prompt ?? "");
+      generation.save();
     }
     if(inGraph())graph.restoreParameters(data);
     await writeClipboard(positive);
@@ -553,6 +554,7 @@ function scheduleDocumentRefresh() {
       if (host.app.documents.length) {
         const {frame, selected} = await frameBounds(host);
         id = frame.id;
+        await generation.load(id);
         width = frame.docWidth; height = frame.docHeight;
         if (inAnimation()) timeKey=[id,(await timeline(host)).current,host.app.activeDocument.activeHistoryState?.id,width,height].join(":");
         if (selected) selection = frame.width >= frame.docWidth || frame.height >= frame.docHeight ? "expand" : "fill";
@@ -570,6 +572,7 @@ function scheduleDocumentRefresh() {
     controls();
     if(changedDocument){
       const open=new Set(Array.from(host.app.documents,d=>d.id));
+      generation.releaseClosed(open);
       historyDocuments.releaseClosed(open);
       history=history.filter(item=>open.has(item.frame.id));
       renderHistory();
@@ -723,7 +726,7 @@ el("workspaceSettings").addEventListener("click", () => {
 el("settingsToggle").addEventListener("click", () => {
   const p = el("preferences"); p.style.display = p.style.display === "block" ? "none" : "block";
 });
-bindPrompt(() => { if (!inLive() && !inUpscale() && !generate.disabled) void run(primary); });
+bindPrompt(() => { if (!inLive() && !inUpscale() && !generate.disabled) void run(primary); },()=>generation.save());
 bindStyleEditor(el("editStyles"), el("styleEditor"), api, tr, () => style.value, connectPanel);
 bindUpscale(controls);
 type Preprocessor = {mode:string; bind:(id:number)=>void; fromRegions?:boolean};

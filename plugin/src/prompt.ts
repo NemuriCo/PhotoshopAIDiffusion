@@ -1,4 +1,4 @@
-export function bindPrompt(activate:()=>void) {
+export function bindPrompt(activate:()=>void, cleared?:()=>void) {
   const field = (id:string) => document.getElementById(id) as HTMLTextAreaElement;
   const positive = field("positive"), negative = field("negative");
   const grip = field("promptGrip"), showNegative = document.getElementById("showNegative") as HTMLInputElement;
@@ -23,7 +23,7 @@ export function bindPrompt(activate:()=>void) {
     field("negativeField").style.display = showNegative.checked ? "block" : "none";
     field(showNegative.checked ? "negativeField" : "positiveField").appendChild(grip);
   }
-  showNegative.addEventListener("change",() => { negative.value = ""; placeGrip(); });
+  showNegative.addEventListener("change",() => { negative.value = ""; cleared?.(); placeGrip(); });
   grip.addEventListener("pointerdown",event => {
     if (event.button !== 0) return;
     event.preventDefault();

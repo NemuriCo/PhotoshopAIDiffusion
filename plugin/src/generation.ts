@@ -1,10 +1,27 @@
-import {Bounds} from "./host.js";
+import type {Bounds, Host} from "./host.js";
+import {DocumentSettings} from "./graph-document.js";
 
 type Translate = (zh:string, en:string) => string;
 export type ModeStyle = {id:string; edit:boolean; edit_style:string; can_seamless:boolean; can_focus:boolean};
 type ContextLayer = {id:number; name:string; bounds:Bounds};
 type Choice = {mode:string; editing?:boolean; key:string; icon:string; disabled?:boolean};
 type State = {mode:string; editing:boolean; fill:string; seamless:boolean; focus:boolean; context:string};
+type Prompts = [string,string];
+type SavedGeneration = {version:1; state:State; root:Prompts; edit:Prompts};
+const isPair=(value:unknown):value is Prompts=>Array.isArray(value) && value.length===2 && value.every(v=>typeof v==="string");
+
+export function generationSettings(host:Host) {
+  return new DocumentSettings<SavedGeneration>(host,"photoshopAIDiffusionGeneration","保存生成设置",value=>{
+    const data=value as Partial<SavedGeneration>|null;
+    const s=data?.state;
+    if(data?.version!==1 || !s || !Object.prototype.hasOwnProperty.call(operations,s.mode) ||
+      !["none","neutral","blur","border","inpaint"].includes(s.fill) ||
+      typeof s.context!=="string" || !/^(automatic|mask_bounds|entire_image|[1-9]\d*)$/.test(s.context) ||
+      ![s.editing,s.seamless,s.focus].every(v=>typeof v==="boolean") ||
+      !isPair(data.root) || !isPair(data.edit))throw Error("无法读取此版本的文档生成设置");
+    return {version:1,state:s,root:data.root,edit:data.edit};
+  });
+}
 const field = (id:string) => document.getElementById(id) as HTMLInputElement;
 const defaultState = (): State => ({mode:"automatic",editing:false,fill:"neutral",seamless:true,focus:false,context:"automatic"});
 const operations: Record<string,string> = {automatic:"Default (Auto-detect)",fill:"Fill",expand:"Expand",
@@ -27,24 +44,63 @@ export function modeChoices(selection:boolean, refine:boolean, pureEdit:boolean,
 export class GenerationModes {
   private docs = new Map<number,State>();
   private state = defaultState();
+  private id?:number;
+  private loaded=new Set<number>();
+  private loading=new Map<number,Promise<void>>();
   private key = "";
   private prompts = new Map<string,[string,string]>();
   private signature = "";
   private open = false;
   private layers:ContextLayer[] = [];
-  constructor(private tr:Translate, private changed:()=>void) {
+  constructor(private tr:Translate, private changed:()=>void, private storage?:DocumentSettings<SavedGeneration>,
+    private report:(message:string)=>void=console.error) {
+    for(const id of ["positive","negative"])field(id).addEventListener("input",()=>this.save());
     field("mode").addEventListener("click",()=>{if (field("workspace").value==="custom") return; this.open=!this.open; this.changed();});
-    field("fillMethod").addEventListener("change",()=>{this.state.fill=field("fillMethod").value;});
-    field("contextMethod").addEventListener("change",()=>{this.state.context=field("contextMethod").value;});
-    field("seamless").addEventListener("change",()=>{this.state.seamless=field("seamless").checked;});
-    field("focusMask").addEventListener("change",()=>{this.state.focus=field("focusMask").checked;});
-    field("customEdit").addEventListener("change",()=>{this.state.editing=field("customEdit").checked;this.changed();});
+    field("fillMethod").addEventListener("change",()=>{this.state.fill=field("fillMethod").value;this.save();});
+    field("contextMethod").addEventListener("change",()=>{this.state.context=field("contextMethod").value;this.save();});
+    field("seamless").addEventListener("change",()=>{this.state.seamless=field("seamless").checked;this.save();});
+    field("focusMask").addEventListener("change",()=>{this.state.focus=field("focusMask").checked;this.save();});
+    field("customEdit").addEventListener("change",()=>{this.state.editing=field("customEdit").checked;this.save();this.changed();});
+  }
+  releaseClosed(open:ReadonlySet<number>) {
+    for(const id of this.docs.keys()){
+      if(open.has(id))continue;
+      this.docs.delete(id);
+      this.loaded.delete(id);
+      this.prompts.delete(id+"/false");
+      this.prompts.delete(id+"/true");
+    }
+    this.storage?.releaseClosed(open);
+  }
+  async load(id:number) {
+    if(!this.storage || this.loaded.has(id))return;
+    const pending=this.loading.get(id);
+    if(pending)return pending;
+    const read=this.storage.read(id).then(saved=>{
+      if(saved){
+        this.docs.set(id,saved.state);
+        this.prompts.set(id+"/false",saved.root);
+        this.prompts.set(id+"/true",saved.edit);
+        if(this.id===id){this.key="";this.signature="";}
+      }
+      this.loaded.add(id);
+    });
+    this.loading.set(id,read);
+    try{await read;}finally{this.loading.delete(id);}
+  }
+  save() {
+    const id=this.id;
+    if(id===undefined || !this.key || !this.storage || !this.loaded.has(id))return;
+    this.prompts.set(this.key,[field("positive").value,field("negative").value]);
+    void this.storage.write(id,{version:1,state:this.state,root:this.prompts.get(id+"/false") || ["",""],
+      edit:this.prompts.get(id+"/true") || ["",""]}).catch(error=>this.report(String(error)));
   }
   editing(base?:ModeStyle) { return !!base && (base.edit || (!!base.edit_style && this.state.editing)); }
-  toggleEdit() { this.state.editing = !this.state.editing; this.changed(); }
+  toggleEdit() { this.state.editing = !this.state.editing; this.save(); this.changed(); }
   refresh(id:number|undefined, base:ModeStyle|undefined, styles:ModeStyle[], selection:string|undefined,
           refine:boolean, upscale:boolean, layers:ContextLayer[], locale:string) {
     if (id !== undefined && !this.docs.has(id)) this.docs.set(id,defaultState());
+    this.id=id;
     this.state = this.docs.get(id!) || defaultState();
     this.layers=layers;
     const editing=!upscale && this.editing(base);
@@ -75,7 +131,7 @@ export class GenerationModes {
         button.addEventListener("click",()=>{
           this.state.mode=item.mode;
           if (item.editing!==undefined) this.state.editing=item.editing;
-          this.open=false; this.changed();
+          this.open=false; this.save(); this.changed();
         });
         menu.appendChild(button);
       }

@@ -28,7 +28,6 @@ function mountPanel(host,fetch,overrides={}) {
   const queue = {};
   runInNewContext(readFileSync("dist/plugin/queue.js", "utf8"), {document, exports: queue});
   const generation = {};
-  runInNewContext(readFileSync("dist/plugin/generation.js","utf8"),{document,exports:generation});
   const modules = {"./generation.js":generation,"./queue.js": queue,
     "photoshop": host, "uxp": {host: {version: "24.7", uiLocale: "en_US"}},
     "./zh-cn.json": {translations: {}}, "./host.js": require("../dist/plugin/host.js"),
@@ -49,6 +48,7 @@ function mountPanel(host,fetch,overrides={}) {
     const module={};runInNewContext(readFileSync("dist/plugin/"+name+".js","utf8"),{document,exports:module,require:id=>modules[id],setTimeout,clearTimeout,btoa,atob});
     modules["./"+name+".js"]=module;
   }
+  runInNewContext(readFileSync("dist/plugin/generation.js","utf8"),{document,exports:generation,require:id=>modules[id]});
   const live = {};
   runInNewContext(readFileSync("dist/plugin/live.js","utf8"),{document,exports:live,setTimeout});
   modules["./live.js"] = live;
@@ -114,6 +114,31 @@ test("PSD graph settings serialize concurrent edits by document and keep failed 
   reject=false;await docs.write(1,state);assert.equal((await docs.read(1)).height,100);
   storage.set(2,{photoshopAIDiffusion:{json:JSON.stringify({...state,version:2})}});
   await assert.rejects(docs.read(2),/版本/);
+});
+
+test("generation settings recognize older PSDs and reject damaged state without replacing it",async()=>{
+  const {generationSettings}=require("../dist/plugin/generation.js");
+  const metadata={photoshopAIDiffusion:{json:"工作流数据"}};
+  const writes=[];
+  const host={core:{executeAsModal:work=>work()},action:{batchPlay:async([action])=>{
+    if(action._obj==="get")return [{generatorSettings:metadata}];
+    writes.push(action.property);metadata[action.property]=action.to;return [{}];
+  }}};
+  const docs=generationSettings(host);
+  assert.equal(await docs.read(11),undefined);
+  const state={version:1,state:{mode:"custom",fill:"border",editing:false,seamless:true,focus:false,context:"42"},
+    root:["湖面","水印"],edit:["改成草地",""]};
+  await docs.write(11,state);
+  assert.deepEqual(await docs.read(11),state);
+  assert.equal(metadata.photoshopAIDiffusion.json,"工作流数据");
+  for(const invalid of [{...state,version:2},{...state,edit:["缺少负向词"]},
+    {...state,state:{...state.state,context:"错误图层"}},{...state,state:{...state.state,mode:"constructor"}}]){
+    const json=JSON.stringify(invalid);
+    metadata.photoshopAIDiffusionGeneration.json=json;
+    await assert.rejects(docs.read(11),/无法读取/);
+    assert.equal(metadata.photoshopAIDiffusionGeneration.json,json);
+  }
+  assert.deepEqual(writes,["photoshopAIDiffusionGeneration"]);
 });
 
 test("custom workspace opens the configured loopback ComfyUI only on a button click", async () => {

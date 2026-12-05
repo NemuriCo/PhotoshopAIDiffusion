@@ -123,6 +123,8 @@ def main(scene):
                   "version":version, "archive":hashlib.sha256(archive.read_bytes()).hexdigest()}
         # A standalone PSJS does not inherit the installed CCX's network permissions.
         config["catalogResponses"] = {}
+        if scene=="generation":
+            config["testFolder"]="file:/"+directory.as_posix()
         if scene.startswith("history"):
             config["historyFixture"]=history_fixture()
             config["testFolder"]="file:/"+directory.as_posix()

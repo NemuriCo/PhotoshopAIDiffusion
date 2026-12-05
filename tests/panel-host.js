@@ -192,6 +192,61 @@ try {
   }
   require("fs").writeFileSync(config.ready,JSON.stringify(result.rects),"utf8");
   await sleep(2500);
+  if(config.scene==="generation" && bundled("./generation.js").generationSettings){
+    dialog.close();await opened;opened=undefined;
+    const folder=await require("uxp").storage.localFileSystem.getEntryWithUrl(config.testFolder);
+    const file=await folder.createFile("生成设置.psd",{overwrite:false});
+    const original=doc.id;
+    const text=(id,value)=>{el(id).value=value;el(id).dispatchEvent(new Event("input",{bubbles:true}));};
+    const until=async(predicate,reason)=>{
+      for(let n=0;n<60;n++){if(await predicate())return;await sleep(100);}
+      throw Error(reason+" · "+el("status").textContent);
+    };
+    const menu=async(index)=>{await click(el("mode"));await click(el("modeMenu").children[index]);};
+    const metadata=async()=>JSON.parse((await ps.action.batchPlay([{_obj:"get",
+      _target:[{_property:"generatorSettings"},{_ref:"document",_id:doc.id}]}],{}))[0]
+      .generatorSettings?.photoshopAIDiffusionGeneration?.json || "null");
+    const rectangle=async()=>{
+      const [reply]=await ps.action.batchPlay([{_obj:"set",_target:[{_ref:"channel",_property:"selection"}],
+        to:{_obj:"rectangle",top:90,left:120,bottom:280,right:360}}],{});
+      if(reply._obj==="error")throw Error(reply.message);
+      document.dispatchEvent(new Event("pointerenter"));
+      await until(()=>el("modeMenu").children.length>3,"未识别矩形选区");
+    };
+    text("positive","雪后的竹林");text("negative","文字与水印");
+    await menu(1);
+    if(el("positive").value || el("negative").value)throw Error("编辑提示词串入普通文本");
+    text("positive","把积雪换成春雨");text("negative","积雪");
+    await menu(0);
+    if(el("positive").value!=="雪后的竹林")throw Error("切换回来后正向提示词不符");
+    await rectangle();
+    await menu(el("modeMenu").children.length-1);
+    const change=(id,v)=>{el(id).value=v;el(id).dispatchEvent(new Event("change",{bubbles:true}));};
+    change("fillMethod","border");change("contextMethod","entire_image");
+    await until(async()=>{
+      const s=await metadata();
+      return s?.root[1]==="文字与水印" && s.edit[1]==="积雪" && s.state.mode==="custom" &&
+        s.state.fill==="border" && s.state.context==="entire_image";
+    },"未保存生成及重绘设置");
+    await doc.saveAs.psd(file);await doc.closeWithoutSaving();doc=undefined;
+    doc=await ps.app.createDocument({width:64,height:64,fill:"white",name:"文档隔离测试"});
+    document.dispatchEvent(new Event("pointerenter"));
+    await until(()=>el("positive").value==="" && el("negative").value==="","新文档继承了提示词");
+    await doc.closeWithoutSaving();doc=undefined;
+    doc=await ps.app.open(file);document.dispatchEvent(new Event("pointerenter"));
+    await until(()=>el("positive").value==="雪后的竹林","重开文档后普通提示词未恢复");
+    await rectangle();
+    const restored={documentChanged:doc.id!==original,root:[el("positive").value,el("negative").value],
+      fill:el("fillMethod").value,context:el("contextMethod").value,custom:el("customInpaint").style.display};
+    const edit=Array.from(el("modeMenu").children).find(b=>b.children[0]?.getAttribute("src")==="assets/edit-dark.png");
+    if(!edit || edit.disabled)throw Error("编辑模式不可用");
+    await click(el("mode"));await click(edit);
+    restored.edit=[el("positive").value,el("negative").value];
+    if(!restored.documentChanged || restored.root[1]!=="文字与水印" || restored.edit.join()!=="把积雪换成春雨,积雪" ||
+       restored.fill!=="border" || restored.context!=="entire_image" || restored.custom!=="flex")
+      throw Error("重开 PSD 后生成设置不符："+JSON.stringify(restored));
+    result.reopenedGeneration=restored;
+  }
   if(config.scene==="history"){
     dialog.close();await opened;opened=undefined;
     const folder=await require("uxp").storage.localFileSystem.getEntryWithUrl(config.testFolder);
