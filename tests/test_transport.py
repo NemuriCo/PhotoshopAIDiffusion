@@ -49,10 +49,17 @@ class TransportTest(unittest.IsolatedAsyncioTestCase):
                     posted.put_nowait(key)
                     return web.json_response({"prompt_id": key})
                 result_id = "upscaled" if any(n["class_type"] == "ImageUpscaleWithModel" for n in msg["prompt"].values()) else "fixture"
+                graph_output = next((n for n in msg["prompt"].values() if n["class_type"] == "FixtureOutput"), None)
+                output_data = {"images":[{"source":"http","id":result_id}]}
+                if graph_output:
+                    output_data["text"] = [{"name":"颜色", "text":"蓝色", "content-type":"text/plain"}]
+                    output_data["info"] = [{"name":"工作流结果", "batch_mode":"layers", "offset_x":2, "offset_y":3}]
+                    output_data["images"] = ([{"source":"http","id":i} for i in ("fixture","upscaled")]
+                                             if graph_output["inputs"]["images"] else [])
                 async def finish():
                     for event, data in [
                         ("execution_start", {}), ("progress", {"value": 1, "max": 1}),
-                        ("executed", {"output": {"images": [{"source": "http", "id": result_id}]}}),
+                        ("executed", {"node":"out","output":output_data}),
                         ("executing", {"node": None})]:
                         await socket.send_json({"type": event, "data": {"prompt_id": key, **data}})
                 pending.append(asyncio.create_task(finish()))
@@ -84,6 +91,7 @@ class TransportTest(unittest.IsolatedAsyncioTestCase):
                     "CFGGuider", "RandomNoise", "KSamplerSelect", "SamplerCustomAdvanced",
                     "BasicScheduler", "SplitSigmas", "AlignYourStepsScheduler", "RescaleCFG",
                     "ModelSamplingDiscrete", "ETN_NSFWFilter", "ImageBatch", "EmptySD3LatentImage", "LoraLoader", "LoraLoaderModelOnly",
+                    "FixtureOutput", "ETN_KritaCanvas", "ETN_Parameter", "ETN_KritaSelection",
                     "DifferentialDiffusion", "ETN_ApplyMaskToImage", "ETN_AttentionMask", "ETN_BackgroundRegion", "ETN_DefineRegion",
                     "INPAINT_ColorMatch", "INPAINT_ExpandMask", "INPAINT_ShrinkMask", "ImageToMask", "MaskToImage",
                     "SetLatentNoiseMask", "ThresholdMask"]}
@@ -106,10 +114,10 @@ class TransportTest(unittest.IsolatedAsyncioTestCase):
         fixture.router.add_get("/ws", ws)
         fixture.router.add_route("*", "/{path:.*}", endpoint)
         async with TestServer(fixture) as remote:
-            engine = Engine(str(remote.make_url("/")).rstrip("/"))
             directory = TemporaryDirectory(dir=Path(__file__).resolve().parents[1] / ".runtime")
             self.addCleanup(directory.cleanup)
             exchange = Path(directory.name)
+            engine = Engine(str(remote.make_url("/")).rstrip("/"), workflow_folder=exchange/"workflows")
             async with TestClient(TestServer(application(engine, exchange)), headers={"X-Photoshop-AI": "1"}) as client:
                 async with asyncio.timeout(30):
                     rgba = bytes([17, 68, 119, 255, 0, 0, 0, 0])
@@ -134,6 +142,38 @@ class TransportTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(segmentation.status, 200)
                     self.assertEqual(await segmentation.read(), (bytes([255,255,255,255])*2 + bytes([255,0,0,255])*2)*2)
                     self.assertFalse(observed)
+                    graph = {"4":{"class_type":"FixtureOutput","inputs":{"canvas":["1",0],"seed":["1",3],"images":["2",0]}},
+                             "2":{"class_type":"ETN_Parameter","inputs":{"name":"图像","type":"toggle","default":True}},
+                             "1":{"class_type":"ETN_KritaCanvas","inputs":{}}}
+                    saved = await client.post("/workflows",json={"id":"工作流测试","graph":graph})
+                    self.assertEqual(saved.status,200,await saved.text())
+                    entry = await saved.json()
+                    choices = await (await client.get("/workflows")).json()
+                    self.assertEqual(choices,[{"id":entry["id"],"source":"local"}])
+                    selected = await (await client.post("/workflows/describe",json=choices[0])).json()
+                    self.assertEqual(selected["revision"],entry["revision"])
+                    for with_images in [True, False]:
+                        graph_spec = choices[0] | {"revision":entry["revision"], "params":{"图像":with_images}}
+                        header = dict(width=8,height=8,components=3,style="",prompt="",negative="",strength=1,
+                                      seed=42,workflow=graph_spec)
+                        submitted = await client.post("/jobs",data=packet(header,bytes([7,15,33])*64))
+                        self.assertEqual(submitted.status,202,await submitted.text())
+                        path = "/jobs/" + (await submitted.json())["id"]
+                        while (state := await (await client.get(path)).json())["state"] in ("queued","running"):
+                            await asyncio.sleep(.03)
+                        self.assertEqual(state["state"],"done",state)
+                        info = state["workflow"]
+                        self.assertEqual(info["text"]["out"]["text"],"蓝色")
+                        self.assertEqual((info["name"],info["batch_mode"],info["offset"]),("工作流结果","layers",[2,3]))
+                        self.assertEqual(info["images"],[[512,512],[1024,1024]] if with_images else [])
+                        if with_images:
+                            second = await client.get(path + "/pixels?index=1")
+                            self.assertEqual(await second.read(),bytes([15,48,120,255])*1024**2)
+                        else:
+                            self.assertEqual((await client.get(path+"/png")).status,409)
+                        out = next(n for n in observed[-1].values() if n["class_type"] == "FixtureOutput")
+                        self.assertEqual((out["inputs"]["images"],out["inputs"]["seed"]),(with_images,42))
+                    self.assertEqual((await client.delete("/workflows",json=choices[0])).status,204)
                     meta = dict(width=512, height=512, components=3, style="built-in/digital-artwork-xl.json",
                                 prompt="hills", negative="", strength=.5)
                     r = await client.post("/jobs", data=packet(meta, bytes(512*512*3)))

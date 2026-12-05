@@ -52,6 +52,31 @@ def prepare():
     (dst / "util.py").write_text(util.replace("log_dir = _get_log_dir()\n", ""), encoding="utf-8")
     copy2(REF / "LICENSE", dst.parent / "LICENSE")
     prepare_control_presets(src, dst)
+    # Custom parameter discovery is independent of the Krita document and its Qt widgets.
+    custom = (src / "model/custom_workflow.py").read_text(encoding="utf-8")
+    imports = ("import re\nfrom enum import Enum\nfrom typing import Any, NamedTuple\n"
+               "from ..backend.api import InpaintContext\n"
+               "from ..backend.comfy_workflow import ComfyNode, ComfyWorkflow\n"
+               "from ..util import parse_enum, client_logger as log\n\n")
+    (dst / "model/workflow_parameters.py").write_text(
+        imports + custom[custom.index("class ParamKind("):custom.index("ImageGenerator =")], encoding="utf-8")
+    # Custom graphs can end with a text output. The generic image-only fallback would
+    # publish the previous job's images in that case. Keep job-specific output instead.
+    client_path = dst / "backend/comfy_client.py"
+    client = client_path.read_text(encoding="utf-8")
+    terminal = "                    if self._clear_job(job_id):"
+    if client.count(terminal) != 1:
+        raise ValueError("Unexpected pinned ComfyUI completion handler")
+    client_path.write_text(client.replace(terminal, """                    active = self._active_job
+                    if active and active.work.kind.name == "custom" and self._clear_job(job_id):
+                        await self._report(ClientEvent.finished, job_id, 1, images=images, result=result)
+                        continue
+""" + terminal), encoding="utf-8")
+    graph_path = dst / "backend/comfy_workflow.py"
+    graph = graph_path.read_text(encoding="utf-8")
+    graph = graph.replace('if not (version and nodes and links):', 'if not (version and nodes and isinstance(links, list)):')
+    graph = graph.replace('("INT", "FLOAT", "BOOL", "STRING", "COMBO")', '("INT", "FLOAT", "BOOL", "BOOLEAN", "STRING", "COMBO")')
+    graph_path.write_text(graph, encoding="utf-8")
     # The mask calculations are host-independent; their original modules also import Krita.
     document = (src / "document.py").read_text(encoding="utf-8")
     model = (src / "model/model.py").read_text(encoding="utf-8")

@@ -13,6 +13,7 @@ from PyQt5.QtCore import QCoreApplication
 from .engine import Engine, MAX_PIXELS, MAX_UPSCALED_PIXELS, available_upscalers, checkpoint_icon, image_from_pixels, result_pixels
 from .recording import save_frame
 from .animation import keyframes
+from . import custom_workflows
 from .style_editor import describe, update_style
 from .conditioning import MAX_LAYER_BYTES, segmentation_image, split_layers
 from ai_diffusion.style import SamplerPresets, Styles
@@ -60,6 +61,13 @@ def unpack(body):
         raise ValueError("Unknown inpaint mode")
     editing = meta.get("editing", False)
     live = meta.get("live", False)
+    graph = meta.get("workflow")
+    if graph is not None and (
+            not isinstance(graph, dict) or not isinstance(graph.get("id"), str)
+            or not isinstance(graph.get("revision"), str) or graph.get("source", "local") not in ("remote","local")
+            or editing or live or meta.get("upscale") or meta.get("preprocessor") or meta.get("animation_quality")
+            or meta.get("mode", "automatic") != "automatic"):
+        raise ValueError("无效的自定义工作流设置")
     quality = meta.get("animation_quality")
     if quality is not None and (quality not in ("fast", "quality") or live or
             meta.get("upscale") or meta.get("preprocessor") or meta.get("mask") is not None or
@@ -123,13 +131,13 @@ def unpack(body):
         # Inspect IHDR before letting Qt allocate a decoded image.
         if (len(pixels) < 33 or bytes(pixels[:8]) != b"\x89PNG\r\n\x1a\n"
                 or bytes(pixels[12:16]) != b"IHDR" or struct.unpack_from(">II", pixels, 16) != (w, h)
-                or pixels[24] != 8 or c != 0 or (strength == 1 and not (upscale or preprocessor or editing or region)) or meta.get("mask") is not None):
+                or pixels[24] != 8 or c != 0 or (strength == 1 and not (upscale or preprocessor or editing or region or graph)) or meta.get("mask") is not None):
             raise ValueError("Invalid PNG canvas")
     elif meta.get("mask") is not None:
         rect = selection_bounds(meta["mask"], w, h)
         if c not in (3, 4) or len(pixels) != w*h*c + rect.width*rect.height:
             raise ValueError("Invalid canvas or selection mask data")
-    elif strength == 1 and not (upscale or preprocessor or editing or region):
+    elif strength == 1 and not (upscale or preprocessor or editing or region or graph):
         if c or pixels:
             raise ValueError("Generate expects dimensions only")
     elif c not in (3, 4) or len(pixels) != w*h*c:
@@ -168,7 +176,7 @@ def application(engine, exchange=None):
     async def catalog(request):
         await engine.connect()
         initial = Styles.list().default
-        return web.json_response({"styles": engine.styles(), "comfy": engine.url, "queue": True, "generation_modes": True, "live":True, "recording":True, "animation_sampling":True,
+        return web.json_response({"styles": engine.styles(), "comfy": engine.url, "queue": True, "generation_modes": True, "live":True, "recording":True, "animation_sampling":True, "custom_workflows":True,
                                   "recentStyles": settings.recent_styles, "recentStylesCount": settings.recent_styles_count,
                                   "initialStyle": {"id":initial.filename, "name":initial.name,
                                                    "icon":checkpoint_icon(resolve_arch(initial, engine.client.models))},
@@ -268,10 +276,16 @@ def application(engine, exchange=None):
             return web.Response(status=204)
         output = request.match_info.get("output")
         if output:
-            if item.image is None:
+            image = item.image
+            if "index" in request.query:
+                index = int(request.query["index"])
+                if not 0 <= index < len(item.graph_images):
+                    raise ValueError("工作流输出索引无效")
+                image = item.graph_images[index]
+            if image is None:
                 raise web.HTTPConflict(text=item.error or "Result not ready")
             if output == "preview":
-                preview = Image.scale(item.image, item.image.extent.scale_keep_aspect(thumb))
+                preview = Image.scale(image, image.extent.scale_keep_aspect(thumb))
                 return web.Response(body=bytes(preview.to_bytes()), content_type="image/png")
             if output == "live-preview":
                 return web.Response(body=bytes((item.live_preview or item.image).to_bytes()), content_type="image/png")
@@ -285,11 +299,14 @@ def application(engine, exchange=None):
                 return web.Response(body=bytes(canvas.to_bytes()),content_type="image/png")
             if output == "png":
                 from PyQt5.QtGui import QColorSpace
-                image = Image.copy(item.image)
+                image = Image.copy(image)
                 image._qimage.setColorSpace(QColorSpace(QColorSpace.SRgb))
                 return web.Response(body=bytes(image.to_bytes()), content_type="image/png")
-            return web.Response(body=result_pixels(item.image), content_type="application/octet-stream")
-        return web.json_response({"state": item.state, "progress": item.progress, "error": item.error})
+            return web.Response(body=result_pixels(image), content_type="application/octet-stream")
+        status = {"state": item.state, "progress": item.progress, "error": item.error}
+        if item.graph_info is not None:
+            status["workflow"] = item.graph_info | {"images": [list(image.extent) for image in item.graph_images]}
+        return web.json_response(status)
 
     async def record(request):
         job = engine.jobs.get(request.match_info["id"])
@@ -317,6 +334,33 @@ def application(engine, exchange=None):
     async def animation_keys(request):
         return web.json_response(await asyncio.to_thread(keyframes, exchange, await request.json()))
 
+    async def workflows(request):
+        library = engine.workflows
+        if request.method == "GET":
+            return web.json_response(library.list())
+        payload = await request.json()
+        if not isinstance(payload, dict):
+            raise ValueError("需要工作流设置")
+        name = payload.get("id")
+        if not isinstance(name, str):
+            raise ValueError("需要工作流名称")
+        if request.method == "DELETE":
+            if payload.get("source", "local") != "local":
+                raise ValueError("只能删除已保存到本地的工作流")
+            library.remove(name)
+            return web.Response(status=204)
+        await engine.connect()
+        importing = request.path == "/workflows"
+        source = payload.get("graph") if importing else library.read(name, payload.get("source", "local"))
+        graph = custom_workflows.import_graph(source, engine.client.models.node_inputs)
+        metadata = custom_workflows.describe(graph)
+        if importing:
+            overwrite = payload.get("overwrite", False)
+            if type(overwrite) is not bool:
+                raise ValueError("覆盖选项无效")
+            name = library.save(name, source, overwrite)
+        return web.json_response(metadata | {"id": name, "graph": graph.root})
+
     async def layer_preview(request):
         width,height,components = (int(request.query[k]) for k in ("w","h","c"))
         if min(width,height)<1 or width*height>MAX_PIXELS or components not in (3,4):
@@ -331,6 +375,10 @@ def application(engine, exchange=None):
 
     app.router.add_post("/animation/preview", layer_preview)
     app.router.add_post("/animation/keyframes", animation_keys)
+    app.router.add_get("/workflows", workflows)
+    app.router.add_post("/workflows", workflows)
+    app.router.add_delete("/workflows", workflows)
+    app.router.add_post("/workflows/describe", workflows)
     app.router.add_post("/jobs/{id}/record", record)
     app.router.add_post("/context", context)
     app.router.add_get("/health", health)

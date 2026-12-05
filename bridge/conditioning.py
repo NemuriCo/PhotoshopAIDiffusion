@@ -56,7 +56,13 @@ def split_layers(meta, payload):
         w, h, channels = (item.get(k) for k in ("width", "height", "components"))
         if any(type(v) is not int for v in (w, h, channels)) or min(w, h) < 1 or w*h > 8*1024**2:
             raise ValueError("Invalid layer dimensions")
-        if item.get("kind") == "region":
+        if meta.get("workflow") is not None:
+            kind = item.get("kind")
+            if (kind not in ("image_layer", "mask_layer") or not isinstance(item.get("name"), str)
+                    or channels not in ((1,) if kind == "mask_layer" else (3,4))
+                    or (w, h) != (meta["width"], meta["height"])):
+                raise ValueError("自定义工作流图层必须与原画布的尺寸和参数类型匹配")
+        elif item.get("kind") == "region":
             weight = item.get("weight", 1)
             if (channels != 1 or not isinstance(item.get("prompt"), str)
                     or type(weight) not in (float, int) or not 0 <= weight <= 1):

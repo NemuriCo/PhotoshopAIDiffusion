@@ -44,6 +44,7 @@ def main(widths):
     from ai_diffusion.ui.upscale import UpscaleWidget
     from ai_diffusion.ui.live import LiveWidget
     from ai_diffusion.ui.animation import AnimationWidget
+    from ai_diffusion.ui.custom_workflow import CustomWorkflowWidget
     import krita
 
     settings.auto_update = False
@@ -68,6 +69,7 @@ def main(widths):
         upscale = UpscaleWidget()
         live = LiveWidget()
         animation = AnimationWidget()
+        custom_graph = CustomWorkflowWidget()
         doc = krita.Krita.instance().openDocument("ui-review.kra")
         doc.resizeImage(0,0,512,512)
         model: DocumentModel = root.model_for_active_document()
@@ -138,6 +140,47 @@ def main(widths):
                 if not animation.grab().save(str(PREVIEW / f"{scene}-{width}.png")):
                     raise OSError("Writing original animation screenshot failed")
         animation.hide()
+        model.workspace = Workspace.custom
+        custom_graph.model = model
+        example = PREVIEW / "workflow-custom.json"
+        shutil.copyfile(REF / "tests/data/workflow-custom.json", example)
+        root.workflows._process_file(example)
+        model.custom.workflow_id = example.stem
+        custom_graph.show()
+        qt.processEvents()
+        params = custom_graph._params_widget
+        if not params or custom_graph._workflow_select.currentText() != example.stem:
+            raise ValueError("Original custom workflow or parameter form did not load")
+        original_values = dict(params.value)
+        steps = params._widgets["2. Detail/2. Steps"]
+        steps._widget.stepBy(2)
+        qt.processEvents()
+        if steps.value != 14 or model.custom.params["2. Detail/2. Steps"] != 14:
+            raise ValueError("Original custom workflow input did not update")
+        params._reset_button.click()
+        qt.processEvents()
+        if params.value != original_values:
+            raise ValueError("Original custom workflow reset did not restore parameter defaults")
+        fields = {"workspace":custom_graph._workspace_select, "workflow":custom_graph._workflow_select,
+                  "importWorkflow":custom_graph._import_workflow_button, "saveWorkflow":custom_graph._save_workflow_button,
+                  "deleteWorkflow":custom_graph._delete_workflow_button, "openComfy":custom_graph._open_webui_button,
+                  "graphSettings":custom_graph._open_settings_button, "generate":custom_graph._generate_button,
+                  "mode":custom_graph._mode_button, "queueToggle":custom_graph._queue_button, "progress":custom_graph._progress_bar}
+        (PREVIEW / "graph.json").write_text(json.dumps({
+            "workflow":example.stem, "params":original_values, "actions":[a.text() for a in custom_graph._generate_menu.actions()],
+            "tooltips":{k:v.toolTip() for k,v in fields.items() if v.toolTip()},
+        }, ensure_ascii=False, indent=2),"utf-8")
+        for width in widths:
+            custom_graph.resize(width,380)
+            qt.processEvents()
+            boxes = {}
+            for key, control in fields.items():
+                pos = control.mapTo(custom_graph,QPoint())
+                boxes[key] = [pos.x(),pos.y(),control.width(),control.height()]
+            (PREVIEW / f"graph-geometry-{custom_graph.width()}.json").write_text(json.dumps(boxes),"utf-8")
+            if not custom_graph.grab().save(str(PREVIEW / f"graph-{width}.png")):
+                raise OSError("Writing original custom workflow screenshot failed")
+        custom_graph.hide()
         model.workspace = Workspace.generation
         model.strength = .67
         amounts = []

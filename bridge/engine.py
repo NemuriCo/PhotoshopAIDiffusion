@@ -1,14 +1,16 @@
 import asyncio
 from contextlib import suppress
 from dataclasses import dataclass, field
+from pathlib import Path
 from time import monotonic
 
 from PyQt5.QtCore import QByteArray, Qt
 from PyQt5.QtGui import QBrush, QColor, QImage, QPainter
 from ai_diffusion.backend.api import ConditioningInput, ControlInput, FillMode, InpaintMode, InpaintParams, UpscaleInput, WorkflowKind
 from ai_diffusion.backend.resources import ControlMode, UpscalerName
-from ai_diffusion.backend.client import ClientEvent, MissingResources, loras_to_upload, resolve_arch
-from ai_diffusion.backend.comfy_client import ComfyClient
+from ai_diffusion.backend.client import (ClientEvent, JobInfoOutput, MissingResources, SharedWorkflow, TextOutput,
+                                         loras_to_upload, resolve_arch)
+from ai_diffusion.backend.comfy_client import ComfyClient, _extract_job_info_output, _extract_text_output
 from ai_diffusion.backend import workflow
 from ai_diffusion.files import File, FileCollection, FileFormat, FileLibrary
 from ai_diffusion.image import Bounds, Extent, Image, Mask
@@ -17,6 +19,7 @@ from ai_diffusion.style import Styles
 from ai_diffusion.model.selection import calc_selection_pre_process, get_selection_modifiers
 from ai_diffusion.text import extract_layers
 from .conditioning import build_conditioning, control_catalog, layer_mask, split_layers
+from .custom_workflows import WorkflowLibrary, import_graph, prepare_graph
 
 
 MAX_PIXELS = 8 * 1024 * 1024
@@ -178,6 +181,17 @@ class PhotoshopComfyClient(ComfyClient):
         if missing:
             raise ValueError("LoRAs missing on the server: " + ", ".join(missing))
 
+    async def graph_history(self, key):
+        record = (await self._get("history/" + key)).get(key, {})
+        images, metadata = [], []
+        for node, output in record.get("outputs", {}).items():
+            event = {"data":{"node":node, "output":output}}
+            images.extend(await self._transfer_result_images(event))
+            for extract in (_extract_text_output, _extract_job_info_output):
+                if message := extract(key, event):
+                    metadata.append(message.result)
+        return images, metadata
+
     async def _post(self, op, data):
         if op == "prompt":
             missing = sorted({node["class_type"] for node in data["prompt"].values()
@@ -201,15 +215,28 @@ class Job:
     live_canvas: Image | None = None
     live_preview: Image | None = None
     recorded_frame: tuple[tuple, dict] | None = None
+    graph_info: dict | None = None
+    graph_images: list[Image] = field(default_factory=list)
     touched: float = field(default_factory=monotonic)
 
     def fail(self, message):
         self.state, self.error, self.image = "error", message, None
         self.live_canvas = None
 
+    def graph_output(self, output):
+        if self.graph_info is None:
+            return
+        if isinstance(output, TextOutput):
+            self.graph_info["text"][output.key] = output._asdict()
+        elif isinstance(output, JobInfoOutput):
+            self.graph_info.update(offset=list(output.offset), resize_canvas=output.resize_canvas,
+                                   batch_mode=output.batch_mode.name)
+            if output.name:
+                self.graph_info["name"] = output.name
+
 
 class Engine:
-    def __init__(self, url):
+    def __init__(self, url, workflow_folder=None):
         self.url = url
         self.client = None
         self.listener = None
@@ -217,12 +244,14 @@ class Engine:
         self.lock = asyncio.Lock()
         self.files = FileLibrary(FileCollection(), FileCollection())
         self.jobs: dict[str, Job] = {}
+        self.workflows = WorkflowLibrary(workflow_folder or Path(__file__).resolve().parents[1] / ".runtime/data/workflows", {})
 
     async def connect(self):
         async with self.lock:
             if self.client and self.connected.is_set():
                 return
             await self.close()
+            self.workflows.published.clear()
             client = PhotoshopComfyClient(self.url)
             # Gate by the selected graph's resources. Optional modes have independent needs.
             settings.check_server_resources = False
@@ -285,12 +314,13 @@ class Engine:
         style = Styles.list().find(meta["style"])
         prompt_style = style
         upscale = meta.get("upscale")
+        spec = meta.get("workflow")
         editing = meta.get("editing", False)
         if editing and style and not resolve_arch(style, client.models).supports_edit:
             style = Styles.list().find(style.linked_edit_style) if style.linked_edit_style else None
             if style is None or not resolve_arch(style, client.models).supports_edit:
                 raise ValueError("所选风格没有可用的关联编辑风格")
-        if not meta.get("preprocessor") and (not upscale or upscale["refine"]) and (
+        if not spec and not meta.get("preprocessor") and (not upscale or upscale["refine"]) and (
                 not style or style.preferred_checkpoint(client.models.checkpoints) == "not-found"):
             raise ValueError("Style checkpoint is unavailable")
         w, h, c = meta["width"], meta["height"], meta["components"]
@@ -298,7 +328,7 @@ class Engine:
         if layers and upscale and not (upscale["refine"] and upscale["use_prompt"]):
             raise ValueError("Layer conditioning requires tiled refinement with prompts")
         named = {}
-        conditioning = build_conditioning(meta, layers, client, resolve_arch(style, client.models), named) if layers else None
+        conditioning = build_conditioning(meta, layers, client, resolve_arch(style, client.models), named) if layers and not spec else None
         references = {}
         if conditioning is not None and not upscale:
             conditioning.edit_reference = editing or resolve_arch(style, client.models).is_edit
@@ -320,7 +350,9 @@ class Engine:
         region_size = None
         if selection := meta.get("mask"):
             bounds = Bounds(*selection)
-            mask = Mask(bounds, QByteArray(bytes(data[canvas_size:])))
+            coverage = bytes(data[canvas_size:])
+            if not (spec and bounds == Bounds(0,0,w,h) and coverage.count(255) == len(coverage)):
+                mask = Mask(bounds, QByteArray(coverage))
         elif region := meta.get("live_region"):
             item = next(((part,payload) for part,payload in layers if part["kind"]=="region" and part["layer"]==region),None)
             if item is None:
@@ -330,7 +362,22 @@ class Engine:
             mask = alpha.to_mask(Bounds(0,0,w,h))
             region_size = bounds.extent
         works = []
-        if meta.get("preprocessor"):
+        if spec:
+            graph = import_graph(self.workflows.read(spec["id"], spec.get("source", "local")), client.models.node_inputs)
+            bindings = {}
+            for item, payload in layers:
+                kind = item["kind"]
+                if kind == "mask_layer":
+                    _, layer = layer_mask(item | {"x":0,"y":0,"weight":1}, payload, Extent(w,h))
+                elif item.get("encoding") == "png":
+                    layer = Image.from_bytes(payload, "PNG")
+                else:
+                    layer = image_from_pixels(payload,w,h,item["components"])
+                bindings.setdefault((item["name"], kind), []).append(layer)
+            for offset in range(meta.get("batches",1)):
+                works.append(prepare_graph(graph, spec, meta, image, mask, bindings.copy(), client.models, seed+offset))
+            extent = works[0].extent.target
+        elif meta.get("preprocessor"):
             extent = Extent(w, h)
             bounds = None
             if meta.get("selection"):
@@ -368,6 +415,9 @@ class Engine:
             key = await client.enqueue(work, front=meta.get("front", False))
             self.jobs[key] = Job(*extent, seed=work.sampling.seed if work.sampling else None, document=document,
                                  live_canvas=live_canvas, is_live=bool(meta.get("live")))
+            if spec:
+                self.jobs[key].graph_info = dict(name=spec["id"], offset=list(work.inpaint.target_bounds.offset),
+                                                 resize_canvas=False, batch_mode="default", text={})
             keys.append(key)
         return keys
 
@@ -391,6 +441,8 @@ class Engine:
                 elif msg.event == ClientEvent.disconnected:
                     self.connected.clear()
                     self.fail_pending("ComfyUI WebSocket disconnected")
+                elif msg.event == ClientEvent.published and isinstance(msg.result, SharedWorkflow):
+                    self.workflows.published[msg.result.publisher] = msg.result.workflow
                 elif job := self.jobs.get(msg.job_id):
                     if job.state not in ("queued", "running"):
                         continue
@@ -398,8 +450,27 @@ class Engine:
                         job.state, job.progress = "running", min(1, max(0, msg.progress))
                     elif msg.event in (ClientEvent.error, ClientEvent.interrupted):
                         job.fail(msg.error or "Generation interrupted")
+                    elif msg.event == ClientEvent.output and job.graph_info is not None:
+                        job.graph_output(msg.result)
                     elif msg.event == ClientEvent.finished:
-                        if not msg.images or msg.images[0].extent != Extent(job.width, job.height):
+                        if job.graph_info is not None:
+                            job.graph_images = list(msg.images or [])
+                            if not job.graph_images and not job.graph_info["text"]:
+                                try:
+                                    job.graph_images, metadata = await client.graph_history(msg.job_id)
+                                    for output in metadata:
+                                        job.graph_output(output)
+                                except Exception as exc:
+                                    job.fail(str(exc))
+                                    continue
+                            if job.graph_images:
+                                job.image = job.graph_images[0]
+                                job.width, job.height = job.image.extent
+                            elif not job.graph_info["text"]:
+                                job.fail("工作流没有返回图像或文本")
+                                continue
+                            job.state, job.progress = "done", 1
+                        elif not msg.images or msg.images[0].extent != Extent(job.width, job.height):
                             job.fail("ComfyUI returned an unexpected image size")
                         else:
                             job.state, job.progress, job.image = "done", 1, msg.images[0]
@@ -428,14 +499,15 @@ class Engine:
         total = 0
         for key, job in reversed(list(self.jobs.items())):
             if job.image is not None:
-                size = job.image.size + (job.live_preview.size if job.live_preview else 0)
+                size = (sum(i.size for i in job.graph_images) if job.graph_images else job.image.size)
+                size += job.live_preview.size if job.live_preview else 0
                 if total and total + size > settings.history_size * 1024**2:
                     del self.jobs[key]
                 else:
                     total += size
         for key, job in list(self.jobs.items()):
             age = monotonic() - job.touched
-            if job.state in ("error", "cancelled") and age > 300:
+            if (job.state in ("error", "cancelled") or (job.state == "done" and job.image is None)) and age > 300:
                 del self.jobs[key]
             elif job.state == "running" and age > 1800:
                 job.fail("Timed out waiting for ComfyUI")
