@@ -6,9 +6,11 @@
 
 在工程根目录双击 `install-ccx.cmd`。它校验与工程版本匹配的 CCX，调用本机已有的 Adobe Unified Plugin Installer Agent（UPIA）安装或更新，再查询 Photoshop 2023 的注册列表。双击运行会保留窗口，按键后关闭。仅查询注册情况可在 PowerShell 执行 `.\install-ccx.cmd --verify-only`。[Adobe 命令行安装说明](https://helpx.adobe.com/creative-cloud/apps/integration-with-other-apps/manage-plugins/install-plugins-using-upia-tool.html)
 
-本机 Photoshop 24.7 已由用户安装并打开 0.1.0 面板，Photoshop UXP 日志确认插件已启用。当前更新包位于 `dist/packages/PhotoshopAIDiffusion-0.12.8.ccx`。可沿用安装 0.1.0 时成功的方式更新。若 UPIA 返回 `-631`，安装器缺少登录会话。[Adobe 错误码说明](https://helpx.adobe.com/uk/creative-cloud/apps/troubleshoot/plugin-installation-issues/plugin-installation-errors-using-exman-or-upia.html)
+本机 Photoshop 24.7 已由用户安装并打开 0.1.0 面板，Photoshop UXP 日志确认插件已启用。当前更新包位于 `dist/packages/PhotoshopAIDiffusion-0.12.9.ccx`。可沿用安装 0.1.0 时成功的方式更新。若 UPIA 返回 `-631`，安装器缺少登录会话。[Adobe 错误码说明](https://helpx.adobe.com/uk/creative-cloud/apps/troubleshoot/plugin-installation-issues/plugin-installation-errors-using-exman-or-upia.html)
 
 更新后重新打开 Photoshop 2023，在「增效工具／插件」菜单选择 **Photoshop AI Diffusion → AI 图像生成**（英文标签 **AI Image Generation**）。
+
+0.12.9 支持在大画布上按活动图层区域读取像素。已在 Photoshop 24.7 用 4096 × 2304 文档核对局部蒙版与图层回写。整图读取和 PNG 兼容模式保留 8 Mi 像素上限。本版另在 RTX 4070 Ti 完成一次 512 × 512 文生图，监测到的最低空闲显存为 2,058 MiB。本版实际生成图 · 大画布验收 · 与原版界面对照
 
 0.12.8 支持「仅生成激活图层区域（使用图层透明度作为遮罩）」。强度 100% 时显示「生成 区域」，降低强度后显示「优化 区域」。若画布已有选区，则优先使用选区。区域开关、选用的风格和生成强度会随 PSD 保存。此功能需要同时加载本版插件和项目 Bridge。生成区域 · 优化区域
 

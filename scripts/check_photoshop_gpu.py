@@ -43,13 +43,13 @@ def graph_fixture(mode):
             "3":output | {"inputs":output["inputs"] | {"images":["2",0]}}}
 
 
-def free_vram():
-    line=subprocess.check_output(["nvidia-smi","-i","0","--query-gpu=memory.free","--format=csv,noheader,nounits"],
+def gpu_value(field):
+    line=subprocess.check_output(["nvidia-smi","-i","0","--query-gpu="+field,"--format=csv,noheader,nounits"],
                                  creationflags=subprocess.CREATE_NO_WINDOW,text=True,timeout=5)
-    return int(line.strip())
+    return line.strip()
 
 
-def launch(directory,mode,size,archive,digest,prepare_only):
+def launch(directory,mode,size,archive,digest,prepare_only,canvas):
     if mode in ("fill","expand","refine-region") or mode in REGION_MODES:
         image=make_input(directory,ROOT,mode)
     else:
@@ -60,7 +60,7 @@ def launch(directory,mode,size,archive,digest,prepare_only):
     if mode=="regions":
         make_region_layers(directory)
     if not image.save(str(directory/"input.png")):raise IOError("无法写入测试源图")
-    config={"folder":"file:/"+directory.as_posix(),"dir":directory.as_posix(),"archive":digest,"mode":mode,"style":STYLE,"model":MODEL,"prepareOnly":prepare_only}
+    config={"folder":"file:/"+directory.as_posix(),"dir":directory.as_posix(),"archive":digest,"mode":mode,"style":STYLE,"model":MODEL,"prepareOnly":prepare_only,"canvas":canvas}
     if mode in GRAPH_MODES:
         config.update(graph=graph_fixture(mode),graphId=GRAPH_ID,exchange="file:/"+(ROOT/".runtime/exchange").as_posix())
     with ZipFile(archive) as z:
@@ -77,22 +77,31 @@ def launch(directory,mode,size,archive,digest,prepare_only):
     subprocess.Popen([r"C:\Program Files\Adobe\Adobe Photoshop 2023\Photoshop.exe",str(script)],cwd=ROOT,creationflags=subprocess.CREATE_NO_WINDOW)
 
 
-async def run(mode,prepare_only=False):
+async def run(mode,prepare_only=False,large_canvas=False):
+    if large_canvas and (mode not in REGION_MODES or not prepare_only):
+        raise ValueError("大画布验收仅用于区域任务的提交前检查")
+    canvas=(4096,2304) if large_canvas else None
     if mode in REGION_MODES:
         from aiohttp.test_utils import TestServer
         sys.path.insert(0,str(ROOT))
         from bridge.server import Engine, application
         engine=Engine(COMFY)
         async with TestServer(application(engine),host="127.0.0.1") as server:
-            return await check(mode,prepare_only,str(server.make_url("")).rstrip("/"),engine)
+            return await check(mode,prepare_only,str(server.make_url("")).rstrip("/"),engine,canvas)
     return await check(mode,prepare_only,BRIDGE)
 
 
-async def check(mode,prepare_only,bridge,engine=None):
+async def check(mode,prepare_only,bridge,engine=None,canvas=None):
     masked=mode in ("fill","expand","refine-region")
     graph_job=mode in GRAPH_MODES
     # Leave room for other applications, using the observed cold-start peaks of these presets.
     required=0 if mode=="regions" else 2816 if graph_job else 7168 if mode=="upscale" else 8192
+    # The archived 512 px Digital Artwork generation used at most 5,972 MiB
+    # between samples on the 4070 Ti. Retain another 1,324 MiB for this run.
+    stop_free=2048
+    if mode=="generate" and gpu_value("name")=="NVIDIA GeForce RTX 4070 Ti":
+        required=7296
+        stop_free=1280
     size=128 if mode=="upscale" else 512
     version=json.loads((ROOT/"plugin/manifest.json").read_bytes())["version"]
     archive=ROOT/"dist/packages"/f"PhotoshopAIDiffusion-{version}.ccx"
@@ -101,14 +110,14 @@ async def check(mode,prepare_only,bridge,engine=None):
     directory=Path(tempfile.mkdtemp(prefix="gpu-"+mode+"-",dir=runtime))
     print(directory,flush=True)
     digest=hashlib.sha256(archive.read_bytes()).hexdigest()
-    log={"mode":mode,"archive":digest,"requiredFreeMiB":required,"stopFreeMiB":2048,"submitted":False,"samples":[]}
+    log={"mode":mode,"archive":digest,"requiredFreeMiB":required,"stopFreeMiB":stop_free,"submitted":False,"samples":[]}
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=35)) as http:
         async def json_get(url):
             async with http.get(url,headers=HEADERS) as res:
                 res.raise_for_status()
                 return await res.json()
         async def sample():
-            free=await asyncio.to_thread(free_vram)
+            free=int(await asyncio.to_thread(gpu_value,"memory.free"))
             log["samples"].append([round(time.monotonic()-started,2),free])
             return free
         async def guard():
@@ -123,11 +132,11 @@ async def check(mode,prepare_only,bridge,engine=None):
                 async with http.post(bridge+"/jobs/"+own+"/cancel",headers=HEADERS) as res:log["cancelRequested"]=await res.json()
         try:
             if not prepare_only and mode!="regions":await guard()
-            launch(directory,mode,size,archive,digest,prepare_only)
+            launch(directory,mode,size,archive,digest,prepare_only,canvas)
             processed=set()
             last_sample=0
             while time.monotonic()-started<295 and not (directory/"host.json").exists():
-                if time.monotonic()-last_sample>=.65:
+                if time.monotonic()-last_sample>=(.25 if own else .65):
                     free=await sample()
                     last_sample=time.monotonic()
                     if own and free<log["stopFreeMiB"] and not log.get("cancelRequested"):await cancel_running()
@@ -153,7 +162,7 @@ async def check(mode,prepare_only,bridge,engine=None):
                                 if (meta["strength"]<1)!=(mode=="refine-region"):raise ValueError("局部优化强度不符")
                                 log["selection"]=check_packet(directory,meta,body,n,log["plan"])
                             elif mode in REGION_MODES:
-                                log["regionWorkflow"]=await check_generation_region(engine,body,directory,log["plan"],mode)
+                                log["regionWorkflow"]=await check_generation_region(engine,body,directory,log["plan"],mode,canvas or (size,size))
                             elif (meta["width"],meta["height"])!=(size,size):raise ValueError("提交尺寸不符")
                             if mode=="upscale":
                                 if meta["upscale"]["model"]!=MODEL or meta["upscale"]["refine"] or meta["upscale"]["factor"]!=4:raise ValueError("放大参数不符")
@@ -171,7 +180,10 @@ async def check(mode,prepare_only,bridge,engine=None):
                                 if masked:
                                     log["workflow"]=await compile_packet(body,COMFY)
                                     sample_patch=make_writeback_sample(directory,log["selection"]["target"])
-                                if mode in REGION_MODES:sample_patch=make_writeback_sample(directory,log["plan"])
+                                if mode in REGION_MODES:
+                                    dx,dy=(canvas[0]-size,canvas[1]-size) if canvas else (0,0)
+                                    sample_bounds={k:v-(dx if k in ("left","right") else dy) for k,v in log["plan"].items()}
+                                    sample_patch=make_writeback_sample(directory,sample_bounds)
                                 log["prepared"]=True
                                 raise ValueError("已完成提交前校验")
                             await guard()
@@ -209,7 +221,7 @@ async def check(mode,prepare_only,bridge,engine=None):
             log["host"]=json.loads((directory/"host.json").read_bytes())
             if prepare_only and log.get("prepared") and log["host"].get("prepared") and not log["host"].get("error"):
                 if masked:log["sampleWriteback"]=check_layer(directory,sample_patch,log["selection"]["target"])
-                if mode in REGION_MODES:log["sampleWriteback"]=check_layer(directory,sample_patch,log["plan"],"before.png")
+                if mode in REGION_MODES:log["sampleWriteback"]=check_layer(directory,sample_patch,sample_bounds,"before.png")
                 return
             if not log["host"]["passed"]:raise ValueError(log["host"]["error"])
             if mode=="regions":
@@ -293,5 +305,6 @@ if __name__=="__main__":
     parser=argparse.ArgumentParser()
     parser.add_argument("mode",choices=["upscale","generate","fill","expand","refine-region","regions",*REGION_MODES,*GRAPH_MODES])
     parser.add_argument("--prepare-only",action="store_true",help="验证提交数据；有选区时编译工作流并检查样本回写，全程不提交推理")
+    parser.add_argument("--large-canvas",action="store_true",help="在 4096 × 2304 测试画布右下角验证区域采集与回写")
     args=parser.parse_args()
-    asyncio.run(run(args.mode,args.prepare_only))
+    asyncio.run(run(args.mode,args.prepare_only,args.large_canvas))

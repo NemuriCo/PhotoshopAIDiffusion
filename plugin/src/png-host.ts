@@ -1,4 +1,4 @@
-import { Bounds, Capture, frameBounds, Host, Layer } from "./host.js";
+import { Bounds, Capture, checkCaptureArea, frameBounds, Host, Layer } from "./host.js";
 
 export type Entry = {
   read(options: { format: symbol }): Promise<ArrayBuffer>;
@@ -58,12 +58,14 @@ async function temporary<T>(fn: (file: Entry, binary: symbol) => Promise<T>, dir
 export async function capturePng(host: PngHost, read: boolean, layerOnly: boolean, wholeCanvas = false,
   regionContext?: (frame:Capture)=>Promise<Bounds|undefined>) {
   const { frame, selected } = await frameBounds(host, wholeCanvas);
+  checkCaptureArea(frame);
   if (selected || (read && layerOnly)) throw new Error("PNG mode requires the composite canvas without a selection / PNG 兼容模式需要无选区的合成画布");
   const doc = host.app.activeDocument;
   if (doc.colorProfileName !== "sRGB IEC61966-2.1" || doc.bitsPerChannel !== host.constants.BitsPerChannelType.EIGHT) {
     throw new Error("PNG mode requires an 8-bit sRGB document / PNG 兼容模式需要 8 位 sRGB 文档");
   }
   const area=regionContext ? await regionContext(frame) : undefined;
+  if (area) checkCaptureArea(frame, area);
   if (area) Object.assign(frame,{context:area,area,width:area.right-area.left,height:area.bottom-area.top});
   if (read || area) {
     frame.pixels = await temporary(async (file, binary) => {
@@ -83,6 +85,7 @@ export async function capturePng(host: PngHost, read: boolean, layerOnly: boolea
 }
 
 export async function readLayerPng(host: PngHost, frame: Capture, layerId: number, indices: number[], area: Bounds) {
+  checkCaptureArea(frame, {left:0,top:0,right:frame.docWidth,bottom:frame.docHeight});
   return temporary(async (file, binary) => {
     await host.core.executeAsModal(async () => {
       const doc = host.app.activeDocument;

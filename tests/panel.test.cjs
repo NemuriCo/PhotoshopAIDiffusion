@@ -590,7 +590,7 @@ test("PNG capture isolates nested layers in a copy and cleans up after export fa
   const folder = {nativePath:"exchange",createFile:async () => file};
   const storage = {formats:{binary:Symbol()},localFileSystem:{getFolder:async () => folder}};
   const exports = {};
-  runInNewContext(readFileSync("dist/plugin/png-host.js","utf8"), {exports,require:id=>id==="uxp"?{storage}:{}});
+  runInNewContext(readFileSync("dist/plugin/png-host.js","utf8"), {exports,require:id=>id==="uxp"?{storage}:require("../dist/plugin/"+id)});
   await exports.chooseExchange("exchange");
   const area = {left:1,top:2,right:5,bottom:7};
   const layers = [{id:1,visible:true},{id:2,visible:false,kind:"group",

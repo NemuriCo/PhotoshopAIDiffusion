@@ -1,4 +1,4 @@
-import {capture,Capture,frameBounds} from "./host.js";
+import {capture,Capture,checkCaptureArea,frameBounds} from "./host.js";
 import {animationLayers} from "./animation.js";
 import {capturePng,Entry,Folder,PngHost,pngLayerImporter,readLayerPng,writePng} from "./png-host.js";
 import {timeline,importTimelineFrames} from "./recording.js";
@@ -26,6 +26,7 @@ export function packPixels(meta:object,frame:Capture,parts:Part[],graph?:Uint8Ar
 export async function captureGraph(host:PngHost,native:boolean,directory:()=>Promise<Folder>,api:Api,
     spec:GraphRequest,params:Param[],selection:boolean,settings:Record<string,unknown>,embedded?:object) {
   const {frame:whole,doc}=await frameBounds(host,true);
+  checkCaptureArea(whole);
   if(!native)await directory();
   const frame=native?await capture(host,true,false,async()=>whole.area,!selection):await capturePng(host,true,false,!selection);
   if(frame.id!==whole.id)throw Error("源文档已改变");

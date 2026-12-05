@@ -87,7 +87,7 @@ async def check_control_workflow(body, comfy):
             await pump
 
 
-async def check_generation_region(engine,body,directory,target,mode):
+async def check_generation_region(engine,body,directory,target,mode,canvas=(512,512)):
     from unittest.mock import patch
     from bridge.server import unpack
     from bridge.conditioning import split_layers
@@ -104,9 +104,10 @@ async def check_generation_region(engine,body,directory,target,mode):
     src=QImage(str(directory/"selection.png"))
     alpha=[(x,y) for y in range(src.height()) for x in range(src.width()) if src.pixelColor(x,y).alpha()]
     xs,ys=zip(*alpha)
-    bounds=Bounds(min(xs),min(ys),max(xs)-min(xs)+1,max(ys)-min(ys)+1)
+    dx,dy=canvas[0]-src.width(),canvas[1]-src.height()
+    bounds=Bounds(min(xs)+dx,min(ys)+dy,max(xs)-min(xs)+1,max(ys)-min(ys)+1)
     pad=int(settings.selection_padding / 100 * bounds.extent.average_side)
-    area=Bounds.clamp(Bounds.pad(bounds,pad),Extent(512,512))
+    area=Bounds.clamp(Bounds.pad(bounds,pad),Extent(*canvas))
     if [target["left"],target["top"],target["right"],target["bottom"]]!=[area.x,area.y,area.x+area.width,area.y+area.height]:
         raise ValueError("区域上下文与原版算法不符")
     captured={}
@@ -117,7 +118,7 @@ async def check_generation_region(engine,body,directory,target,mode):
         levels=set()
         for y in range(mask.height()):
             for x in range(mask.width()):
-                expected=src.pixelColor(x+area.x,y+area.y).alpha()
+                expected=src.pixelColor(x+area.x-dx,y+area.y-dy).alpha()
                 if mask.pixelColor(x,y).red()!=expected:
                     raise ValueError(f"区域蒙版的覆盖值有误：{x}, {y}")
                 levels.add(expected)
@@ -134,7 +135,8 @@ async def check_generation_region(engine,body,directory,target,mode):
             raise ValueError(f"工作流区域提示词错误：{positive}")
         captured.update(kind=work.kind.name,mode=work.inpaint.mode.name,nodeCount=graph.node_count,
                         canvasBounds=list(area),pixels=area.area,coverageLevels=len(levels),
-                        positive=positive,checkpoint=work.models.checkpoint)
+                        positive=positive,checkpoint=work.models.checkpoint,
+                        samplingExtent=list(work.images.extent.initial),nodeTypes=sorted(nodes))
         return "region-compile-check"
     await engine.connect()
     with patch.object(engine.client,"enqueue",inspect):

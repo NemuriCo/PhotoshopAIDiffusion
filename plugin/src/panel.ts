@@ -1,4 +1,4 @@
-import { Layer, apply, inverseBounds, MaskPlan, capture, Capture, frameBounds, imagingAPI, openUpscaledPixels, unpackPixels } from "./host.js";
+import { Layer, apply, inverseBounds, MaskPlan, capture, Capture, checkCaptureArea, frameBounds, imagingAPI, openUpscaledPixels, unpackPixels } from "./host.js";
 import { applyPng, capturePng, chooseExchange, chooseHistoryFolder, writePng, openUpscaledPng, PngHost, readLayerPng } from "./png-host.js";
 import {GraphWorkspace, GraphMode, inGraph} from "./graph.js";
 import {DocumentSettings,GraphDocuments} from "./graph-document.js";
@@ -393,6 +393,7 @@ function controls() {
 async function readTargetPreview(id:number,layerId:number,path:number[],group:boolean) {
   const {frame}=await frameBounds(host,true);
   if (frame.id!==id) throw new Error("源文档已改变");
+  checkCaptureArea(frame);
   let siblings=host.app.activeDocument.layers;
   let target:Layer|undefined;
   for (const index of path) {

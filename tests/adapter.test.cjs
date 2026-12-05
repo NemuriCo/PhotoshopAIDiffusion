@@ -24,6 +24,45 @@ test("background replacement inverts feathered coverage in canvas coordinates", 
   assert.deepEqual([...frame.mask],[0,128,255,255,0,0,255,255]);
 });
 
+test("large Photoshop documents budget the actual native crop before reading any image", async () => {
+  const {capture,frameBounds} = require("../dist/plugin/host.js");
+  const {captureGraph} = require("../dist/plugin/graph-host.js");
+  const {capturePng} = require("../dist/plugin/png-host.js");
+  const doc={id:8,width:4096,height:2304};
+  const whole={left:0,top:0,right:doc.width,bottom:doc.height};
+  const region={left:3900,top:2000,right:3916,bottom:2032};
+  const reads=[];
+  let selection;
+  function read(bounds,components) {
+    reads.push(bounds);
+    assert.deepEqual(bounds,region);
+    return {sourceBounds:bounds,imageData:{width:16,height:32,componentSize:8,components,
+      getData:async()=>new Uint8Array(16*32*components).fill(127),dispose(){}}};
+  }
+  const host={app:{documents:[doc],activeDocument:doc},action:{batchPlay:async()=>[{selection}]},
+    imaging:{getPixels:async({sourceBounds})=>read(sourceBounds,4),getSelection:async({sourceBounds})=>read(sourceBounds,1),
+      putPixels(){},createImageDataFromBuffer(){}}};
+  assert.deepEqual((await frameBounds(host)).frame.area,whole);
+  for(const readPixels of [false,true]) await assert.rejects(capture(host,readPixels),/8 Mi/);
+  await assert.rejects(capturePng(host,true,false),/8 Mi/);
+  await assert.rejects(capture(host,true,false,undefined,false,async()=>({...region,right:doc.width+1})),/文档范围/);
+  assert.equal(reads.length,0);
+  const frame=await capture(host,false,false,undefined,false,async()=>region);
+  assert.deepEqual(frame.area,region);
+  assert.equal(frame.pixels.length,16*32*4);
+  selection=whole;
+  await assert.rejects(capture(host,true),/8 Mi/);
+  selection=region;
+  await assert.rejects(captureGraph(host,true),/8 Mi/);
+  assert.equal(reads.length,1);
+  await assert.rejects(capture(host,true,false,async()=>({target:region,context:whole,invert:false})),/8 Mi/);
+  assert.equal(reads.length,2);
+  const masked=await capture(host,true,false,async()=>({target:region,context:region,invert:false}));
+  assert.deepEqual(masked.context,region);
+  assert.equal(masked.mask.length,16*32);
+  assert.equal(reads.length,4);
+});
+
 test("padded layer reads preserve RGB, alpha and canvas coordinates", async () => {
   let disposed = 0;
   const result = await unpackPixels({ sourceBounds: {left: 7, top: 4}, imageData: {

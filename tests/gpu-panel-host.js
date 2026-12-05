@@ -79,6 +79,14 @@ async function verifyGeneration(folder){
       const rgba=new Uint8Array(await file.read({format:uxp.storage.formats.binary}));
       const id=await host.apply(ps,frame,rgba,"选区回写验收");
       if(source.layers.length!==initialLayers+1 || source.activeLayers[0].id!==id)throw Error("回写未创建独立图层");
+      if(config.canvas){
+        const bounds=source.activeLayers[0].bounds;
+        if(bounds.left<plan.left || bounds.top<plan.top || bounds.right>plan.right || bounds.bottom>plan.bottom ||
+            bounds.right<=bounds.left || bounds.bottom<=bounds.top)throw Error("结果层超出右下角预期范围");
+        report.resultBounds=[bounds.left,bounds.top,bounds.right,bounds.bottom];
+        // Export the original 512 px fixture only after validating absolute layer coordinates.
+        await source.crop({left:source.width-512,top:source.height-512,right:source.width,bottom:source.height});
+      }
       await source.saveAs.png(await folder.createFile("photoshop.png",{overwrite:false}),{},true);
       await saveMaskedLayers(source,folder);
       report.sampleLayer=id;
@@ -149,6 +157,8 @@ try{
   opened=dialog.uxpShowModal({title:"真实显卡验收",size:{width:422,height:430}});
   bundled("./entry.js");
   await waitFor(()=>!entry("generate").disabled && entry("style").getAttribute("data-selected-style"),45,"面板未就绪");
+  // Photoshop can refuse document metadata writes while this test dialog is open.
+  dialog.close();await opened;opened=undefined;
   if(graphJob){
     click(entry("workspace"));click(entry("chooseGraph"));
     await waitFor(()=>!entry("generate").disabled && entry("workflow").children.length>0,30,"内嵌工作流未加载");
@@ -179,9 +189,8 @@ try{
     const action=(config.mode==="generate-region"?"生成":"优化")+" 区域";
     await waitFor(()=>entry("generateLabel").textContent===action,4,"区域操作文字不符 "+entry("generateLabel").textContent+" / "+entry("regionMask").getAttribute("aria-pressed"));
     await source.saveAs.png(await folder.createFile("before.png",{overwrite:false}),{},true);
-    report.regionAction={text:action,layer:source.activeLayers[0].id,selected:entry("regionMask").getAttribute("aria-pressed")};
+    report.regionAction={text:action,styleBeforeSave:entry("style").getAttribute("data-selected-style"),layer:source.activeLayers[0].id,selected:entry("regionMask").getAttribute("aria-pressed")};
   }
-  dialog.close();await opened;opened=undefined;
   if(layerRegion){
     const state=()=>ps.action.batchPlay([{_obj:"get",_target:[{_property:"generatorSettings"},{_ref:"document",_id:source.id}]}],{});
     for(let i=0;i<30;i++){
@@ -191,7 +200,9 @@ try{
       await sleep(100);
     }
     const [stored]=await state();
-    if(!JSON.parse(stored.generatorSettings.photoshopAIDiffusionGeneration.json).state.regionOnly)throw Error("开关未写入文档");
+    const saved=stored.generatorSettings?.photoshopAIDiffusionGeneration?.json;
+    if(!saved || !JSON.parse(saved).state.regionOnly)throw Error("开关未写入文档："+entry("status").textContent);
+    report.regionAction.savedSettings=JSON.parse(saved).state;
     const psd=await folder.createFile("当前区域.psd",{overwrite:false});
     await source.saveAs.psd(psd);
     await source.closeWithoutSaving();
@@ -199,6 +210,8 @@ try{
     source=await ps.app.open(psd);
     document.dispatchEvent(new Event("pointerenter"));
     await waitFor(()=>entry("regionMask").getAttribute("aria-pressed")==="true" && entry("regionalPositive").value==="石拱桥",8,"重开 PSD 后区域开关或提示词丢失");
+    await waitFor(()=>entry("style").getAttribute("data-selected-style")===config.style &&
+      Number(entry("strengthNumber").value)===(config.mode==="generate-region"?100:55),8,"未恢复 PSD 的风格与强度");
     const restoredStyle=entry("style").getAttribute("data-selected-style"),restoredStrength=Number(entry("strengthNumber").value);
     if(restoredStyle!==config.style || restoredStrength!==(config.mode==="generate-region"?100:55))
       throw Error("重开后采样设置不符："+restoredStyle+" / "+restoredStrength);
@@ -213,6 +226,16 @@ try{
     const [cleared]=await ps.action.batchPlay([{_obj:"set",_target:[{_ref:"channel",_property:"selection"}],to:{_enum:"ordinal",_value:"none"}}],{});
     if(cleared._obj==="error")throw Error(cleared.message);
     document.dispatchEvent(new Event("pointerenter"));await sleep(250);
+  }
+  if(config.canvas){
+    await source.resizeCanvas(config.canvas[0],config.canvas[1],ps.constants.AnchorPosition.BOTTOMRIGHT);
+    if(source.width!==config.canvas[0] || source.height!==config.canvas[1])throw Error("测试画布尺寸不符");
+    document.dispatchEvent(new Event("pointerenter"));await sleep(400);
+    await waitFor(()=>!entry("generate").disabled && entry("generateLabel").textContent===report.regionAction.text,8,"大画布区域未就绪");
+    let message="";
+    try{await bundled("./host.js").capture(ps,false,false,undefined,true);}catch(error){message=error.message;}
+    if(!message.includes("8 Mi"))throw Error("整图像素预算未生效");
+    report.wholeCanvasGuard=message;
   }
   report.source={id:source.id,width:source.width,height:source.height};
   if(config.mode==="regions")await reviewRegions(folder);

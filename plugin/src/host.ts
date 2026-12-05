@@ -87,6 +87,13 @@ function coordinate(value: unknown) {
   return n;
 }
 
+export function checkCaptureArea(frame: Capture, area = frame.area) {
+  const {left,top,right,bottom} = area;
+  if (![left,top,right,bottom].every(Number.isSafeInteger) || left < 0 || top < 0 || right > frame.docWidth || bottom > frame.docHeight || right <= left || bottom <= top)
+    throw new Error("读取区域超出文档范围");
+  if ((right-left)*(bottom-top) > maxPixels) throw new Error("读取区域超过 8 Mi 像素，请选择较小区域");
+}
+
 export async function frameBounds(host: Host, wholeCanvas = false) {
   if (!host.app.documents.length) throw new Error("Open a Photoshop document / 请打开文档");
   const doc = host.app.activeDocument;
@@ -101,7 +108,7 @@ export async function frameBounds(host: Host, wholeCanvas = false) {
     right: Math.min(doc.width, coordinate(selection.right)), bottom: Math.min(doc.height, coordinate(selection.bottom))
   } : { left: 0, top: 0, right: doc.width, bottom: doc.height };
   const width = area.right - area.left, height = area.bottom - area.top;
-  if (width * height > maxPixels || width < 1 || height < 1) throw new Error("Select an area up to 8 Mi pixels / 请选择较小区域");
+  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1) throw new Error("文档或选区尺寸无效");
   const frame: Capture = { id: doc.id, docWidth: doc.width, docHeight: doc.height, area, width, height, components: 0 };
   return { frame, selected: Boolean(selection), doc };
 }
@@ -129,7 +136,7 @@ export function inverseBounds(frame: Capture): number[] {
 
 function alignMask(frame: Capture, plan: MaskPlan) {
   const a = frame.area, b = plan.target, width = b.right-b.left, height = b.bottom-b.top;
-  if (width < 1 || height < 1 || width*height > maxPixels) throw new Error("重绘选区超过像素上限");
+  checkCaptureArea(frame, b);
   const mask = new Uint8Array(width*height);
   const x = Math.max(a.left,b.left), end = Math.min(a.right,b.right);
   if (end > x) for (let y=Math.max(a.top,b.top);y<Math.min(a.bottom,b.bottom);y++) {
@@ -148,13 +155,17 @@ export async function capture(host: Host, readPixels: boolean, layerOnly = false
   const { frame, selected, doc } = await frameBounds(host, wholeCanvas);
   const area = frame.area;
   if (selected) {
+    checkCaptureArea(frame);
     if (!api.getSelection) throw new Error("This Photoshop build cannot read a selection mask");
     frame.mask = (await unpackPixels(await api.getSelection({ documentID: doc.id, sourceBounds: area }), area, true)).pixels;
     if (frame.width === frame.docWidth && frame.height === frame.docHeight && frame.mask.every(value => value === 255)) {
       delete frame.mask;
     } else if (selectionContext) {
       const plan = await selectionContext(frame);
-      if ("target" in plan) alignMask(frame,plan);
+      if ("target" in plan) {
+        checkCaptureArea(frame, plan.context);
+        alignMask(frame,plan);
+      }
       else frame.context = plan;
     }
   }
@@ -162,8 +173,10 @@ export async function capture(host: Host, readPixels: boolean, layerOnly = false
     const target=await regionContext(frame);
     if (target) Object.assign(frame,{context:target,area:target,width:target.right-target.left,height:target.bottom-target.top});
   }
+  checkCaptureArea(frame);
   if (readPixels || frame.context) {
     const bounds = frame.context || area;
+    if (bounds !== frame.area) checkCaptureArea(frame, bounds);
     const options: Options = { documentID: doc.id, sourceBounds: bounds, colorSpace: "RGB",
       colorProfile: profile, componentSize: 8, applyAlpha: false };
     if (layerOnly) {
