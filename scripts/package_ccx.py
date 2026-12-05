@@ -17,7 +17,7 @@ PACKAGES = ROOT / "dist/packages"
 FILES = {
     "manifest.json", "index.html", "panel.css", "entry.js", "panel.js", "host.js", "prompt.js", "live.js",
     "recording.js", "animation.js", "graph.js", "graph-host.js", "graph-document.js", "png-host.js", "conditioning.js", "zh-cn.json", "LICENSE", "NOTICE.md",
-    "style-editor.js", "style-picker.js", "upscale.js", "queue.js", "generation.js", "history.js", "assets/star.png",
+    "style-editor.js", "style-picker.js", "upscale.js", "queue.js", "generation.js", "history.js", "history-document.js", "assets/star.png",
     *(f"assets/{name}-dark.png" for name in ICONS),
 }
 

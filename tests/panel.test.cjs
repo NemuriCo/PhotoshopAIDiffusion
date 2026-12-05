@@ -45,8 +45,8 @@ function mountPanel(host,fetch,overrides={}) {
   const animation={};
   runInNewContext(readFileSync("dist/plugin/animation.js","utf8"),{document,exports:animation,require:id=>modules[id]});
   modules["./animation.js"]=animation;
-  for(const name of ["graph-document","graph","graph-host","history"]){
-    const module={};runInNewContext(readFileSync("dist/plugin/"+name+".js","utf8"),{document,exports:module,require:id=>modules[id],setTimeout,clearTimeout});
+  for(const name of ["graph-document","graph","graph-host","history","history-document"]){
+    const module={};runInNewContext(readFileSync("dist/plugin/"+name+".js","utf8"),{document,exports:module,require:id=>modules[id],setTimeout,clearTimeout,btoa,atob});
     modules["./"+name+".js"]=module;
   }
   const live = {};
@@ -65,6 +65,31 @@ const catalog = {recording:true,live:true,generation_modes:true,queue:true,recen
     {id: "one", icon:"sd-version-xl", name: "One", sampler: "euler", scheduler: "normal", steps: 10, cfg: 4, controls:{reference:{supported:true}}},
     {id: "two", icon:"sd-version-flux-2", name: "Two", sampler: "dpmpp_2m", scheduler: "karras", steps: 20, cfg: 7, controls:{reference:{supported:true}}}
   ]};
+
+test("document history retains full images within the upstream disk budget and serializes changes",async()=>{
+  const {HistoryDocuments,archivedBody}=require("../dist/plugin/history-document.js");
+  const properties={other:{json:"单独的属性"}};
+  let reject=false;
+  const host={action:{batchPlay:async ([op])=>{
+    if(op._obj==="get")return [{generatorSettings:properties}];
+    if(reject)return [{_obj:"error",message:"写入失败"}];
+    properties[op.property]=op.to;return [{}];
+  }},core:{executeAsModal:async fn=>fn()}};
+  const rows=id=>[{id,name:id,settings:"",preview:"data:image/png;base64,AAAA",state:"done",
+    frame:{id:1,docWidth:4,docHeight:4,width:2,height:2,components:3,area:{left:1,top:1,right:3,bottom:3}}}];
+  const docs=new HistoryDocuments(host),a=rows("a"),b=rows("b"),c=rows("c");
+  await Promise.all([docs.add(a,{0:"AQID"},7),docs.add(b,{0:"BAUG"},7)]);
+  await docs.update(b[0],false);
+  await docs.add(c,{0:"BwgJ"},7);
+  const reopened=new HistoryDocuments(host),read=await reopened.read(2);
+  assert.deepEqual(read.map(r=>[r.id,r.frame.id,!!r.used]),[["b",2,true],["c",2,false]]);
+  assert.deepEqual([...new Uint8Array(archivedBody(reopened.image(read[0]),Uint8Array.of(42).buffer).data)],[4,5,6,42]);
+  reject=true;await assert.rejects(reopened.update(read[0],true),/写入失败/);
+  reject=false;await reopened.update(read[0],true);
+  assert.deepEqual((await reopened.read(2)).map(r=>r.id),["c"]);assert.equal(properties.other.json,"单独的属性");
+  await reopened.add(rows("oversize"),{0:"AAECAwQFBgc="},7);
+  assert.deepEqual(await new HistoryDocuments(host).read(1),[]);
+});
 
 test("PSD graph settings serialize concurrent edits by document and keep failed writes retryable",async()=>{
   const {GraphDocuments}=require("../dist/plugin/graph-document.js");

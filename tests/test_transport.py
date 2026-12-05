@@ -186,6 +186,13 @@ class TransportTest(unittest.IsolatedAsyncioTestCase):
                             pixels = result_pixels(Image.from_bytes(await placed.read(),"PNG"))
                             self.assertEqual(pixels, b"".join(bytes([15,48,120,255]) if x>=2 and y>=3 else bytes(4)
                                                               for y in range(8) for x in range(8)))
+                            # Render the same result from the document bytes without referring to a job ID.
+                            archive=await (await client.get(path+"/archive?index=1")).read()
+                            restored=await client.post("/history/pixels?length="+str(len(archive)),data=archive)
+                            self.assertEqual(restored.status,200)
+                            self.assertEqual(await restored.read(),result_pixels(Image.from_bytes(archive)))
+                            invalid=await client.post("/history/pixels?length=4",data=b"none")
+                            self.assertEqual(invalid.status,400)
                             composed=await client.post(path+"/history-image?index=1&w=8&h=8&c=3",data=bytes([51,26,17])*64)
                             self.assertEqual(composed.status,200)
                             pixels=result_pixels(Image.from_bytes(await composed.read(),"PNG"))

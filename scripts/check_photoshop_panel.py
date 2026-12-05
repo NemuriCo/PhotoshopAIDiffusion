@@ -158,7 +158,7 @@ def main(scene):
     deadline = monotonic() + 50
     while monotonic() < deadline:
         if scene=="history":
-            for index in (1,2):
+            for index in (1,2,3):
                 if (directory/f"history-request-{index}.json").exists() and not (directory/f"history-response-{index}.png").exists():
                     asyncio.run(render_export(directory,index))
         if (directory/"ready.json").is_file() and not (directory/"captured").exists():
@@ -175,8 +175,14 @@ def main(scene):
             if scene=="history":
                 for name in data["savedImages"]:
                     img=QImage(str(directory/name))
-                    if (img.width(),img.height())!=(512,512) or img.pixelColor(48,48).name()!="#cf9c88" or img.pixelColor(511,511).name()!="#ffffff":
+                    if (img.width(),img.height())!=(512,512) or img.pixelColor(256,256).name()!="#cf9c88" or img.pixelColor(511,511).name()!="#ffffff":
                         raise ValueError("历史导出 PNG 的尺寸或合成像素不符")
+                from history_review import full_image
+                from bridge.engine import settings
+                from ai_diffusion.image import Image
+                decoded=Image.from_bytes(bytes(full_image(1).to_bytes(settings.history_format)))
+                expected=list(decoded._qimage.pixelColor(256,256).getRgb()[:3])
+                if data["reopenedHistory"]["center"]!=expected:raise ValueError("重开 PSD 并应用后图层像素与内嵌图像不符")
                 data["exportPixels"]={"size":[512,512],"resultCenter":"#cf9c88","canvasCorner":"#ffffff"}
                 report.write_text(json.dumps(data,ensure_ascii=False),"utf-8")
             publish(directory, archive, scene)

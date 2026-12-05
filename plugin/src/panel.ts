@@ -2,7 +2,8 @@ import { Layer, apply, inverseBounds, MaskPlan, capture, Capture, frameBounds, i
 import { applyPng, capturePng, chooseExchange, chooseHistoryFolder, writePng, openUpscaledPng, PngHost, readLayerPng } from "./png-host.js";
 import {GraphWorkspace, GraphMode, inGraph} from "./graph.js";
 import {GraphDocuments} from "./graph-document.js";
-import {HistoryView,HistoryEntry,JobMetadata} from "./history.js";
+import {HistoryDocuments,HistoryResult as ResultItem,archivedBody,encodeImage} from "./history-document.js";
+import {HistoryView,JobMetadata} from "./history.js";
 import {applyGraph, captureGraph, GraphOutput, packPixels} from "./graph-host.js";
 import {animationLayers, AnimationWorkspace, FrameRequest, inAnimation} from "./animation.js";
 import { bindUpscale, inUpscale, loadUpscalers, updateUpscale, upscaleLabels, upscaleSettings, upscaleStrength } from "./upscale.js";
@@ -36,9 +37,8 @@ let presets: Preset[] = [];
 let link: "untried" | "bridge" | "catalog" | "offline" | "comfyError" = "untried";
 let modelCount = 0, loraCount = 0;
 let exchange = "";
-type ResultItem = HistoryEntry & { frame: Capture; state: string;
-  graph?: {output:GraphOutput;index:number;mode:GraphMode};
-  upscale?: {width: number; height: number}; bindControl?: (id: number) => void };
+const historyDocuments=new HistoryDocuments(host);
+let storageLimit=20*1024**2;
 let pending: ResultItem | undefined;
 let history: ResultItem[] = [];
 const outstanding = new Map<string,ResultItem>();
@@ -529,7 +529,7 @@ async function saveHistoryImages(items:ResultItem[]){
     const base=path.slice(slash+1).replace(/\.[^.]+$/,"")+"-generated-"+stamp+"-"+index+"-"+prompt;
     let name=base+".png";for(let n=1;names.has(name.toLowerCase());n++)name=base+"-"+n+".png";
     const q="?w="+frame.width+"&h="+frame.height+"&c="+frame.components+"&x="+item.frame.area.left+"&y="+item.frame.area.top+(item.graph?"&index="+index:"");
-    const bytes=await (await api("/jobs/"+item.id+"/history-image"+q,"POST",frame.pixels.buffer)).arrayBuffer();
+    const bytes=await resultBytes(item,"history-image",q,frame.pixels.buffer);
     await writePng(directory,name,bytes);
     names.add(name.toLowerCase());
   }
@@ -567,7 +567,21 @@ function scheduleDocumentRefresh() {
     conditioning.setDocument(id);
     const preview = el<HTMLImageElement>("preview");
     preview.style.display = pending && pending.preview && pending.frame.id === id ? "block" : "none";
-    controls(); if(changedDocument)renderHistory();
+    controls();
+    if(changedDocument){
+      const open=new Set(Array.from(host.app.documents,d=>d.id));
+      historyDocuments.releaseClosed(open);
+      history=history.filter(item=>open.has(item.frame.id));
+      renderHistory();
+      if(id!==undefined){
+        try{
+          const restored=await historyDocuments.read(id);
+          if(documentId!==id)return;
+          for(const row of restored)if(!history.some(item=>item.frame.id===id && item.id===row.id && item.graph?.index===row.graph?.index))history.push(row);
+          renderHistory();
+        }catch(e){say(String(e));}
+      }
+    }
   }, 120);
 }
 function watch(item: ResultItem) {
@@ -601,10 +615,33 @@ async function awaitJob(item:ResultItem) {
   }
 }
 function pngUrl(buffer:ArrayBuffer) {
-  const bytes=new Uint8Array(buffer);
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
-  return "data:image/png;base64,"+btoa(binary);
+  return "data:image/png;base64,"+encodeImage(buffer);
+}
+const storing=new WeakMap<ResultItem,Promise<void>>();
+async function storeResults(items:ResultItem[]){
+  const writing=archiveResults(items);
+  for(const item of items)storing.set(item,writing);
+  try{await writing;}finally{for(const item of items)storing.delete(item);}
+}
+async function archiveResults(items:ResultItem[]){
+  const item=items[0];
+  if(!item || item.upscale || item.bindControl)return;
+  const images:Record<string,string>={};
+  const count=item.graph?.output.images.length ?? 1;
+  for(let i=0;i<count;i++){
+    const response=await api("/jobs/"+item.id+"/archive"+(item.graph?"?index="+i:""));
+    images[String(i)]=encodeImage(await response.arrayBuffer());
+  }
+  await historyDocuments.add(items,images,storageLimit);
+}
+async function resultBytes(item:ResultItem,output:string,query="",canvas?:ArrayBuffer,i=item.graph?.index ?? 0){
+  if(!item.fromDocument)return (await api("/jobs/"+item.id+"/"+output+query,canvas?"POST":"GET",canvas)).arrayBuffer();
+  const image=historyDocuments.image(item,i);
+  if(!image)throw Error("文档中找不到这张历史图像");
+  const {data,length}=archivedBody(image,canvas);
+  const offset=item.graph?.output.offset || [item.frame.area.left,item.frame.area.top];
+  const extra=query?query.slice(1).split("&").filter(p=>!p.startsWith("x=") && !p.startsWith("y=")).join("&"):"";
+  return (await api("/history/"+output+"?length="+length+"&x="+offset[0]+"&y="+offset[1]+(extra?"&"+extra:""),"POST",data)).arrayBuffer();
 }
 async function observe(item:ResultItem) {
   await awaitJob(item);
@@ -618,6 +655,7 @@ async function observe(item:ResultItem) {
     say("");
   }
   renderHistory();
+  await storeResults([item]);
   await syncHistory();
 }
 async function syncHistory() {
@@ -625,11 +663,15 @@ async function syncHistory() {
     ...Array.from(graphResults.values(),r=>r.id)]);
   const {ids} = await (await api("/jobs")).json() as {ids: string[]};
   const expired = (id: string) => known.has(id) && !ids.includes(id);
-  history = history.filter(item => !expired(item.id));
+  history = history.filter(item => {
+    if(!expired(item.id))return true;
+    if(!historyDocuments.image(item))return false;
+    item.fromDocument=true;return true;
+  });
   for (const [doc,item] of liveResults) if (expired(item.id)) liveResults.delete(doc);
   for (const [doc,item] of graphResults) if (expired(item.id)) graphResults.delete(doc);
   for (const id of outstanding.keys()) if (expired(id)) outstanding.delete(id);
-  if (pending && expired(pending.id)) clearResult();
+  if (pending && expired(pending.id) && !history.includes(pending)) clearResult();
   renderHistory();
 }
 
@@ -643,6 +685,7 @@ function connectPanel(preferred?: string) { return run(async () => {
   try {
     const health = await (await api("/health")).json();
     exchange = health.exchange;
+    if(Number.isFinite(health.history_storage) && health.history_storage>=0)storageLimit=health.history_storage*1024**2;
   } catch (e) {
     link = "offline";
     el("preferences").style.display = "block";
@@ -860,6 +903,7 @@ async function sendGraph(packet:Awaited<ReturnType<typeof buildGraphPacket>>,cur
         }
         if(!result.length)await releaseLive(id);
         renderHistory();
+        await storeResults(result);
       }
     }finally{outstanding.delete(id);observing.delete(id);controls();}
   };
@@ -870,7 +914,7 @@ async function sendGraph(packet:Awaited<ReturnType<typeof buildGraphPacket>>,cur
 async function applyGraphItem(item:ResultItem) {
   const {output,index,mode}=item.graph!;
   await applyGraph(host,item.frame,output,index,mode,await chooseExchange(exchange),
-    async(i,w,h)=>(await api("/jobs/"+item.id+"/graph-png?index="+i+"&width="+w+"&height="+h)).arrayBuffer());
+    (i,w,h)=>resultBytes(item,"graph-png","?index="+i+"&width="+w+"&height="+h,undefined,i));
   say(tr("已写入图层","Applied to layer"));
 }
 el("graphApplyLive").addEventListener("click",()=>run(async()=>{
@@ -889,31 +933,34 @@ async function primary(replace=false){
 generate.addEventListener("click", event => run(() => primary(event.ctrlKey)));
 async function applyHistoryItem(selected?:ResultItem) {
   if (selected?.state !== "done" || selected.frame.id !== documentId) return;
-  const path = "/jobs/" + selected.id;
-  if(selected.graph){await applyGraphItem(selected);selected.used=true;return;}
+  await storing.get(selected);
+  if(selected.graph){await applyGraphItem(selected);selected.used=true;await historyDocuments.update(selected,false);return;}
   const target = selected.upscale;
   if (nativePixels) {
-    const rgba = new Uint8Array(await (await api(path + "/pixels")).arrayBuffer());
+    const rgba = new Uint8Array(await resultBytes(selected,"pixels"));
     if (target) await openUpscaledPixels(host, selected.frame, rgba, target.width, target.height, selected.name);
     else { const id = await apply(host, selected.frame, rgba, selected.name); selected.bindControl?.(id); }
   } else {
     const directory=await chooseExchange(exchange);
-    const png = await (await api(path + "/png")).arrayBuffer();
+    const png = await resultBytes(selected,"png");
     if (target) await openUpscaledPng(host, selected.frame, png, target.width, target.height, selected.name);
     else { const id = await applyPng(host, selected.frame, png, selected.name, directory); selected.bindControl?.(id); }
   }
   selected.used=true;
+  await historyDocuments.update(selected,false);
   say(target ? tr("已打开放大文档", "Opened upscaled document") : tr("已写入新图层", "Applied to a new layer"));
 }
 el("apply").addEventListener("click",()=>run(async()=>{await applyHistoryItem(pending);renderHistory();}));
 async function discardHistoryItem(selected?:ResultItem){
   if (!selected || selected.frame.id !== documentId) return;
-  if (!history.some(item=>item!==selected && item.id===selected.id)) {
+  await storing.get(selected);
+  if (!selected.fromDocument && !history.some(item=>item!==selected && item.frame.id===selected.frame.id && item.id===selected.id)) {
     const r = await fetch("http://127.0.0.1:7823/jobs/" + selected.id, {
       method: "DELETE", headers: { "X-Photoshop-AI": "1" }
     });
     if (!r.ok && r.status !== 404) throw new Error(await r.text());
   }
+  await historyDocuments.update(selected,true);
   history = history.filter(item => item !== selected);
   if (pending === selected) clearResult();
   say("");

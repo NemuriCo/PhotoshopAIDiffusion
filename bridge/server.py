@@ -13,7 +13,7 @@ from PyQt5.QtCore import QCoreApplication
 from .engine import Engine, MAX_PIXELS, MAX_UPSCALED_PIXELS, available_upscalers, checkpoint_icon, image_from_pixels, result_pixels
 from .recording import save_frame
 from .animation import keyframes
-from . import custom_workflows
+from . import custom_workflows, history
 from .style_editor import describe, update_style
 from .conditioning import MAX_LAYER_BYTES, segmentation_image, split_layers
 from ai_diffusion.style import SamplerPresets, Styles
@@ -178,7 +178,7 @@ def application(engine, exchange=None):
     exchange.mkdir(exist_ok=True)
 
     async def health(request):
-        return web.json_response({"bridge": "0.12.0", "upstream": "1.53.0", "comfy": engine.url,
+        return web.json_response({"bridge": "0.12.1", "history_storage": settings.history_storage, "upstream": "1.53.0", "comfy": engine.url,
                                   "connected": engine.connected.is_set(), "exchange": str(exchange)})
 
     async def catalog(request):
@@ -292,6 +292,9 @@ def application(engine, exchange=None):
                 image = item.graph_images[index]
             if image is None:
                 raise web.HTTPConflict(text=item.error or "Result not ready")
+            if output == "archive":
+                data = await asyncio.to_thread(image.to_bytes, settings.history_format)
+                return web.Response(body=bytes(data), content_type="application/octet-stream")
             if output == "graph-png":
                 if item.graph_info is None:
                     raise ValueError("需要自定义工作流结果")
@@ -343,24 +346,14 @@ def application(engine, exchange=None):
             image=job.graph_images[index]
         if image is None:
             raise ValueError("生成结果没有图像")
-        width,height,components=(int(request.query[k]) for k in ("w","h","c"))
-        if min(width,height)<1 or width*height>MAX_PIXELS:
-            raise ValueError("历史图像画布尺寸无效")
-        raw=await request.read()
-        if components==0:
-            if len(raw)<33 or raw[:8]!=b"\x89PNG\r\n\x1a\n" or struct.unpack_from(">II",raw,16)!=(width,height):
-                raise ValueError("无效的 PNG 画布")
-            canvas=Image.from_bytes(raw,"PNG")
-        elif components in (3,4):
-            canvas=image_from_pixels(raw,width,height,components)
-        else:
-            raise ValueError("历史图像通道数无效")
-        from ai_diffusion.image import Point
-        from PyQt5.QtGui import QColorSpace
-        offset=job.graph_info["offset"] if job.graph_info else [int(request.query["x"]),int(request.query["y"])]
-        canvas.draw_image(image,Point(*offset))
-        canvas._qimage.setColorSpace(QColorSpace(QColorSpace.SRgb))
-        return web.Response(body=bytes(canvas.to_bytes()),content_type="image/png")
+        offset = job.graph_info["offset"] if job.graph_info else [int(request.query["x"]), int(request.query["y"])]
+        data = history.composite(image, request.query, await request.read(), offset)
+        return web.Response(body=data, content_type="image/png")
+
+    async def render_history(request):
+        output = request.match_info["output"]
+        data = await asyncio.to_thread(history.render, output, dict(request.query), await request.read())
+        return web.Response(body=data, content_type="application/octet-stream" if output=="pixels" else "image/png")
 
     async def record(request):
         job = engine.jobs.get(request.match_info["id"])
@@ -455,8 +448,9 @@ def application(engine, exchange=None):
     app.router.add_get("/jobs", retained)
     app.router.add_get("/jobs/{id}", job)
     app.router.add_delete("/jobs/{id}", job)
-    app.router.add_get("/jobs/{id}/{output:preview|pixels|png|live-preview|live-png|graph-png}", job)
+    app.router.add_get("/jobs/{id}/{output:preview|pixels|png|live-preview|live-png|graph-png|archive}", job)
     app.router.add_post("/jobs/{id}/history-image",save_history_image)
+    app.router.add_post("/history/{output:pixels|png|graph-png|history-image}",render_history)
 
     async def lifecycle(app):
         qt = QCoreApplication.instance() or QCoreApplication([])

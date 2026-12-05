@@ -22,7 +22,11 @@ async function renderExport(query,body){
 const readBridge = (url, options={}) => {
   const route = (options.method || "GET") + " " + url;
   if(historyScene){
-    if(options.method==="POST" && url.includes("/jobs/history-1/history-image?"))return renderExport(url.split("?")[1],options.body);
+    if(options.method==="POST" && (url.includes("/jobs/history-1/history-image?") || url.includes("/history/pixels?"))){
+      const path=url.slice("http://127.0.0.1:7823".length);
+      result.requests.push("本地像素验收 "+path);
+      return renderExport(path,options.body);
+    }
     const sample=reviewHistoryResponse(url.slice("http://127.0.0.1:7823".length),options.method || "GET",config.historyFixture,options.body,reviewIds);
     if(sample){result.requests.push("本地样例 "+route);return Promise.resolve(sample);}
   }
@@ -95,6 +99,7 @@ try {
       for(let n=0;n<40 && history.querySelectorAll(".historyThumb").length<=i;n++)await sleep(100);
     }
     result.thumbnails=history.querySelectorAll(".historyThumb").length;
+    for(let n=0;n<30 && !history.querySelector(".historyThumb")?.getBoundingClientRect().width;n++)await sleep(100);
     const origin=history.getBoundingClientRect();
     result.historyGeometry=Array.from(history.querySelectorAll(".historyHeader,.historyThumb"),node=>{
       const r=node.getBoundingClientRect();
@@ -190,7 +195,12 @@ try {
   if(config.scene==="history"){
     dialog.close();await opened;opened=undefined;
     const folder=await require("uxp").storage.localFileSystem.getEntryWithUrl(config.testFolder);
-    await doc.saveAs.psd(await folder.createFile("历史导出.psd",{overwrite:false}));
+    const testFile=await folder.createFile("历史导出.psd",{overwrite:false});
+    const savedSlots=async()=>{const [data]=await ps.action.batchPlay([{_obj:"get",_target:[{_property:"generatorSettings"},{_ref:"document",_id:doc.id}]}],{});
+      return JSON.parse(data.generatorSettings?.photoshopAIDiffusionHistory?.json || '{"slots":[]}').slots;};
+    for(let n=0;n<40 && (await savedSlots()).length!==2;n++)await sleep(100);
+    if((await savedSlots()).length!==2)throw Error("PSD 缺少生成历史图像："+status.textContent);
+    await doc.saveAs.psd(testFile);
     const names=async()=>(await folder.getEntries()).filter(f=>f.name.startsWith("历史导出-generated-")).map(f=>f.name).sort();
     for(let i=0;i<2;i++){
       await click(el("history").querySelector(".historySelected").querySelector(".historyContext").children[0]);
@@ -202,6 +212,31 @@ try {
     }
     result.savedImages=await names();
     if(!result.savedImages.some(n=>n.endsWith("-1.png")))throw Error("重名图片未分别另存");
+    const original=doc.id;
+    await doc.closeWithoutSaving();doc=undefined;reviewIds.length=0;
+    doc=await ps.app.open(testFile);
+    document.dispatchEvent(new Event("pointerenter"));
+    for(let n=0;n<50 && (el("history").querySelectorAll(".historyThumb").length!==2 || el("history").querySelector(".historySelected"));n++)await sleep(100);
+    const thumbs=el("history").querySelectorAll(".historyThumb");
+    if(doc.id===original || thumbs.length!==2 || el("history").querySelector(".historySelected"))throw Error("重新打开后未恢复两项历史："+status.textContent);
+    await click(thumbs[1].children[0]);
+    const layers=doc.layers.length;
+    const chosen=el("history").querySelector(".historySelected");
+    if(!chosen)throw Error("重开后点击缩略图未选中："+status.textContent);
+    await click(chosen.querySelector(".historyApply").children[0]);
+    for(let n=0;n<80 && (!doc.layers.length || doc.layers.length===layers || !(await savedSlots())[1]?.rows[0]?.used);n++)await sleep(100);
+    const stored=await savedSlots(), applied=doc.activeLayers[0];
+    if(doc.layers.length!==layers+1 || !stored[1]?.rows[0]?.used)throw Error("重开 PSD 后历史应用失败："+status.textContent);
+    const imaging=bundled("./host.js").imagingAPI(ps);
+    const raw=await imaging.getPixels({documentID:doc.id,layerID:applied.id,sourceBounds:{left:0,top:0,right:512,bottom:512},
+      colorSpace:"RGB",colorProfile:"sRGB IEC61966-2.1",componentSize:8,applyAlpha:false});
+    try{const data=await raw.imageData.getData({chunky:true}),channels=raw.imageData.components;
+      if(raw.imageData.width!==512 || raw.imageData.height!==512 || channels!==4)throw Error("恢复图层的尺寸或透明通道不正确");
+      const at=4*(256*512+256);
+      result.reopenedHistory={newDocumentId:doc.id!==original,thumbnails:thumbs.length,seeds:stored.map(s=>s.rows[0].seed),
+      used:stored[1].rows[0].used,layer:applied.name,center:Array.from(data.slice(at,at+3)),cornerAlpha:data[data.length-1]};}
+    finally{raw.imageData.dispose();}
+    if(result.reopenedHistory.cornerAlpha!==0 || result.reopenedHistory.seeds.join(",")!=="42,43")throw Error("文档种子未保留");
   }
   if(config.scene==="graph" && factories["graph-document.js"]){
     // Photoshop document save/close must run outside the script's modal UI.
