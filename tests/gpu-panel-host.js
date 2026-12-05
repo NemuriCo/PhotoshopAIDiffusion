@@ -39,7 +39,8 @@ async function forward(url,options={}){
   throw Error("本地 Bridge 请求超时 "+path);
 }
 function bundled(name){
-  if(name==="uxp" && graphJob){
+  if(name==="photoshop" && config.pngHistory) return {app:ps.app,action:ps.action,core:ps.core,constants:ps.constants};
+  if(name==="uxp" && (graphJob || config.pngHistory)){
     // PSJS supplies the project folder that an installed panel obtains from the user's picker.
     const storage=Object.create(uxp.storage), local=Object.create(uxp.storage.localFileSystem);
     Object.defineProperty(local,"getFolder",{value:()=>uxp.storage.localFileSystem.getEntryWithUrl(config.exchange)});
@@ -64,10 +65,51 @@ async function saveMaskedLayers(doc,folder){
   for(const other of doc.layers)if(other.id!==result.id)other.visible=false;
   await doc.saveAs.png(await folder.createFile("layer.png",{overwrite:false}),{},true);
 }
+async function applyArchivedPng(folder,frame){
+  const {applyPng}=bundled("./png-host.js");
+  const sample=await (await folder.getEntry("sample.png")).read({format:uxp.storage.formats.binary});
+  const layers=source.layers.length;
+  let error="";
+  try{await applyPng(ps,{...frame,area:{...frame.area,right:frame.area.right-1}},sample,"无效的样本尺寸",folder);}
+  catch(e){error=String(e?.message || e);}
+  if(!error.includes("尺寸不一致") || source.layers.length!==layers)throw Error("尺寸错误未回滚："+error);
+  const state=source.activeHistoryState;
+  const testLayer=await applyPng(ps,frame,sample,"局部 PNG 撤销验收",folder);
+  const index=Array.from(source.historyStates,s=>s.id).indexOf(state.id);
+  if(index<0 || source.historyStates.length!==index+2 || source.activeLayers[0].id!==testLayer)throw Error("PNG 回写没有合并为一次历史操作");
+  source.activeHistoryState=state;
+  if(source.layers.length!==layers)throw Error("无法单步撤销回写");
+  const {HistoryDocuments,encodeImage}=bundled("./history-document.js");
+  const encoded=encodeImage(sample),name="局部 PNG 样本",id="png-history-sample";
+  const record={id,frame,name,title:name,state:"done",settings:"",timestamp:Date.now(),seed:42,
+    thumbWidth:frame.width,thumbHeight:frame.height,preview:"data:image/png;base64,"+encoded};
+  await new HistoryDocuments(ps).add([record],{"0":encoded},20*1024**2);
+  const psd=await folder.createFile("PNG 历史.psd",{overwrite:false});
+  await source.saveAs.psd(psd);
+  const previous=source.id;
+  await source.closeWithoutSaving();
+  source=await ps.app.open(psd);
+  document.dispatchEvent(new Event("pointerenter"));
+  await waitFor(()=>entry("history").querySelectorAll(".historyThumb").length===1,8,"未恢复样本历史");
+  click(entry("history").querySelector(".historyThumb").children[0]);
+  click(entry("history").querySelector(".historySelected").querySelector(".historyApply").children[0]);
+  await waitFor(()=>source.layers.length===layers+1 && entry("status").textContent.includes("已写入"),12,"PNG 历史应用失败");
+  const saved=await new HistoryDocuments(ps).read(source.id);
+  if(source.id===previous || !saved[0]?.used)throw Error("重开文档的历史条目未标记为已应用");
+  const layer=source.activeLayers[0],b=layer.bounds;
+  report.pngHistory={used:true,reopened:true,undoSteps:1,invalidDimensionsRolledBack:true,
+    bounds:[b.left,b.top,b.right,b.bottom],layer:layer.name};
+  return layer.id;
+}
+
 async function verifyGeneration(folder){
   const masked=["fill","expand","refine-region"].includes(config.mode);
   const initialLayers=source.layers.length;
   click(entry("generate"));
+  if(config.pngHistory){
+    report.pngInput={profile:source.colorProfileName,depth:source.bitsPerChannel};
+    await waitFor(()=>attempts>0,12,"面板未提交区域 PNG");
+  }
   await waitFor(()=>prepared || (graphLive ? !entry("graphApplyLive").disabled && entry("preview").style.display==="block"
     : entry("history").querySelector(".historySelected")),240,"未收到生成图像");
   if(prepared){
@@ -75,9 +117,13 @@ async function verifyGeneration(folder){
     if(masked || layerRegion){
       const host=bundled("./host.js");
       const frame=await host.capture(ps,true,false,async()=>plan,false,layerRegion?async()=>plan:undefined);
-      const file=await folder.getEntry("sample.rgba");
-      const rgba=new Uint8Array(await file.read({format:uxp.storage.formats.binary}));
-      const id=await host.apply(ps,frame,rgba,"选区回写验收");
+      let id;
+      if(config.pngHistory)id=await applyArchivedPng(folder,frame);
+      else {
+        const file=await folder.getEntry("sample.rgba");
+        const rgba=new Uint8Array(await file.read({format:uxp.storage.formats.binary}));
+        id=await host.apply(ps,frame,rgba,"选区回写验收");
+      }
       if(source.layers.length!==initialLayers+1 || source.activeLayers[0].id!==id)throw Error("回写未创建独立图层");
       if(config.canvas){
         const bounds=source.activeLayers[0].bounds;
@@ -134,6 +180,14 @@ async function verifyGeneration(folder){
 try{
   const folder=ioFolder=await uxp.storage.localFileSystem.getEntryWithUrl(config.folder);
   source=await ps.app.open(await folder.getEntry("input.png"));
+  if(config.pngHistory){
+    const input=source;
+    source=await ps.app.createDocument({name:"PNG 区域验收",width:input.width,height:input.height,
+      mode:ps.constants.NewDocumentMode.RGB,depth:8,profile:"sRGB IEC61966-2.1",fill:ps.constants.DocumentFill.TRANSPARENT});
+    const empty=source.activeLayers[0];
+    try{await input.duplicateLayers([input.layers[0]],source);}finally{await input.closeWithoutSaving();}
+    await empty.delete();
+  }
   const masked=["fill","expand","refine-region"].includes(config.mode);
   if(masked){
     const selectionDoc=await ps.app.open(await folder.getEntry("selection.png"));

@@ -49,7 +49,7 @@ def gpu_value(field):
     return line.strip()
 
 
-def launch(directory,mode,size,archive,digest,prepare_only,canvas):
+def launch(directory,mode,size,archive,digest,prepare_only,canvas,png_history):
     if mode in ("fill","expand","refine-region") or mode in REGION_MODES:
         image=make_input(directory,ROOT,mode)
     else:
@@ -60,7 +60,9 @@ def launch(directory,mode,size,archive,digest,prepare_only,canvas):
     if mode=="regions":
         make_region_layers(directory)
     if not image.save(str(directory/"input.png")):raise IOError("无法写入测试源图")
-    config={"folder":"file:/"+directory.as_posix(),"dir":directory.as_posix(),"archive":digest,"mode":mode,"style":STYLE,"model":MODEL,"prepareOnly":prepare_only,"canvas":canvas}
+    config={"folder":"file:/"+directory.as_posix(),"dir":directory.as_posix(),"archive":digest,"mode":mode,"style":STYLE,"model":MODEL,"prepareOnly":prepare_only,"canvas":canvas,"pngHistory":png_history}
+    if png_history:
+        config["exchange"]="file:/"+(ROOT/".runtime/exchange").as_posix()
     if mode in GRAPH_MODES:
         config.update(graph=graph_fixture(mode),graphId=GRAPH_ID,exchange="file:/"+(ROOT/".runtime/exchange").as_posix())
     with ZipFile(archive) as z:
@@ -77,7 +79,9 @@ def launch(directory,mode,size,archive,digest,prepare_only,canvas):
     subprocess.Popen([r"C:\Program Files\Adobe\Adobe Photoshop 2023\Photoshop.exe",str(script)],cwd=ROOT,creationflags=subprocess.CREATE_NO_WINDOW)
 
 
-async def run(mode,prepare_only=False,large_canvas=False):
+async def run(mode,prepare_only=False,large_canvas=False,png_history=False):
+    if png_history and (mode not in REGION_MODES or not prepare_only or large_canvas):
+        raise ValueError("PNG 历史验收须使用普通画布的区域提交前测试")
     if large_canvas and (mode not in REGION_MODES or not prepare_only):
         raise ValueError("大画布验收仅用于区域任务的提交前检查")
     canvas=(4096,2304) if large_canvas else None
@@ -87,11 +91,11 @@ async def run(mode,prepare_only=False,large_canvas=False):
         from bridge.server import Engine, application
         engine=Engine(COMFY)
         async with TestServer(application(engine),host="127.0.0.1") as server:
-            return await check(mode,prepare_only,str(server.make_url("")).rstrip("/"),engine,canvas)
+            return await check(mode,prepare_only,str(server.make_url("")).rstrip("/"),engine,canvas,png_history)
     return await check(mode,prepare_only,BRIDGE)
 
 
-async def check(mode,prepare_only,bridge,engine=None,canvas=None):
+async def check(mode,prepare_only,bridge,engine=None,canvas=None,png_history=False):
     masked=mode in ("fill","expand","refine-region")
     graph_job=mode in GRAPH_MODES
     # Leave room for other applications, using the observed cold-start peaks of these presets.
@@ -132,7 +136,7 @@ async def check(mode,prepare_only,bridge,engine=None,canvas=None):
                 async with http.post(bridge+"/jobs/"+own+"/cancel",headers=HEADERS) as res:log["cancelRequested"]=await res.json()
         try:
             if not prepare_only and mode!="regions":await guard()
-            launch(directory,mode,size,archive,digest,prepare_only,canvas)
+            launch(directory,mode,size,archive,digest,prepare_only,canvas,png_history)
             processed=set()
             last_sample=0
             while time.monotonic()-started<295 and not (directory/"host.json").exists():
@@ -163,6 +167,17 @@ async def check(mode,prepare_only,bridge,engine=None,canvas=None):
                                 log["selection"]=check_packet(directory,meta,body,n,log["plan"])
                             elif mode in REGION_MODES:
                                 log["regionWorkflow"]=await check_generation_region(engine,body,directory,log["plan"],mode,canvas or (size,size))
+                                if png_history:
+                                    from bridge.conditioning import split_layers
+                                    composite,parts=split_layers(meta,body[4+n:])
+                                    if meta.get("encoding")!="png" or any(p.get("encoding")!="png" for p,_ in parts):
+                                        raise ValueError("区域请求未使用 PNG 兼容接口")
+                                    actual=QImage.fromData(composite)
+                                    expected=QImage(str(directory/"before.png")).copy(*log["regionWorkflow"]["canvasBounds"])
+                                    fmt=QImage.Format_ARGB32_Premultiplied
+                                    if actual.isNull() or actual.convertToFormat(fmt)!=expected.convertToFormat(fmt):
+                                        raise ValueError("PNG 提交内容与画布对应区域像素不一致")
+                                    log["pngCapturePixels"]=actual.width()*actual.height()
                             elif (meta["width"],meta["height"])!=(size,size):raise ValueError("提交尺寸不符")
                             if mode=="upscale":
                                 if meta["upscale"]["model"]!=MODEL or meta["upscale"]["refine"] or meta["upscale"]["factor"]!=4:raise ValueError("放大参数不符")
@@ -184,10 +199,15 @@ async def check(mode,prepare_only,bridge,engine=None,canvas=None):
                                     dx,dy=(canvas[0]-size,canvas[1]-size) if canvas else (0,0)
                                     sample_bounds={k:v-(dx if k in ("left","right") else dy) for k,v in log["plan"].items()}
                                     sample_patch=make_writeback_sample(directory,sample_bounds)
+                                    if png_history and not sample_patch.save(str(directory/"sample.png")):
+                                        raise IOError("无法保存历史回写样本")
                                 log["prepared"]=True
                                 raise ValueError("已完成提交前校验")
                             await guard()
                             log["submitted"]=True
+                        elif png_history and method=="POST" and path.startswith("/history/png?"):
+                            body=req.with_suffix(".body").read_bytes()
+                            log["archivedPng"]=True
                         elif graph_job and (method,path)==("POST","/workflows/describe"):
                             body=req.with_suffix(".body").read_bytes()
                         elif graph_job and (method,path)==("GET","/workflows"):body=None
@@ -220,6 +240,8 @@ async def check(mode,prepare_only,bridge,engine=None,canvas=None):
             if not (directory/"host.json").exists():raise TimeoutError("Photoshop 未返回验收结果")
             log["host"]=json.loads((directory/"host.json").read_bytes())
             if prepare_only and log.get("prepared") and log["host"].get("prepared") and not log["host"].get("error"):
+                if png_history and not (log.get("archivedPng") and log["host"].get("pngHistory")):
+                    raise ValueError("未验证 PSD 里保存的局部 PNG 回写")
                 if masked:log["sampleWriteback"]=check_layer(directory,sample_patch,log["selection"]["target"])
                 if mode in REGION_MODES:log["sampleWriteback"]=check_layer(directory,sample_patch,sample_bounds,"before.png")
                 return
@@ -306,5 +328,6 @@ if __name__=="__main__":
     parser.add_argument("mode",choices=["upscale","generate","fill","expand","refine-region","regions",*REGION_MODES,*GRAPH_MODES])
     parser.add_argument("--prepare-only",action="store_true",help="验证提交数据；有选区时编译工作流并检查样本回写，全程不提交推理")
     parser.add_argument("--large-canvas",action="store_true",help="在 4096 × 2304 测试画布右下角验证区域采集与回写")
+    parser.add_argument("--png-history",action="store_true",help="在 Photoshop 关闭原生像素入口后，验证裁切的样本 PNG 随 PSD 重开及历史应用")
     args=parser.parse_args()
-    asyncio.run(run(args.mode,args.prepare_only,args.large_canvas))
+    asyncio.run(run(args.mode,args.prepare_only,args.large_canvas,args.png_history))

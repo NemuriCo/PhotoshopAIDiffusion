@@ -461,6 +461,10 @@ async def compare(widths, versions):
                                     action:action.textContent || action.title || document.getElementById(action.getAttribute('aria-labelledby'))?.textContent,
                                     enabled:!action.disabled}};
                                 }})()""")
+                                if scene=="history" and tuple(map(int,version.split(".")))>=(0,12,10):
+                                    scroll=await dev.evaluate("(()=>{const e=document.getElementById('history');return [e.scrollWidth,e.clientWidth]})()")
+                                    if scroll[0]>scroll[1]:
+                                        raise ValueError(f"历史栏出现多余的水平滚动：{width}px，内容与可用宽度 {scroll}")
                                 if state["style"] != STYLE or not state["action"] or state["height"] < 25:
                                     raise ValueError(f"Panel did not reach comparison state: {state}")
                                 if style_picker and (state["overflow"] or not state["enabled"]):

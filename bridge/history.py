@@ -17,7 +17,10 @@ def read_image(raw):
     if (bytes(reader.format()).lower() not in (b"webp", b"png", b"jpeg") or
             min(size.width(), size.height()) < 1 or size.width() * size.height() > MAX_UPSCALED_PIXELS):
         raise ValueError("文档历史图像格式或尺寸无效")
-    return Image.from_bytes(buffer)
+    image = reader.read()
+    if image.isNull():
+        raise ValueError("无法解码文档历史图像：" + reader.errorString())
+    return Image(image)
 
 
 def png(image):

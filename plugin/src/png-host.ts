@@ -141,16 +141,24 @@ export function pngLayerImporter(host:PngHost, target:PngDoc) {
   }
   const known = new Set(Array.from(allLayers(target.layers),layer=>layer.id));
   const open = new Set(Array.from(host.app.documents,doc=>doc.id));
-  return async (file:Entry) => {
+  return async (file:Entry, area?:Bounds) => {
     const source=await host.app.open(file);
     if (open.has(source.id)) {
       await host.action.batchPlay([{_obj:"select",_target:[{_ref:"document",_id:target.id}]}],{});
       throw new Error("请先关闭已打开的结果文件，再重试导入");
     }
+    let origin:{left:number;top:number}|undefined;
     try {
-      if (source.width!==target.width || source.height!==target.height || !source.layers[0])
-        throw new Error("结果图像与原画布尺寸不一致");
-      await source.duplicateLayers([source.layers[0]],target);
+      const width=area ? area.right-area.left : target.width;
+      const height=area ? area.bottom-area.top : target.height;
+      const incoming=source.layers[0];
+      if (source.width!==width || source.height!==height || !incoming)
+        throw new Error("结果图像与回写区域尺寸不一致");
+      if (area) {
+        const b=incoming.bounds;
+        if (b.right>b.left && b.bottom>b.top) origin={left:area.left+b.left,top:area.top+b.top};
+      }
+      await source.duplicateLayers([incoming],target);
     } finally { await source.closeWithoutSaving(); }
     if (host.app.activeDocument.id!==target.id) throw new Error("源文档已切换");
     // Photoshop 24.7 can return a source ID from cross-document duplicateLayers.
@@ -158,6 +166,11 @@ export function pngLayerImporter(host:PngHost, target:PngDoc) {
     const added=active && !known.has(active.id) ? [active] : Array.from(allLayers(target.layers)).filter(l=>!known.has(l.id));
     if (added.length!==1) throw new Error("无法确定刚导入的图层");
     const layer=added[0]!;
+    if (origin) {
+      const b=layer.bounds;
+      const dx=origin.left-b.left, dy=origin.top-b.top;
+      if (dx || dy) await layer.translate(dx,dy);
+    }
     known.add(layer.id);
     return layer;
   };
@@ -174,7 +187,8 @@ export async function applyPng(host: PngHost, frame: Capture, data: ArrayBuffer,
       const history=await context.hostControl.suspendHistory({documentID:target.id,name});
       let commit=false;
       try {
-        const layer=await pngLayerImporter(host,target)(file);
+        checkCaptureArea(frame);
+        const layer=await pngLayerImporter(host,target)(file,frame.area);
         layer.name=name;
         commit=true;
         return layer.id;

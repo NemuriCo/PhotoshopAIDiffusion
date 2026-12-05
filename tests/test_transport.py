@@ -14,6 +14,13 @@ from test_bridge import packet
 
 
 class TransportTest(unittest.IsolatedAsyncioTestCase):
+    def test_png_history_decodes_after_reading_header(self):
+        from bridge.history import render
+        raw = bytes([17, 38, 149, 255, 90, 71, 23, 127]) * 6
+        archive = bytes(image_from_pixels(raw, 4, 3, 4).to_bytes())
+        self.assertEqual(render("pixels", {"length": len(archive)}, archive), raw)
+        self.assertEqual(result_pixels(Image.from_bytes(render("png", {"length": len(archive)}, archive))), raw)
+
     async def test_refine_over_http_and_websocket(self):
         style_checkpoint = "zavychromaxl_v80.safetensors"
         uploaded = {}

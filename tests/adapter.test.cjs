@@ -113,3 +113,23 @@ test("upscaling writes only to the new document and cleans up a failed write", a
   await assert.rejects(run(), /original document/);
   assert.deepEqual([writes, disposed, closed], [2, 3, 1]);
 });
+
+test("PNG import aligns the visible pixels to the crop and rejects a differently sized file", async () => {
+  const {pngLayerImporter}=require("../dist/plugin/png-host.js");
+  const area={left:120,top:18,right:220,bottom:68};
+  const existing={id:1,kind:"pixel"}, shifts=[];
+  const target={id:9,width:256,height:256,layers:[existing],activeLayers:[existing]};
+  const imported={id:2,bounds:{left:91,top:108,right:151,bottom:143},
+    translate:async(x,y)=>shifts.push([x,y])};
+  let closed=0;
+  const source={id:11,width:100,height:50,layers:[{bounds:{left:12,top:3,right:72,bottom:38}}],
+    duplicateLayers:async()=>{target.layers.unshift(imported);target.activeLayers=[imported];},
+    closeWithoutSaving:async()=>{closed++;}};
+  const host={app:{documents:[target],activeDocument:target,open:async()=>source}};
+  const read=pngLayerImporter(host,target);
+  assert.equal((await read({},area)).id,imported.id);
+  assert.deepEqual(shifts,[[41,-87]]);
+  await assert.rejects(read({},{...area,right:219}),/尺寸不一致/);
+  assert.equal(closed,2);
+  assert.deepEqual(target.layers,[imported,existing]);
+});

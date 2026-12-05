@@ -227,9 +227,7 @@ async function applyLive(newLayer:boolean) {
     const bytes=await (await api("/jobs/"+result.id+"/pixels")).arrayBuffer();
     await apply(host,result.frame,new Uint8Array(bytes),name,layerId);
   } else {
-    const f=result.frame, cropped=f.width!==f.docWidth || f.height!==f.docHeight;
-    const suffix=cropped ? "/live-png?width="+f.docWidth+"&height="+f.docHeight+"&x="+f.area.left+"&y="+f.area.top : "/png";
-    const bytes=await (await api("/jobs/"+result.id+suffix)).arrayBuffer();
+    const bytes=await (await api("/jobs/"+result.id+"/png")).arrayBuffer();
     await applyPng(host,result.frame,bytes,name,await chooseExchange(exchange));
   }
 }

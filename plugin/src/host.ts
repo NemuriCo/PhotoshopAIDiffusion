@@ -13,6 +13,7 @@ type Imaging = {
 };
 export type Layer = { id: number; name: string; kind: string; bounds: Bounds; visible: boolean;
   move(relative:Layer, placement:string):void;
+  translate(horizontal:number, vertical:number):Promise<void>;
   layers?: Layer[]; delete(): Promise<void> };
 export type ModalContext = { isCancelled: boolean; hostControl: {
   suspendHistory(options:{documentID:number; name:string}):Promise<number>;
