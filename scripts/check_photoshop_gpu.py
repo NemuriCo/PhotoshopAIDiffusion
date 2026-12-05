@@ -12,6 +12,8 @@ from zipfile import ZipFile
 import aiohttp
 from PyQt5.QtGui import QColor, QImage
 
+from selection_review import check_layer, check_packet, compile_packet, make_input, make_writeback_sample
+
 ROOT=Path(__file__).resolve().parents[1]
 BRIDGE="http://127.0.0.1:7823"
 COMFY="http://127.0.0.1:8188"
@@ -26,13 +28,16 @@ def free_vram():
     return int(line.strip())
 
 
-def launch(directory,mode,size,archive,digest):
-    image=QImage(size,size,QImage.Format_RGB32)
-    for y in range(size):
-        for x in range(size):
-            image.setPixelColor(x,y,QColor(int(255*x/(size-1)),int(255*y/(size-1)),80 if (x//16+y//16)%2 else 200))
+def launch(directory,mode,size,archive,digest,prepare_only):
+    if mode in ("fill","expand","refine-region"):
+        image=make_input(directory,ROOT,mode)
+    else:
+        image=QImage(size,size,QImage.Format_RGB32)
+        for y in range(size):
+            for x in range(size):
+                image.setPixelColor(x,y,QColor(int(255*x/(size-1)),int(255*y/(size-1)),80 if (x//16+y//16)%2 else 200))
     if not image.save(str(directory/"input.png")):raise IOError("无法写入测试源图")
-    config={"folder":"file:/"+directory.as_posix(),"dir":directory.as_posix(),"archive":digest,"mode":mode,"style":STYLE,"model":MODEL}
+    config={"folder":"file:/"+directory.as_posix(),"dir":directory.as_posix(),"archive":digest,"mode":mode,"style":STYLE,"model":MODEL,"prepareOnly":prepare_only}
     with ZipFile(archive) as z:
         config["html"]=z.read("index.html").decode().split("<body",1)[1].split(">",1)[1].split("<script",1)[0]
         config["css"]=z.read("panel.css").decode()
@@ -45,7 +50,8 @@ def launch(directory,mode,size,archive,digest):
     subprocess.Popen([r"C:\Program Files\Adobe\Adobe Photoshop 2023\Photoshop.exe",str(script)],cwd=ROOT,creationflags=subprocess.CREATE_NO_WINDOW)
 
 
-async def run(mode):
+async def run(mode,prepare_only=False):
+    masked=mode in ("fill","expand","refine-region")
     required=2816 if mode=="upscale" else 7168
     size=128 if mode=="upscale" else 512
     version=json.loads((ROOT/"plugin/manifest.json").read_bytes())["version"]
@@ -76,8 +82,8 @@ async def run(mode):
             if own and (await json_get(BRIDGE+"/jobs/"+own))["state"] in ("queued","running"):
                 async with http.post(BRIDGE+"/jobs/"+own+"/cancel",headers=HEADERS) as res:log["cancelRequested"]=await res.json()
         try:
-            await guard()
-            launch(directory,mode,size,archive,digest)
+            if not prepare_only:await guard()
+            launch(directory,mode,size,archive,digest,prepare_only)
             processed=set()
             last_sample=0
             while time.monotonic()-started<295 and not (directory/"host.json").exists():
@@ -96,19 +102,35 @@ async def run(mode):
                             body=req.with_suffix(".body").read_bytes()
                             n=int.from_bytes(body[:4],"big")
                             meta=json.loads(body[4:4+n])
-                            if (meta["width"],meta["height"],meta.get("batches",1))!=(size,size,1):raise ValueError("提交尺寸或批次数不符")
+                            if meta.get("batches",1)!=1:raise ValueError("每次验收仅一张")
+                            if masked:
+                                operation="expand" if mode=="expand" else "fill"
+                                if meta.get("mode")!=operation or not meta.get("mask"):raise ValueError("面板选区模式与样本不符")
+                                if (meta["strength"]<1)!=(mode=="refine-region"):raise ValueError("局部优化强度不符")
+                                log["selection"]=check_packet(directory,meta,body,n,log["plan"])
+                            elif (meta["width"],meta["height"])!=(size,size):raise ValueError("提交尺寸不符")
                             if mode=="upscale":
                                 if meta["upscale"]["model"]!=MODEL or meta["upscale"]["refine"] or meta["upscale"]["factor"]!=4:raise ValueError("放大参数不符")
                             elif meta.get("upscale") or meta["style"]!=STYLE:raise ValueError("生成参数不符")
+                            log["input"]={k:meta.get(k) for k in ("width","height","style","strength","upscale","batches","mode","mask")}
+                            if prepare_only:
+                                if masked:
+                                    log["workflow"]=await compile_packet(body,COMFY)
+                                    sample_patch=make_writeback_sample(directory,log["selection"]["target"])
+                                log["prepared"]=True
+                                raise ValueError("已完成提交前校验")
                             await guard()
                             log["submitted"]=True
-                            log["input"]={k:meta.get(k) for k in ("width","height","style","strength","upscale","batches")}
+                        elif masked and (method,path)==("POST","/context"):
+                            body=req.with_suffix(".body").read_bytes()
                         elif (method,path) in [("GET","/health"),("POST","/connect"),("GET","/jobs")]:body=None
                         elif own and method=="GET" and path in ["/jobs/"+own+suffix for suffix in ("","/preview","/pixels","/png","/archive")]:body=None
                         else:raise ValueError("未预期的验收请求 "+method+" "+path)
-                        async with http.request(method,BRIDGE+path,headers=HEADERS,data=body) as res:
+                        headers=HEADERS | ({"Content-Type":"application/json"} if path=="/context" else {})
+                        async with http.request(method,BRIDGE+path,headers=headers,data=body) as res:
                             status=res.status
                             data=await res.read()
+                        if path=="/context" and status==200:log["plan"]=json.loads(data)
                         if path=="/jobs" and method=="POST" and status==202:
                             own=json.loads(data)["jobs"][0]["id"]
                             log["job"]=own
@@ -120,6 +142,9 @@ async def run(mode):
                 await asyncio.sleep(.08)
             if not (directory/"host.json").exists():raise TimeoutError("Photoshop 未返回验收结果")
             log["host"]=json.loads((directory/"host.json").read_bytes())
+            if prepare_only and log.get("prepared") and log["host"].get("prepared") and not log["host"].get("error"):
+                if masked:log["sampleWriteback"]=check_layer(directory,sample_patch,log["selection"]["target"])
+                return
             if not log["host"]["passed"]:raise ValueError(log["host"]["error"])
             finished=await json_get(BRIDGE+"/jobs/"+own)
             if finished["state"]!="done":raise ValueError(str(finished))
@@ -133,6 +158,11 @@ async def run(mode):
             async with http.get(BRIDGE+"/jobs/"+own+"/png",headers=HEADERS) as res:
                 res.raise_for_status();expected=QImage.fromData(await res.read())
             actual=QImage(str(directory/"photoshop.png"))
+            if masked:
+                log["writeback"]=check_layer(directory,expected,log["selection"]["target"])
+                log["passed"]=True
+                log["outputSha256"]=hashlib.sha256((directory/"photoshop.png").read_bytes()).hexdigest()
+                return
             if actual.isNull() or expected.size()!=actual.size() or actual.width()!=512 or actual.height()!=512:raise ValueError("输出尺寸不符")
             colors=set();max_error=0
             for y in range(512):
@@ -153,5 +183,7 @@ async def run(mode):
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser()
-    parser.add_argument("mode",choices=["upscale","generate"])
-    asyncio.run(run(parser.parse_args().mode))
+    parser.add_argument("mode",choices=["upscale","generate","fill","expand","refine-region"])
+    parser.add_argument("--prepare-only",action="store_true",help="验证提交数据；有选区时编译工作流并检查样本回写，全程不提交推理")
+    args=parser.parse_args()
+    asyncio.run(run(args.mode,args.prepare_only))
