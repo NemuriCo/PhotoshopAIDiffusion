@@ -35,7 +35,7 @@ def inspect_edit_modes(style, models, files, image, mask):
         print(f"  {mode.name}, edit={editing}: {graph.node_count} nodes")
 
 
-async def inspect(port, edit_modes=False):
+async def inspect(port, edit_modes=False, live=False):
     app = QCoreApplication.instance() or QCoreApplication([])
     async def process_events():
         while True:
@@ -59,6 +59,20 @@ async def inspect(port, edit_modes=False):
             if checkpoint == "not-found":
                 continue
             print(f"\n{style.name}: {checkpoint}")
+            if live:
+                for selection in (None, mask):
+                    try:
+                        work = prepare_work(style, models, files, *image.extent, "landscape", "", .3,
+                                            image, selection, InpaintMode.fill, seed=42, live=True,
+                                            selection_size=selection.bounds.extent if selection else None)
+                        graph = workflow.create(work, models)
+                        missing = {n["class_type"] for n in graph.root.values() if n["class_type"] not in models.node_inputs}
+                        if missing:
+                            raise ValueError(f"Missing nodes: {missing}")
+                        print(f"  {work.kind.name}: {work.sampling.sampler} {work.sampling.total_steps}, {graph.node_count} nodes")
+                    except (ValueError, RuntimeError) as error:
+                        print(f"  Live unavailable: {error}")
+                continue
             if edit_modes:
                 inspect_edit_modes(style, models, files, image, mask)
                 continue
@@ -92,5 +106,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--comfy-port", type=int, default=8188)
     parser.add_argument("--edit-modes", action="store_true")
+    parser.add_argument("--live", action="store_true")
     options = parser.parse_args()
-    asyncio.run(inspect(options.comfy_port, options.edit_modes))
+    asyncio.run(inspect(options.comfy_port, options.edit_modes, options.live))

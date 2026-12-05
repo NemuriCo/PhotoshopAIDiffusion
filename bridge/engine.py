@@ -3,8 +3,8 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from time import monotonic
 
-from PyQt5.QtCore import QByteArray
-from PyQt5.QtGui import QImage
+from PyQt5.QtCore import QByteArray, Qt
+from PyQt5.QtGui import QBrush, QColor, QImage, QPainter
 from ai_diffusion.backend.api import ConditioningInput, ControlInput, FillMode, InpaintMode, InpaintParams, UpscaleInput, WorkflowKind
 from ai_diffusion.backend.resources import ControlMode, UpscalerName
 from ai_diffusion.backend.client import ClientEvent, MissingResources, loras_to_upload, resolve_arch
@@ -16,7 +16,7 @@ from ai_diffusion.settings import PerformanceSettings, settings
 from ai_diffusion.style import Styles
 from ai_diffusion.model.selection import calc_selection_pre_process, get_selection_modifiers
 from ai_diffusion.text import extract_layers
-from .conditioning import build_conditioning, control_catalog, split_layers
+from .conditioning import build_conditioning, control_catalog, layer_mask, split_layers
 
 
 MAX_PIXELS = 8 * 1024 * 1024
@@ -78,7 +78,7 @@ def result_pixels(image):
 
 def prepare_work(style, models, files, width, height, prompt, negative, strength, image=None,
                  mask=None, mode=InpaintMode.automatic, conditioning=None, seed=None, resolution=1.0,
-                 *, editing=False, prompt_style=None, custom=None, selection_size=None, references=None):
+                 *, editing=False, prompt_style=None, custom=None, selection_size=None, references=None, live=False, region_size=None):
     seed = workflow.generate_seed() if seed is None else seed
     arch = resolve_arch(style, models)
     if mask and mode is InpaintMode.automatic:
@@ -87,12 +87,14 @@ def prepare_work(style, models, files, width, height, prompt, negative, strength
     source = conditioning or ConditioningInput(prompt, negative)
     source.edit_reference = editing
     cond = workflow.prepare_prompts(source, prompt_style or style, seed, arch, ref_layers=references,
-                                    inpaint=mode if mask and strength == 1 else None, files=files)
+                                    inpaint=mode if mask and strength == 1 and not live else None, files=files, is_live=live)
     kind = WorkflowKind.generate if strength == 1 and not editing else WorkflowKind.refine
     inpaint = None
     if mask:
-        kind = WorkflowKind.inpaint if kind is WorkflowKind.generate else WorkflowKind.refine_region
-        if mode is InpaintMode.custom:
+        kind = WorkflowKind.inpaint if kind is WorkflowKind.generate and not live else WorkflowKind.refine_region
+        if live:
+            inpaint = InpaintParams(InpaintMode.fill, mask.bounds)
+        elif mode is InpaintMode.custom:
             inpaint = InpaintParams(mode, mask.bounds, FillMode.none if editing else FillMode[custom["fill"]])
             inpaint.use_inpaint_model = custom["seamless"]
             inpaint.use_condition_mask = custom["focus"]
@@ -101,13 +103,18 @@ def prepare_work(style, models, files, width, height, prompt, negative, strength
         if selection_size:
             mods = get_selection_modifiers(arch, mode, strength)
             inpaint = calc_selection_pre_process(inpaint, Bounds(0, 0, *selection_size), mods)
+        elif live and region_size:
+            free = mask.bounds.extent - region_size
+            inpaint.grow = max(8,min(128,free.shortest_side//2))
+            inpaint.feather = inpaint.grow//2
+            inpaint.blend = max(inpaint.feather//2,15)
     if kind is WorkflowKind.refine and image is None:
         raise ValueError("Refine needs canvas pixels")
     return workflow.prepare(kind, image if image is not None else Extent(width, height),
                             cond.conditioning, style, seed, models, files,
                             PerformanceSettings(batch_size=1, resolution_multiplier=resolution),
                             strength=strength, loras=cond.loras,
-                            mask=mask, inpaint=inpaint)
+                            mask=mask, inpaint=inpaint, is_live=live)
 
 
 class PhotoshopComfyClient(ComfyClient):
@@ -188,10 +195,13 @@ class Job:
     progress: float = 0
     error: str = ""
     image: Image | None = None
+    live_canvas: Image | None = None
+    live_preview: Image | None = None
     touched: float = field(default_factory=monotonic)
 
     def fail(self, message):
         self.state, self.error, self.image = "error", message, None
+        self.live_canvas = None
 
 
 class Engine:
@@ -237,9 +247,12 @@ class Engine:
             if cp == "not-found":
                 continue
             sampling = workflow.sampling_from_style(style, 1.0, False)
+            live_sampling = workflow.sampling_from_style(style, 1.0, True)
             arch = resolve_arch(style, self.client.models)
             result.append({"id": style.filename, "name": style.name, "checkpoint": cp, "icon": checkpoint_icon(arch),
                            "sampler": sampling.sampler, "scheduler": sampling.scheduler,
+                           "live_sampling": {"sampler": live_sampling.sampler, "scheduler": live_sampling.scheduler,
+                                             "steps": live_sampling.total_steps, "cfg": live_sampling.cfg_scale},
                            "steps": sampling.total_steps, "cfg": sampling.cfg_scale, "edit": arch.is_edit,
                            "edit_style": (style.filename if arch.supports_edit else style.linked_edit_style),
                            "supports_edit": arch.supports_edit, "can_focus": arch.name == "sd15" or arch.is_sdxl_like,
@@ -295,9 +308,18 @@ class Engine:
         elif canvas_size:
             image = image_from_pixels(data[:canvas_size], w, h, c)
         mask = None
+        region_size = None
         if selection := meta.get("mask"):
             bounds = Bounds(*selection)
             mask = Mask(bounds, QByteArray(bytes(data[canvas_size:])))
+        elif region := meta.get("live_region"):
+            item = next(((part,payload) for part,payload in layers if part["kind"]=="region" and part["layer"]==region),None)
+            if item is None:
+                raise ValueError("找不到当前区域的图层蒙版")
+            part,payload = item
+            bounds, alpha = layer_mask(part | {"weight":1},payload,Extent(w,h))
+            mask = alpha.to_mask(Bounds(0,0,w,h))
+            region_size = bounds.extent
         works = []
         if meta.get("preprocessor"):
             extent = Extent(w, h)
@@ -321,7 +343,7 @@ class Engine:
                                           InpaintMode[meta.get("mode", "automatic")], conditioning,
                                           seed + offset, resolution, editing=editing, prompt_style=prompt_style,
                                           custom=meta.get("custom"), selection_size=meta.get("selection_size"),
-                                          references=references))
+                                          references=references, live=meta.get("live", False), region_size=region_size))
             extent = mask.bounds.extent if mask else Extent(w, h)
         document = meta.get("document", 0)
         for key in meta.get("replace", []):
@@ -329,9 +351,13 @@ class Engine:
             if prior and prior.state == "queued" and prior.document == document:
                 await self.cancel_job(key, queued_only=True)
         keys = []
+        live_canvas = image if meta.get("live") else None
+        if live_canvas is not None and mask is not None and mask.bounds.extent != live_canvas.extent:
+            live_canvas = Image.crop(live_canvas, mask.bounds)
         for work in works:
             key = await client.enqueue(work, front=meta.get("front", False))
-            self.jobs[key] = Job(*extent, seed=work.sampling.seed if work.sampling else None, document=document)
+            self.jobs[key] = Job(*extent, seed=work.sampling.seed if work.sampling else None, document=document,
+                                 live_canvas=live_canvas)
             keys.append(key)
         return keys
 
@@ -344,6 +370,7 @@ class Engine:
         cancelled = await self.client.cancel_one(key, queued_only)
         if cancelled and job.state != "done":
             job.state, job.error, job.touched = "cancelled", "", monotonic()
+            job.live_canvas = None
         return cancelled
 
     async def listen(self, client):
@@ -366,6 +393,17 @@ class Engine:
                             job.fail("ComfyUI returned an unexpected image size")
                         else:
                             job.state, job.progress, job.image = "done", 1, msg.images[0]
+                            if job.live_canvas is not None:
+                                canvas = Image.copy(job.live_canvas)
+                                painter = QPainter(canvas._qimage)
+                                painter.setCompositionMode(QPainter.CompositionMode_Multiply)
+                                painter.setBrush(QBrush(QColor(0, 0, 96, 192), Qt.DiagCrossPattern))
+                                painter.drawRect(0, 0, canvas.width, canvas.height)
+                                painter.setCompositionMode(QPainter.CompositionMode_SourceOver)
+                                painter.drawImage(0, 0, job.image._qimage)
+                                painter.end()
+                                job.live_preview = canvas
+                                job.live_canvas = None
                     job.touched = monotonic()
         finally:
             self.connected.clear()
@@ -380,10 +418,11 @@ class Engine:
         total = 0
         for key, job in reversed(list(self.jobs.items())):
             if job.image is not None:
-                if total and total + job.image.size > settings.history_size * 1024**2:
+                size = job.image.size + (job.live_preview.size if job.live_preview else 0)
+                if total and total + size > settings.history_size * 1024**2:
                     del self.jobs[key]
                 else:
-                    total += job.image.size
+                    total += size
         for key, job in list(self.jobs.items()):
             age = monotonic() - job.touched
             if job.state in ("error", "cancelled") and age > 300:

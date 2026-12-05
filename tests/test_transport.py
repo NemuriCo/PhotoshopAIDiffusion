@@ -4,7 +4,8 @@ import unittest
 
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
-from bridge.engine import Engine, image_from_pixels
+from bridge.engine import Engine, image_from_pixels, result_pixels
+from ai_diffusion.image import Image
 from bridge.server import application
 from test_bridge import packet
 
@@ -80,7 +81,10 @@ class TransportTest(unittest.IsolatedAsyncioTestCase):
                     "VAEEncode", "VAEDecode", "KSamplerAdvanced", "EmptyLatentImage", "ImageScale",
                     "CFGGuider", "RandomNoise", "KSamplerSelect", "SamplerCustomAdvanced",
                     "BasicScheduler", "SplitSigmas", "AlignYourStepsScheduler", "RescaleCFG",
-                    "ModelSamplingDiscrete", "ETN_NSFWFilter", "ImageBatch", "EmptySD3LatentImage"]}
+                    "ModelSamplingDiscrete", "ETN_NSFWFilter", "ImageBatch", "EmptySD3LatentImage", "LoraLoader", "LoraLoaderModelOnly",
+                    "DifferentialDiffusion", "ETN_ApplyMaskToImage", "ETN_AttentionMask", "ETN_BackgroundRegion", "ETN_DefineRegion",
+                    "INPAINT_ColorMatch", "INPAINT_ExpandMask", "INPAINT_ShrinkMask", "ImageToMask", "MaskToImage",
+                    "SetLatentNoiseMask", "ThresholdMask"]}
                 nodes["CheckpointLoaderSimple"] = {"input": {"required": {"ckpt_name": [[style_checkpoint]]}}}
                 nodes["UpscaleModelLoader"] = {"input": {"required": {"model_name": [["fixture.pth"]]}}}
                 nodes["ImageUpscaleWithModel"] = {}
@@ -146,6 +150,41 @@ class TransportTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual((await png.read())[:8], bytes.fromhex("89504e470d0a1a0a"))
                     self.assertEqual((await client.delete(path)).status, 204)
                     self.assertEqual((await client.get(path)).status, 404)
+                    # Advertise the sampler LoRA only in this isolated fixture.
+                    engine.client.models.loras.append("hyper")
+                    r = await client.post("/jobs", data=packet(meta | {"live":True, "seed":42}, bytes(512*512*3)))
+                    self.assertEqual(r.status, 202, await r.text())
+                    live_path = "/jobs/" + (await r.json())["id"]
+                    while (status := await (await client.get(live_path)).json())["state"] in ("queued","running"):
+                        await asyncio.sleep(.03)
+                    self.assertEqual(status["state"], "done", status)
+                    self.assertIn("hyper", str(observed[-1]))
+                    preview = await client.get(live_path+"/live-preview")
+                    self.assertEqual(preview.content_type, "image/png")
+                    self.assertEqual((await preview.read())[:8], bytes.fromhex("89504e470d0a1a0a"))
+                    self.assertEqual(await (await client.get(live_path+"/pixels")).read(), pixels)
+                    expanded = await client.get(live_path+"/live-png?width=520&height=518&x=5&y=3")
+                    self.assertEqual(expanded.status,200)
+                    rgba = result_pixels(Image.from_bytes(await expanded.read(),"PNG"))
+                    self.assertEqual(rgba[:4],bytes(4))
+                    self.assertEqual(rgba[(3*520+5)*4:][:4],pixels[:4])
+                    rect = await client.post("/context",json=dict(width=1024,height=1024,mask=[330,300,160,72],mode="fill",
+                                                                 live=True,region=True,plan=True,sd15=False,strength=.3))
+                    bounds = await rect.json()
+                    self.assertEqual(bounds["right"]-bounds["left"],800)
+                    self.assertEqual(bounds["bottom"]-bounds["top"],800)
+                    self.assertEqual((await client.delete(live_path)).status, 204)
+                    region = dict(kind="region",layer=7,x=128,y=128,width=256,height=256,components=1,
+                                  bytes=256**2,weight=.5,prompt="a lake")
+                    r = await client.post("/jobs",data=packet(meta | {"live":True,"seed":42,"live_region":7,
+                        "layers":[region]}, bytes(512*512*3)+bytes([192])*256**2))
+                    self.assertEqual(r.status,202,await r.text())
+                    regional_path = "/jobs/"+(await r.json())["id"]
+                    while (status := await (await client.get(regional_path)).json())["state"] in ("queued","running"):
+                        await asyncio.sleep(.03)
+                    self.assertEqual(status["state"],"done",status)
+                    self.assertIn("SetLatentNoiseMask",str(observed[-1]))
+                    self.assertEqual((await client.delete(regional_path)).status,204)
                     options = {"model": "fixture.pth", "factor": 2, "refine": False, "overlap": -1,
                                "guidance": .5, "use_prompt": False}
                     r = await client.post("/jobs", data=packet(meta | {"upscale": options, "style": ""},

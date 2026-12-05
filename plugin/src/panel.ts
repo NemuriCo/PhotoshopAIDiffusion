@@ -7,6 +7,7 @@ import { bindPrompt } from "./prompt.js";
 import { ConditioningLayers, Modes } from "./conditioning.js";
 import { GenerationModes, ModeStyle } from "./generation.js";
 import { QueueOptions } from "./queue.js";
+import { LiveScheduler } from "./live.js";
 declare function require(name: "photoshop"): PngHost;
 declare function require(name: "uxp"): {host: {version: string; uiLocale?: string}};
 declare function require(name: "./zh-cn.json"): {translations: Record<string, string>};
@@ -22,7 +23,8 @@ const strength = el<HTMLElement & { value: number }>("strength");
 const generate = el<HTMLButtonElement>("generate"), connect = el<HTMLButtonElement>("connect");
 const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 let busy = false;
-type Preset = ModeStyle & PickerStyle & { checkpoint: string; sampler: string; scheduler: string; steps: number; cfg: number; edit: boolean; unblur: boolean; controls: Modes };
+type Sampling = {sampler:string; scheduler:string; steps:number; cfg:number};
+type Preset = ModeStyle & PickerStyle & Sampling & { checkpoint: string; live_sampling:Sampling; edit: boolean; unblur: boolean; controls: Modes };
 let presets: Preset[] = [];
 let link: "untried" | "bridge" | "catalog" | "offline" | "comfyError" = "untried";
 let modelCount = 0, loraCount = 0;
@@ -39,6 +41,12 @@ let selectionMode: "fill" | "expand" | undefined;
 let documentError = "";
 const say = (s: string) => { el("status").textContent = s; };
 const tr = (zh: string, en: string) => lang.value === "zh" ? translations[en] || zh : en;
+const inLive = () => el<HTMLButtonElement>("workspace").value === "live";
+const liveStrengths = new Map<number,number>();
+const liveResults = new Map<number,{id:string; frame:Capture; preview:string}>();
+let liveDocument:number|undefined;
+let liveProgress = "";
+const live = new LiveScheduler(liveSignature,()=>buildPacket(undefined,false,true),generateLive,controls,say);
 const generation = new GenerationModes(tr,controls);
 const queue = new QueueOptions(tr, scope => void run(async () => {
   const jobs = [...outstanding.values()].filter(j => j.frame.id === documentId && (scope === "all" || j.state === scope));
@@ -56,12 +64,136 @@ const conditioning = new ConditioningLayers(host, tr, (docId, mode, bind, fromRe
     if (host.app.activeDocument.id !== docId) throw new Error(tr("请切回原文档", "Return to the source document"));
     await submitJob({mode, bind, fromRegions});
   });
-}, say);
+}, say, inLive);
 
 function option(menu: HTMLSelectElement, value: string, label: string) {
   const e = document.createElement("option");
   e.setAttribute("value", value); e.textContent = label; menu.appendChild(e);
 }
+let liveLayout = false;
+function showLive(preset:Preset|undefined) {
+  const visible = inLive(), id = documentId;
+  if (live.active && (!visible || id !== liveDocument || !preset || link !== "catalog")) live.stop();
+  for (const name of ["liveActions","liveParams","liveLayerActions","liveDisplay"])
+    el(name).style.display = visible ? "flex" : "none";
+  if (visible !== liveLayout) {
+    liveLayout=visible;
+    const slot=el(visible ? "liveLayerActions" : "strengthRow");
+    for (const button of visible ? ["addRegion","addControl"] : ["addControl","addRegion"]) slot.appendChild(el(button));
+    if (!visible && pending?.frame.id === id && pending?.preview) {
+      el<HTMLImageElement>("preview").src=pending.preview; el("preview").style.display="block";
+    }
+  }
+  el("generateRow").style.display = visible ? "none" : "flex";
+  source.style.display = visible ? "none" : "block";
+  el("history").style.display = visible ? "none" : "flex";
+  el("progress").style.display = visible ? "none" : "block";
+  if (!visible) { liveProgress=""; return; }
+  for (const name of ["strengthRow","customInpaint","modeMenu","queueOptions","preview","result"])
+    el(name).style.display="none";
+  const play=el<HTMLButtonElement>("livePlay");
+  play.disabled = !live.active && (generate.disabled || !preset);
+  play.setAttribute("aria-pressed",String(live.active));
+  el("playIcon").setAttribute("src","assets/"+(live.active?"pause":"play")+"-dark.svg");
+  const amount=liveStrengths.get(id!) ?? 30;
+  el<HTMLInputElement>("liveStrength").value=String(amount);
+  el<HTMLInputElement>("livePercent").value=String(amount);
+  if (id && document.activeElement !== el("liveSeed")) el<HTMLInputElement>("liveSeed").value=String(queue.liveSeed(id));
+  const editing=generation.editing(preset);
+  el<HTMLButtonElement>("liveEdit").disabled=!preset?.edit_style || preset.edit;
+  el("liveEdit").title=editing ? tr("切换至生成模式","Switch to generate mode") : tr("切换至编辑模式","Switch to edit mode");
+  el("liveEditIcon").setAttribute("src","assets/"+(editing?"workspace-generation":"edit")+"-dark.svg");
+  const result=liveResults.get(id!);
+  el<HTMLButtonElement>("liveApplyLayer").disabled=busy || !result;
+  el<HTMLButtonElement>("liveApply").disabled=busy || !result || !nativePixels;
+  const img=el<HTMLImageElement>("liveImage");
+  if (result && img.getAttribute("data-job")!==result.id) { img.src=result.preview; img.setAttribute("data-job",result.id); }
+  img.style.display=result?"block":"none";
+  el("liveProgress").textContent=live.active ? liveProgress : "";
+}
+
+function liveSignature() {
+  if (!inLive() || !liveDocument || documentId!==liveDocument || !host.app.documents.length) return undefined;
+  const doc=host.app.activeDocument;
+  if (doc.id!==liveDocument || !presets.some(s=>s.id===style.value)) return undefined;
+  return JSON.stringify([doc.id,doc.width,doc.height,doc.activeHistoryState?.id ?? Math.floor(Date.now()/1000),
+    doc.activeLayers[0]?.id,documentRevision,style.value,liveStrengths.get(doc.id) ?? 30,queue.liveSeed(doc.id),
+    generation.editing(presets.find(p=>p.id===style.value)),el<HTMLTextAreaElement>("positive").value,
+    el<HTMLTextAreaElement>("negative").value,conditioning.liveState()]);
+}
+
+async function generateLive(packet:Awaited<ReturnType<typeof buildPacket>>,current:()=>boolean) {
+  const valid=()=>current() && host.app.documents.length>0 && host.app.activeDocument.id===packet.frame.id && inLive();
+  if (!valid()) return;
+  const reply=await (await api("/jobs","POST",packet.body.buffer)).json();
+  style.used(packet.styleId);
+  const path="/jobs/"+reply.id;
+  let retained=false, finished=false;
+  try {
+    for (;;) {
+      const state=await (await api(path)).json();
+      if (state.state==="error" || state.state==="cancelled") {
+        finished=true; throw new Error(state.error || tr("任务已取消","Job cancelled"));
+      }
+      if (state.state==="done") { finished=true; break; }
+      if (valid()) {
+        liveProgress=Math.round(state.progress*100)+"%";
+        el("liveProgress").textContent=liveProgress;
+      }
+      await delay(100);
+    }
+    if (!valid()) return;
+    const data=new Uint8Array(await (await api(path+"/live-preview")).arrayBuffer());
+    let binary="";
+    for (let i=0;i<data.length;i+=8192) binary+=String.fromCharCode(...data.subarray(i,i+8192));
+    if (!valid()) return;
+    const previous=liveResults.get(packet.frame.id);
+    liveResults.set(packet.frame.id,{id:reply.id,frame:packet.frame,preview:"data:image/png;base64,"+btoa(binary)});
+    retained=true; liveProgress=""; controls();
+    if (previous) await releaseLive(previous.id);
+  } finally {
+    if (finished && !retained) await releaseLive(reply.id);
+  }
+}
+async function releaseLive(id:string) {
+  const response=await fetch("http://127.0.0.1:7823/jobs/"+id,{method:"DELETE",headers:{"X-Photoshop-AI":"1"}});
+  if (!response.ok && response.status!==404) throw new Error(await response.text());
+}
+async function applyLive(newLayer:boolean) {
+  const result=liveResults.get(documentId!);
+  if (!result) return;
+  const layerId=newLayer ? undefined : host.app.activeDocument.activeLayers[0]?.id;
+  if (!newLayer && !layerId) throw new Error(tr("请选择图层","Select a layer"));
+  const name=tr("实时","Live")+" · AI";
+  if (nativePixels) {
+    const bytes=await (await api("/jobs/"+result.id+"/pixels")).arrayBuffer();
+    await apply(host,result.frame,new Uint8Array(bytes),name,layerId);
+  } else {
+    const f=result.frame, cropped=f.width!==f.docWidth || f.height!==f.docHeight;
+    const suffix=cropped ? "/live-png?width="+f.docWidth+"&height="+f.docHeight+"&x="+f.area.left+"&y="+f.area.top : "/png";
+    const bytes=await (await api("/jobs/"+result.id+suffix)).arrayBuffer();
+    await chooseExchange(exchange);
+    await applyPng(host,result.frame,bytes,name);
+  }
+}
+el("livePlay").addEventListener("click",()=>{
+  if (live.active) { live.stop(); return; }
+  if (!documentId || generate.disabled || !inLive()) return;
+  liveDocument=documentId; liveProgress=""; say(""); live.start();
+});
+el("liveEdit").addEventListener("click",()=>generation.toggleEdit());
+el("liveApply").addEventListener("click",()=>run(()=>applyLive(false)));
+el("liveApplyLayer").addEventListener("click",()=>run(()=>applyLive(true)));
+for (const [id,event] of [["liveStrength","input"],["liveStrength","change"],["livePercent","change"]] as const)
+  el(id).addEventListener(event,()=>{
+    const amount=Number(el<HTMLInputElement>(id).value);
+    if (documentId && Number.isInteger(amount) && amount>=1 && amount<=100) liveStrengths.set(documentId,amount);
+    controls();
+  });
+el("liveSeed").addEventListener("change",()=>{
+  if (documentId) el<HTMLInputElement>("liveSeed").value=String(queue.liveSeed(documentId,Number(el<HTMLInputElement>("liveSeed").value)));
+});
+el("liveRandom").addEventListener("click",()=>{ if (documentId) { queue.liveSeed(documentId,Math.floor(Math.random()*2**32)); controls(); } });
 function controls() {
   const preset = presets.find(s => s.id === style.value);
   const upscale = inUpscale();
@@ -81,7 +213,8 @@ function controls() {
   if (upscale) el("generateLabel").textContent=tr("放大","Upscale");
   source.disabled = busy;
   el<HTMLInputElement>("strengthNumber").value = String(strength.value);
-  el("sampling").textContent = effective ? [effective.sampler, effective.scheduler, effective.steps + tr(" 步", " steps"), "CFG " + effective.cfg].join(" · ") : "";
+  const sampling=inLive() ? effective?.live_sampling : effective;
+  el("sampling").textContent = sampling ? [sampling.sampler, sampling.scheduler, sampling.steps + tr(" 步", " steps"), "CFG " + sampling.cfg].join(" · ") : "";
   const unknown = tr("待检查", "unchecked");
   const available = tr("已连接", "connected");
   const offline = tr("不可用", "unavailable");
@@ -91,9 +224,16 @@ function controls() {
     (link === "catalog" ? "\n" + modelCount + tr(" 个模型", " models") + " · " + loraCount + " LoRA · " + presets.length + tr(" 个风格", " styles") : "");
   el("documentState").textContent = documentError || (!documentId ? tr("请打开 Photoshop 文档", "Open a Photoshop document") :
     link === "catalog" && style.value && !preset ? tr("所选风格的模型不可用", "Style checkpoint is unavailable") : "");
+  showLive(preset);
 }
 function labels() {
   upscaleLabels(tr);
+  for (const [id,key] of [["livePlay","Start/stop live preview"],["liveApply","Copy the current result to the active layer"],
+    ["liveApplyLayer","Create a new layer with the current result"],["liveRandom","Generate a random seed value to get a variation of the image."]] as const) {
+    el(id).title=tr(key,key); el(id).setAttribute("aria-label",tr(key,key));
+  }
+  el("liveStrengthLabel").textContent = tr("强度","Strength")+": ";
+  el("liveSeedLabel").textContent = tr("种子","Seed")+": ";
   const selected = source.value;
   source.innerHTML = "";
   option(source, "canvas", tr("合成画布", "Canvas")); option(source, "layer", tr("当前图层", "Active Layer"));
@@ -218,10 +358,11 @@ async function observe(item: ResultItem) {
   await syncHistory();
 }
 async function syncHistory() {
-  const known = new Set([...history.map(i => i.id), ...outstanding.keys()]);
+  const known = new Set([...history.map(i => i.id), ...outstanding.keys(), ...Array.from(liveResults.values(),r=>r.id)]);
   const {ids} = await (await api("/jobs")).json() as {ids: string[]};
   const expired = (id: string) => known.has(id) && !ids.includes(id);
   history = history.filter(item => !expired(item.id));
+  for (const [doc,item] of liveResults) if (expired(item.id)) liveResults.delete(doc);
   for (const id of outstanding.keys()) if (expired(id)) outstanding.delete(id);
   if (pending && expired(pending.id)) clearResult();
   renderHistory();
@@ -248,7 +389,7 @@ function connectPanel(preferred?: string) { return run(async () => {
     recentStyles:string[]; recentStylesCount:number; initialStyle:PickerStyle};
   try {
     data = await (await api("/connect", "POST")).json();
-    if (!("generation_modes" in data) || !data.initialStyle?.id || !Array.isArray(data.recentStyles) || !Array.isArray(data.upscalers)
+    if (!("live" in data) || !("generation_modes" in data) || !data.initialStyle?.id || !Array.isArray(data.recentStyles) || !Array.isArray(data.upscalers)
         || !data.styles.every(s => s.controls?.reference && s.icon))
       throw new Error(tr("请重启项目的新版 Bridge", "Restart the updated project Bridge"));
   } catch (e) {
@@ -271,13 +412,15 @@ el("workspaceSettings").addEventListener("click", () => {
 el("settingsToggle").addEventListener("click", () => {
   const p = el("preferences"); p.style.display = p.style.display === "block" ? "none" : "block";
 });
-bindPrompt(() => { if (!inUpscale() && !generate.disabled) void run(() => submitJob()); });
+bindPrompt(() => { if (!inLive() && !inUpscale() && !generate.disabled) void run(() => submitJob()); });
 bindStyleEditor(el("editStyles"), el("styleEditor"), api, tr, () => style.value, connectPanel);
 bindUpscale(controls);
-async function submitJob(preprocessor?: {mode: string; bind: (id: number) => void; fromRegions?: boolean}, replace = false) {
+type Preprocessor = {mode:string; bind:(id:number)=>void; fromRegions?:boolean};
+async function buildPacket(preprocessor?:Preprocessor, replace = false, liveJob = false) {
   const upscale = !preprocessor && inUpscale() ? upscaleSettings() : undefined;
   const origin = documentId!;
   const queueSettings = queue.settings(origin, !upscale && !preprocessor, [...outstanding.values()]);
+  if (liveJob) Object.assign(queueSettings,{batches:1,seed:queue.liveSeed(origin),replace:[]});
   if (replace) {
     queueSettings.front = false;
     queueSettings.replace = [...outstanding.values()].filter(j => j.frame.id === origin && j.state === "queued").map(j => j.id);
@@ -285,25 +428,41 @@ async function submitJob(preprocessor?: {mode: string; bind: (id: number) => voi
   const styleId = style.value || "";
   const editing = !upscale && !preprocessor && generation.editing(presets.find(p=>p.id===styleId));
   const options = generation.snapshot();
+  if (liveJob) { options.mode="fill"; options.context="automatic"; }
   const negative = el<HTMLTextAreaElement>("negative").value;
   const fromRegions = !!preprocessor?.fromRegions;
-  const amount = fromRegions ? 1 : upscale ? upscaleStrength() : Number(strength.value) / 100;
+  const amount = liveJob ? (liveStrengths.get(origin) ?? 30)/100 : fromRegions ? 1 : upscale ? upscaleStrength() : Number(strength.value) / 100;
   const wholeCanvas = !!upscale || !!preprocessor;
   const read = !fromRegions && (wholeCanvas || amount < 1 || editing);
-  const layerOnly = !wholeCanvas && source.value === "layer";
+  const layerOnly = !liveJob && !wholeCanvas && source.value === "layer";
   const useLayers = fromRegions || (!preprocessor && (!upscale || (upscale.refine && upscale.use_prompt)));
   if (!nativePixels && (/<layer:[^>]+>/i.test(el<HTMLTextAreaElement>("positive").value) || read || (useLayers && documentId && conditioning.hasLayers(documentId)))) await chooseExchange(exchange);
   const prompt = el<HTMLTextAreaElement>("positive").value;
+  const preset=presets.find(p=>p.id===styleId);
+  const sd15=(editing && preset?.edit_style ? presets.find(p=>p.id===preset.edit_style) : preset)?.icon==="sd-version-15";
+  let liveRegion:number|undefined;
+  const regionContext=liveJob ? async (f:Capture) => {
+    const region=conditioning.liveRegion();
+    if (!region) return undefined;
+    const b=region.bounds, left=Math.max(0,Math.floor(b.left)), top=Math.max(0,Math.floor(b.top));
+    const w=Math.min(f.docWidth,Math.ceil(b.right))-left, h=Math.min(f.docHeight,Math.ceil(b.bottom))-top;
+    if (w===f.docWidth && h===f.docHeight) return undefined;
+    if (w<=0 || h<=0) throw new Error(tr("区域图层没有像素","Region layer is empty"));
+    liveRegion=region.id;
+    return (await api("/context","POST",JSON.stringify({width:f.docWidth,height:f.docHeight,strength:amount,plan:true,
+      mode:"fill",live:true,sd15,region:true,mask:[left,top,w,h]}))).json() as Promise<Capture["area"]>;
+  } : undefined;
   const frame = nativePixels ? await capture(host, read, layerOnly, async f => {
     const mode=options.mode==="automatic" ? (f.width>=f.docWidth || f.height>=f.docHeight?"expand":"fill") : options.mode;
     const layer=options.layer;
     const left=layer ? Math.max(0,Math.floor(layer.left)) : 0, top=layer ? Math.max(0,Math.floor(layer.top)) : 0;
     const result = await api("/context", "POST", JSON.stringify({width:f.docWidth,height:f.docHeight,plan:true,mode,editing,
+      live:liveJob,sd15,
       context:options.context,layer_bounds:layer?[left,top,Math.min(f.docWidth,Math.ceil(layer.right))-left,Math.min(f.docHeight,Math.ceil(layer.bottom))-top]:undefined,
       inverse_bounds:mode==="replace_background" && amount===1?inverseBounds(f):undefined,
       mask:[f.area.left,f.area.top,f.width,f.height],strength:amount}));
     return await result.json() as MaskPlan;
-  }, wholeCanvas) : await capturePng(host, read, layerOnly, wholeCanvas);
+  }, wholeCanvas,regionContext) : await capturePng(host, read, layerOnly, wholeCanvas,regionContext);
   if (frame.id !== origin) throw new Error(tr("源文档已改变", "Source document changed"));
   let selection: number[] | undefined;
   if (preprocessor?.mode === "hands") {
@@ -317,7 +476,7 @@ async function submitJob(preprocessor?: {mode: string; bind: (id: number) => voi
   const attachments = useLayers ? await conditioning.capture(frame, nativePixels, fromRegions, wholeCanvas ? undefined : prompt) : [];
   const mask = frame.mask ? [frame.area.left-context.left, frame.area.top-context.top, frame.width, frame.height] : undefined;
   const metadata = JSON.stringify({ width: context.right-context.left, height: context.bottom-context.top,
-    components: frame.components, encoding: frame.encoding, mask, mode, editing, custom:mode==='custom'?options.custom:undefined, selection_size:frame.selectionSize, style: styleId, prompt, upscale, ...queueSettings,
+    components: frame.components, encoding: frame.encoding, mask, mode, editing, live:liveJob || undefined, live_region:liveRegion, custom:mode==='custom'?options.custom:undefined, selection_size:frame.selectionSize, style: styleId, prompt, upscale, ...queueSettings,
     preprocessor: fromRegions ? undefined : preprocessor?.mode, selection,
     negative, strength: amount, layers: attachments.map(a => a.meta) });
   // UXP versions without TextEncoder can still encode Unicode through URI encoding.
@@ -334,6 +493,11 @@ async function submitJob(preprocessor?: {mode: string; bind: (id: number) => voi
   for (const a of attachments) { body.set(a.bytes, offset); offset += a.bytes.length; }
   delete frame.pixels;
   if (frame.selectionSize) delete frame.mask;
+  return {body,frame,location:JSON.stringify([frame.id,frame.docWidth,frame.docHeight,frame.area]),
+    styleId,mode,prompt,negative,amount,queueSettings,upscale,fromRegions};
+}
+async function submitJob(preprocessor?:Preprocessor,replace=false) {
+  const {body,frame,styleId,mode,prompt,negative,amount,queueSettings,upscale,fromRegions} = await buildPacket(preprocessor,replace);
   if (fromRegions && preprocessor) {
     const output = await (await api("/segmentation/" + (nativePixels ? "pixels" : "png"), "POST", body.buffer)).arrayBuffer();
     const name = "[Control] " + tr("分割", "Segment");

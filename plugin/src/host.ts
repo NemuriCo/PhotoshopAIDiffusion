@@ -14,6 +14,7 @@ type Imaging = {
 export type Layer = { id: number; name: string; kind: string; bounds: Bounds; visible: boolean;
   layers?: Layer[]; delete(): Promise<void> };
 type Document = {
+  activeHistoryState?: {id:number};
   id: number; width: number; height: number; resolution: number; activeLayers: Layer[]; layers: Layer[];
   createLayer(options: { name: string }): Promise<Layer>;
 };
@@ -135,7 +136,8 @@ function alignMask(frame: Capture, plan: MaskPlan) {
 }
 
 export async function capture(host: Host, readPixels: boolean, layerOnly = false,
-  selectionContext?: (frame: Capture) => Promise<Bounds | MaskPlan>, wholeCanvas = false): Promise<Capture> {
+  selectionContext?: (frame: Capture) => Promise<Bounds | MaskPlan>, wholeCanvas = false,
+  regionContext?: (frame:Capture)=>Promise<Bounds|undefined>): Promise<Capture> {
   const api = imagingAPI(host);
   const { frame, selected, doc } = await frameBounds(host, wholeCanvas);
   const area = frame.area;
@@ -150,6 +152,10 @@ export async function capture(host: Host, readPixels: boolean, layerOnly = false
       else frame.context = plan;
     }
   }
+  if (!frame.mask && regionContext) {
+    const target=await regionContext(frame);
+    if (target) Object.assign(frame,{context:target,area:target,width:target.right-target.left,height:target.bottom-target.top});
+  }
   if (readPixels || frame.context) {
     const bounds = frame.context || area;
     const options: Options = { documentID: doc.id, sourceBounds: bounds, colorSpace: "RGB",
@@ -163,7 +169,7 @@ export async function capture(host: Host, readPixels: boolean, layerOnly = false
   return frame;
 }
 
-export async function apply(host: Host, frame: Capture, pixels: Uint8Array, name: string) {
+export async function apply(host: Host, frame: Capture, pixels: Uint8Array, name: string, targetLayer?:number) {
   const api = imagingAPI(host);
   if (pixels.length !== frame.width * frame.height * 4) throw new Error("Invalid result dimensions");
   if (frame.mask && !frame.selectionSize) {
@@ -185,11 +191,12 @@ export async function apply(host: Host, frame: Capture, pixels: Uint8Array, name
       if (!doc || doc.id !== frame.id || doc.width !== frame.docWidth || doc.height !== frame.docHeight) {
         throw new Error("Return to the original document with its original canvas dimensions / 请切回原文档并确认画布尺寸");
       }
-      const layer = await doc.createLayer({ name });
+      const layer = targetLayer === undefined ? await doc.createLayer({ name }) : doc.activeLayers[0];
+      if (!layer || (targetLayer !== undefined && layer.id !== targetLayer)) throw new Error("当前图层已切换");
       try {
-        await api.putPixels({ documentID: doc.id, layerID: layer.id, imageData: image, replace: true,
+        await api.putPixels({ documentID: doc.id, layerID: layer.id, imageData: image, replace: targetLayer === undefined,
           targetBounds: { left: frame.area.left, top: frame.area.top } });
-      } catch (error) { await layer.delete(); throw error; }
+      } catch (error) { if (targetLayer === undefined) await layer.delete(); throw error; }
       return layer.id;
     }, { commandName: name });
   } finally { image.dispose(); }

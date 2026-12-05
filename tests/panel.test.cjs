@@ -11,30 +11,16 @@ class Element {
   appendChild(child) { this.children.push(child); }
   addEventListener(event, fn) { this.handlers[event] = fn; }
   setAttribute(key, value) { this[key] = value; }
+  getAttribute(key) { return this[key]; }
   removeAttribute(key) { delete this[key]; }
   focus() {}
 }
-test("offline startup, reconnect and style changes work without requesting PNG folder access", async () => {
+function mountPanel(host,fetch) {
   const html = readFileSync("dist/plugin/index.html", "utf8");
   const elements = Object.fromEntries([...html.matchAll(/id="([^"]+)"/g)].map(m => [m[1], new Element()]));
   const document = Object.assign(new Element(), {
     getElementById: id => elements[id], createElement: () => new Element()
   });
-  const host = {app: {version: "24.7", documents: {length: 0}}, action: {}};
-  const catalog = {generation_modes:true,queue:true,recentStyles:["two"],recentStylesCount:4,initialStyle:{id:"one",name:"One",icon:"sd-version-xl"},
-    models: ["a", "b"], loras: [], upscalers: ["real-upscaler.pth"], styles: [
-    {id: "one", icon:"sd-version-xl", name: "One", sampler: "euler", scheduler: "normal", steps: 10, cfg: 4, controls:{reference:{supported:true}}},
-    {id: "two", icon:"sd-version-flux-2", name: "Two", sampler: "dpmpp_2m", scheduler: "karras", steps: 20, cfg: 7, controls:{reference:{supported:true}}}
-  ]};
-  const calls = [];
-  let offline = true;
-  async function fetch(url) {
-    const path = new URL(url).pathname; calls.push(path);
-    if (offline) throw Error("ECONNREFUSED");
-    const data = {"/health": {exchange: "folder", bridge:"0.5.0"}, "/connect": catalog, "/jobs": {ids: []}}[path];
-    assert.ok(data);
-    return { ok: true, json: async () => data };
-  }
   const styleEditor = {};
   runInNewContext(readFileSync("dist/plugin/style-editor.js", "utf8"), {document, exports: styleEditor});
   const upscale = {};
@@ -55,12 +41,33 @@ test("offline startup, reconnect and style changes work without requesting PNG f
   const prompt = {};
   runInNewContext(readFileSync("dist/plugin/prompt.js","utf8"),{document,exports:prompt});
   modules["./prompt.js"] = prompt;
+  modules["./live.js"] = require("../dist/plugin/live.js");
   const layerTools = {};
   runInNewContext(readFileSync("dist/plugin/conditioning.js", "utf8"), {document, exports: layerTools, require: id => modules[id]});
   modules["./conditioning.js"] = layerTools;
   runInNewContext(readFileSync("dist/plugin/panel.js", "utf8"), {
-    require: id => modules[id], exports: {}, document, fetch, setTimeout, clearTimeout, console
+    require: id => modules[id], exports: {}, document, fetch, btoa, setTimeout, clearTimeout, console
   });
+  return elements;
+}
+const catalog = {live:true,generation_modes:true,queue:true,recentStyles:["two"],recentStylesCount:4,initialStyle:{id:"one",name:"One",icon:"sd-version-xl"},
+    models: ["a", "b"], loras: [], upscalers: ["real-upscaler.pth"], styles: [
+    {id: "one", icon:"sd-version-xl", name: "One", sampler: "euler", scheduler: "normal", steps: 10, cfg: 4, controls:{reference:{supported:true}}},
+    {id: "two", icon:"sd-version-flux-2", name: "Two", sampler: "dpmpp_2m", scheduler: "karras", steps: 20, cfg: 7, controls:{reference:{supported:true}}}
+  ]};
+
+test("offline startup, reconnect and style changes work without requesting PNG folder access", async () => {
+  const host = {app: {version: "24.7", documents: {length: 0}}, action: {}};
+  const calls = [];
+  let offline = true;
+  async function fetch(url) {
+    const path = new URL(url).pathname; calls.push(path);
+    if (offline) throw Error("ECONNREFUSED");
+    const data = {"/health": {exchange: "folder", bridge:"0.5.0"}, "/connect": catalog, "/jobs": {ids: []}}[path];
+    assert.ok(data);
+    return { ok: true, json: async () => data };
+  }
+  const elements = mountPanel(host,fetch);
   await wait(0);
   assert.match(elements.status.textContent, /ECONNREFUSED/);
   assert.equal(elements.connect.disabled, false);
@@ -91,6 +98,101 @@ test("offline startup, reconnect and style changes work without requesting PNG f
   elements.refineUpscale.handlers.change();
   assert.equal(elements.tileOptions.style.display, "flex");
   assert.equal(elements.generateLabel.textContent, "放大");
+});
+
+test("built live panel starts on click, revises the canvas, previews and applies only its last result", async () => {
+  const area={left:0,top:0,right:2,bottom:2};
+  const activeLayer={id:4,name:"画稿",bounds:area,kind:"pixel"};
+  const doc={id:19,width:2,height:2,activeHistoryState:{id:1},activeLayers:[activeLayer],layers:[activeLayer],
+    createLayer:async()=>({id:33,delete:async()=>{}})};
+  const writes=[],packets=[],released=[];
+  const host={app:{activeDocument:doc,documents:[doc],version:"24.7"},action:{batchPlay:async()=>[{}]},
+    imaging:{getPixels:async()=>({sourceBounds:area,imageData:{width:2,height:2,components:4,componentSize:8,
+      getData:async()=>new Uint8Array(16).fill(doc.activeHistoryState.id),dispose(){}}}),
+      createImageDataFromBuffer:async bytes=>({bytes,dispose(){}}),putPixels:async opts=>writes.push(opts)},
+    core:{executeAsModal:fn=>fn()}};
+  const json = data=>({ok:true,json:async()=>data});
+  const bytes = data=>({ok:true,arrayBuffer:async()=>Uint8Array.from(data).buffer});
+  async function fetch(url,init={}) {
+    const path=new URL(url).pathname;
+    if (path==="/health") return json({exchange:"folder"});
+    if (path==="/connect") return json(catalog);
+    if (path==="/jobs" && init.method==="POST") {
+      const body=Buffer.from(init.body),n=body.readUInt32BE();
+      packets.push({meta:JSON.parse(body.subarray(4,4+n).toString()),pixels:[...body.subarray(4+n)]});
+      return json({id:String(packets.length)});
+    }
+    if (path==="/jobs") return json({ids:[]});
+    if (init.method==="DELETE") {released.push(path);return {ok:true};}
+    if (path.endsWith("/live-preview")) return bytes([1,2,packets.length]);
+    if (path.endsWith("/pixels")) return bytes(new Uint8Array(16).fill(77));
+    if (/^\/jobs\/\d+$/.test(path)) return json({state:"done"});
+    assert.fail("unexpected test request "+path);
+  }
+  const el=mountPanel(host,fetch);
+  const until=async fn=>{
+    for(let i=0;i<100;i++) {if(fn())return;await wait(10);}
+    assert.fail("panel timeout: "+el.status.textContent);
+  };
+  await until(()=>!el.generate.disabled);
+  el.chooseLive.handlers.click();
+  el.liveSeed.value="42"; el.liveSeed.handlers.change();
+  assert.equal(packets.length,0);
+  el.livePlay.handlers.click();
+  try {
+    await until(()=>el.liveImage["data-job"]==="1");
+    assert.equal(packets[0].meta.live,true);
+    assert.equal(packets[0].meta.strength,.3);
+    assert.equal(packets[0].meta.seed,42);
+    assert.deepEqual(packets[0].pixels,Array(16).fill(1));
+    doc.activeHistoryState.id=2;
+    await until(()=>el.liveImage["data-job"]==="2");
+    assert.deepEqual(packets[1].pixels,Array(16).fill(2));
+    assert.deepEqual(released,["/jobs/1"]);
+  } finally { if(el.livePlay["aria-pressed"]==="true") el.livePlay.handlers.click(); }
+  await el.liveApply.handlers.click();
+  await el.liveApplyLayer.handlers.click();
+  assert.deepEqual(writes.map(w=>[w.layerID,w.replace]),[[4,false],[33,true]]);
+  doc.activeHistoryState.id=3;
+  await wait(140);
+  assert.equal(packets.length,2);
+});
+
+test("live capture coalesces edits, ignores unchanged pixels and drains work on stop", async () => {
+  const {LiveScheduler} = require("../dist/plugin/live.js");
+  let revision=0, pixels=0, time=0, captures=0, concurrent=0;
+  const inputs=[], starts=[];
+  const scheduler=new LiveScheduler(()=>String(revision),async()=>{
+    captures++;
+    return {body:Uint8Array.of(pixels),location:"doc1"};
+  }, async(packet,current)=>{
+    assert.equal(++concurrent,1);
+    starts.push(time); inputs.push(packet.body[0]);
+    if (inputs.length===1) { time+=2000; revision++; }
+    else { scheduler.stop(); assert.equal(current(),false); }
+    concurrent--;
+  },()=>{},assert.fail,async ms=>{
+    time+=ms;
+    if (time===2500 || time===2600) { revision++; pixels++; }
+    if (time>4000) throw Error("live scheduler failed to settle");
+  },()=>time);
+  scheduler.start();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(inputs,[0,2]);
+  assert.equal(captures,3);
+  assert.ok(starts[1]>=2850 && starts[1]<=3000);
+  assert.equal(scheduler.active,false);
+});
+
+test("stopping during live capture prevents submission after an asynchronous host read", async () => {
+  const {LiveScheduler} = require("../dist/plugin/live.js");
+  let finish;
+  const capture=new Promise(resolve=>{finish=resolve;});
+  const scheduler=new LiveScheduler(()=>"one",()=>capture,async()=>assert.fail("stale input was sent"),()=>{},assert.fail);
+  scheduler.start(); scheduler.stop();
+  finish({body:Uint8Array.of(1),location:"doc"});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(scheduler.active,false);
 });
 
 test("styles follow the active document and recent stars follow accepted work", () => {

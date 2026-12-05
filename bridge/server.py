@@ -57,6 +57,14 @@ def unpack(body):
     if meta.get("mode", "automatic") not in InpaintMode.__members__:
         raise ValueError("Unknown inpaint mode")
     editing = meta.get("editing", False)
+    live = meta.get("live", False)
+    region = meta.get("live_region")
+    if region is not None and (not live or type(region) is not int or region <= 0 or meta.get("mask")):
+        raise ValueError("无效的实时区域")
+    if type(live) is not bool or (live and (meta.get("upscale") or meta.get("preprocessor")
+            or meta.get("batches", 1) != 1 or meta.get("seed") is None or meta.get("replace")
+            or meta.get("mode", "automatic") not in ("fill", "automatic"))):
+        raise ValueError("无效的实时预览参数")
     if type(editing) is not bool or (editing and (meta.get("upscale") or meta.get("preprocessor"))):
         raise ValueError("无效的编辑模式")
     if meta.get("mode") == "custom":
@@ -108,13 +116,13 @@ def unpack(body):
         # Inspect IHDR before letting Qt allocate a decoded image.
         if (len(pixels) < 33 or bytes(pixels[:8]) != b"\x89PNG\r\n\x1a\n"
                 or bytes(pixels[12:16]) != b"IHDR" or struct.unpack_from(">II", pixels, 16) != (w, h)
-                or pixels[24] != 8 or c != 0 or (strength == 1 and not (upscale or preprocessor or editing)) or meta.get("mask") is not None):
+                or pixels[24] != 8 or c != 0 or (strength == 1 and not (upscale or preprocessor or editing or region)) or meta.get("mask") is not None):
             raise ValueError("Invalid PNG canvas")
     elif meta.get("mask") is not None:
         rect = selection_bounds(meta["mask"], w, h)
         if c not in (3, 4) or len(pixels) != w*h*c + rect.width*rect.height:
             raise ValueError("Invalid canvas or selection mask data")
-    elif strength == 1 and not (upscale or preprocessor or editing):
+    elif strength == 1 and not (upscale or preprocessor or editing or region):
         if c or pixels:
             raise ValueError("Generate expects dimensions only")
     elif c not in (3, 4) or len(pixels) != w*h*c:
@@ -146,13 +154,13 @@ def application(engine):
     exchange.mkdir(exist_ok=True)
 
     async def health(request):
-        return web.json_response({"bridge": "0.7.0", "upstream": "1.53.0", "comfy": engine.url,
+        return web.json_response({"bridge": "0.8.0", "upstream": "1.53.0", "comfy": engine.url,
                                   "connected": engine.connected.is_set(), "exchange": str(exchange)})
 
     async def catalog(request):
         await engine.connect()
         initial = Styles.list().default
-        return web.json_response({"styles": engine.styles(), "comfy": engine.url, "queue": True, "generation_modes": True,
+        return web.json_response({"styles": engine.styles(), "comfy": engine.url, "queue": True, "generation_modes": True, "live":True,
                                   "recentStyles": settings.recent_styles, "recentStylesCount": settings.recent_styles_count,
                                   "initialStyle": {"id":initial.filename, "name":initial.name,
                                                    "icon":checkpoint_icon(resolve_arch(initial, engine.client.models))},
@@ -175,13 +183,22 @@ def application(engine):
         if query.get("plan"):
             mode = InpaintMode[query["mode"]]
             # These modifiers only distinguish exact mask context from ordinary architecture.
-            mods = get_selection_modifiers(InpaintContext.automatic, mode, strength)
+            min_size = 256
+            if query.get("live"):
+                min_size = 512 if query.get("sd15") else 800
+            if query.get("live") and query.get("region"):
+                pad = int(settings.selection_padding / 100 * mask.extent.average_side)
+                target = Bounds.clamp(Bounds.pad(mask,pad,min_size=min_size,square=True),extent)
+                if target.area > MAX_PIXELS:
+                    raise ValueError("实时区域超过像素上限")
+                return web.json_response(dict(left=target.x,top=target.y,right=target.x+target.width,bottom=target.y+target.height))
+            mods = get_selection_modifiers(InpaintContext.automatic, mode, strength, min_size)
             factor = original.extent.diagonal
             pad = max(int(mods.feather_rel*factor), mods.feather_min_px) + mods.pad_offset_px + int(mods.pad_rel*factor)
             if mods.invert:
                 mask = selection_bounds(query["inverse_bounds"], width, height)
             mask = Bounds.clamp(Bounds.pad(mask,pad,min_size=mods.size_min_px,multiple=mods.multiple),extent)
-        context = compute_bounds(extent, mask, kind)
+        context = mask if query.get("live") else compute_bounds(extent, mask, kind)
         if query.get("plan") and mode is InpaintMode.custom:
             choice = query["context"]
             if choice == "mask_bounds":
@@ -248,6 +265,16 @@ def application(engine):
             if output == "preview":
                 preview = Image.scale(item.image, item.image.extent.scale_keep_aspect(thumb))
                 return web.Response(body=bytes(preview.to_bytes()), content_type="image/png")
+            if output == "live-preview":
+                return web.Response(body=bytes((item.live_preview or item.image).to_bytes()), content_type="image/png")
+            if output == "live-png":
+                width,height = (int(request.query[k]) for k in ("width","height"))
+                if width*height > MAX_PIXELS:
+                    raise ValueError("画布超过像素上限")
+                rect = selection_bounds([int(request.query["x"]),int(request.query["y"]),*item.image.extent],width,height)
+                canvas = Image.create(Extent(width,height),fill=0)
+                canvas.draw_image(item.image, rect.offset)
+                return web.Response(body=bytes(canvas.to_bytes()),content_type="image/png")
             if output == "png":
                 from PyQt5.QtGui import QColorSpace
                 image = Image.copy(item.image)
@@ -277,7 +304,7 @@ def application(engine):
     app.router.add_get("/jobs", retained)
     app.router.add_get("/jobs/{id}", job)
     app.router.add_delete("/jobs/{id}", job)
-    app.router.add_get("/jobs/{id}/{output:preview|pixels|png}", job)
+    app.router.add_get("/jobs/{id}/{output:preview|pixels|png|live-preview|live-png}", job)
 
     async def lifecycle(app):
         qt = QCoreApplication.instance() or QCoreApplication([])

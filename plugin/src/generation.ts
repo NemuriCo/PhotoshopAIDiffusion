@@ -41,6 +41,7 @@ export class GenerationModes {
     field("customEdit").addEventListener("change",()=>{this.state.editing=field("customEdit").checked;this.changed();});
   }
   editing(base?:ModeStyle) { return !!base && (base.edit || (!!base.edit_style && this.state.editing)); }
+  toggleEdit() { this.state.editing = !this.state.editing; this.changed(); }
   refresh(id:number|undefined, base:ModeStyle|undefined, styles:ModeStyle[], selection:string|undefined,
           refine:boolean, upscale:boolean, layers:ContextLayer[], locale:string) {
     if (id !== undefined && !this.docs.has(id)) this.docs.set(id,defaultState());

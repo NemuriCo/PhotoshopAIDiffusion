@@ -42,6 +42,7 @@ def main(widths):
     from ai_diffusion.style import Styles
     from ai_diffusion.ui.generation import GenerationWidget
     from ai_diffusion.ui.upscale import UpscaleWidget
+    from ai_diffusion.ui.live import LiveWidget
     import krita
 
     settings.auto_update = False
@@ -64,6 +65,7 @@ def main(widths):
     try:
         widget = GenerationWidget()
         upscale = UpscaleWidget()
+        live = LiveWidget()
         doc = krita.Krita.instance().openDocument("ui-review.kra")
         doc.resizeImage(0,0,512,512)
         model: DocumentModel = root.model_for_active_document()
@@ -73,6 +75,20 @@ def main(widths):
         if widget.style_select._combo.currentData() != model.style.filename:
             raise ValueError("Original style picker did not select the comparison preset")
         model.fixed_seed, model.seed = True, 42
+        live.model = model
+        model.workspace = Workspace.live
+        live.show()
+        for width in widths:
+            live.resize(width,300)
+            qt.processEvents()
+            if not live.grab().save(str(PREVIEW / f"live-{width}.png")):
+                raise OSError("Writing original live screenshot failed")
+        (PREVIEW / "live.json").write_text(json.dumps({
+            "play":live.active_button.toolTip(), "apply":live.apply_button.toolTip(),
+            "layer":live.apply_layer_button.toolTip(), "seed":int(live.seed_input.value()),
+            "strength":round(model.live.strength*100)}), "utf-8")
+        live.hide()
+        model.workspace = Workspace.generation
         combo = widget.style_select._combo
         from ai_diffusion.ui import theme
         icon_names = [p.stem.removesuffix("-dark") for p in (REF / "ai_diffusion/icons").glob("sd-version-*-dark.svg")]

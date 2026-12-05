@@ -39,8 +39,8 @@ export class ConditioningLayers {
   private locale = "";
   constructor(private host: PngHost, private tr: Translate,
     private preprocess: (docId: number, mode: string, bind: (id: number) => void, fromRegions?: boolean) => void,
-    private report: (message: string) => void) {
-    this.el("newRegionLayer").addEventListener("click", async () => {
+    private report: (message: string) => void, createLayerForRegion = () => false) {
+    const createRegion = async () => {
       const bound = this.bindings(), id = this.id;
       if (!bound || id === undefined) return;
       try {
@@ -52,8 +52,10 @@ export class ConditioningLayers {
         bound.regions.push({layer:layer.id, prompt:"", weight:1});
         this.setDocument(id); this.draw();
       } catch (e) { this.report(String(e)); }
-    });
+    };
+    this.el("newRegionLayer").addEventListener("click", createRegion);
     this.el("addRegion").addEventListener("click", () => {
+      if (createLayerForRegion()) { void createRegion(); return; }
       const bound = this.bindings();
       if (!bound) return;
       const id = this.activeLayer();
@@ -196,6 +198,11 @@ export class ConditioningLayers {
   }
   hasLayers(id: number) {
     const b = this.activeDocuments.get(id); return !!b && !!(b.controls.length || b.regions.length);
+  }
+  liveState() { return this.bindings(); }
+  liveRegion() {
+    const layer=this.host.app.activeDocument.activeLayers[0];
+    return layer && this.bindings()?.regions.some(r=>r.layer===layer.id) ? layer : undefined;
   }
   contextLayers() {
     return this.entries.map(({layer,name}) => ({id:layer.id, name, bounds:layer.bounds}));

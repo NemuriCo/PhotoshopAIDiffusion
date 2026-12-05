@@ -78,4 +78,13 @@ export class QueueOptions {
       resolution:s.resolution, front:s.policy === "front", replace:s.policy === "replace" ?
         all.filter(j=>j.frame.id === id && j.state === "queued").map(j=>j.id) : []};
   }
+  liveSeed(id:number, value?:number) {
+    const s = this.documents.get(id);
+    if (!s) throw new Error("源文档已切换");
+    if (value !== undefined && Number.isInteger(value) && value >= 0 && value < 2**32) {
+      s.seed=value;
+      if (this.documentId===id) this.write(s);
+    }
+    return s.seed;
+  }
 }

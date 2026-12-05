@@ -39,18 +39,25 @@ async function temporary<T>(fn: (file: Entry, binary: symbol) => Promise<T>): Pr
   finally { await file.delete(); }
 }
 
-export async function capturePng(host: PngHost, read: boolean, layerOnly: boolean, wholeCanvas = false) {
+export async function capturePng(host: PngHost, read: boolean, layerOnly: boolean, wholeCanvas = false,
+  regionContext?: (frame:Capture)=>Promise<Bounds|undefined>) {
   const { frame, selected } = await frameBounds(host, wholeCanvas);
   if (selected || (read && layerOnly)) throw new Error("PNG mode requires the composite canvas without a selection / PNG 兼容模式需要无选区的合成画布");
   const doc = host.app.activeDocument;
   if (doc.colorProfileName !== "sRGB IEC61966-2.1" || doc.bitsPerChannel !== host.constants.BitsPerChannelType.EIGHT) {
     throw new Error("PNG mode requires an 8-bit sRGB document / PNG 兼容模式需要 8 位 sRGB 文档");
   }
-  if (read) {
+  const area=regionContext ? await regionContext(frame) : undefined;
+  if (area) Object.assign(frame,{context:area,area,width:area.right-area.left,height:area.bottom-area.top});
+  if (read || area) {
     frame.pixels = await temporary(async (file, binary) => {
       await host.core.executeAsModal(async () => {
         if (host.app.activeDocument.id !== frame.id) throw new Error("Document changed");
-        await doc.saveAs.png(file, {}, true);
+        if (area) {
+          const copy=await doc.duplicate("AI preview");
+          try { await copy.crop(area); await copy.saveAs.png(file,{},true); }
+          finally { await copy.closeWithoutSaving(); }
+        } else await doc.saveAs.png(file, {}, true);
       }, {commandName: "Export Canvas Copy"});
       return new Uint8Array(await file.read({format: binary}));
     });

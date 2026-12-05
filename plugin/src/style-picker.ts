@@ -72,6 +72,7 @@ export class StylePicker {
   }
   used(id:string) {
     if (!this.limit || !this.styles.some(style => style.id === id)) return;
+    if (this.recent[0] === id && !this.unavailableInitial) return;
     this.recent = [id,...this.recent.filter(previous=>previous!==id)].slice(0,this.limit);
     try {
       if (typeof localStorage !== "undefined") localStorage.setItem(storageKey,JSON.stringify(this.recent));

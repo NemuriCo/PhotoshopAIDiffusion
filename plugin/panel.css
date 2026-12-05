@@ -69,3 +69,30 @@ footer { justify-content: space-between; margin-top: 12px; opacity: .85; }
 #toolbar > #workspace { width: 37px; height: 26px; padding: 0; flex-shrink: 0; display: flex; flex-direction: row;
   align-items: center; justify-content: center; white-space: nowrap; }
 #toolbar > #mainStyleSlot, #styleRow > #settingsToggle { margin-right: 0; }
+#liveActions, #liveParams, #liveParams label, #livePromptRow { display:flex; flex-direction:row; align-items:center; }
+#liveActions button, #liveParams button, #liveLayerActions button {
+  width: 25px; min-width: 22px; height: 25px; min-height: 24px; flex-shrink: 0;
+  padding: 1px; margin: 0 1px; border: 0; border-radius: 2px; background: transparent;
+}
+#liveActions button:hover, #liveParams button:hover, #liveLayerActions button:hover {
+  background-color: var(--uxp-host-border-color);
+}
+#liveActions img, #liveParams img { width: 16px; height: 16px; }
+#liveParams { flex-wrap: nowrap; min-height: 26px; }
+#liveParams label {
+  height: 25px; min-width: 0; box-sizing: border-box; padding-left: 4px;
+  white-space: nowrap; border: 1px solid var(--uxp-host-border-color, #303030);
+  border-radius: 2px; background-color: var(--uxp-host-input-background-color, #383838);
+}
+#liveParams label span { flex-shrink: 0; }
+#liveParams label input { min-width: 0; margin: 0; padding: 0; border: 0; background: transparent; }
+#liveParams label:first-of-type { flex: 0 1 96px; }
+#liveParams label:last-of-type { flex: 1 1 140px; }
+#livePercent { width: 30px; }
+#liveSeed { flex: 1; width: 75px; }
+#liveStrength { flex: 1 1 58px; min-width: 25px; }
+#livePromptRow { align-items:flex-start; }
+#prompts { flex:1; min-width:0; }
+#liveLayerActions, #liveDisplay { flex-direction:column; }
+#liveImage { object-fit:contain; object-position:top left; width:100%; max-height:70vh; }
+#liveProgress { align-self:flex-end; }

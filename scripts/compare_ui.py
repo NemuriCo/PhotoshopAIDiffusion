@@ -196,7 +196,26 @@ async def compare(widths, versions):
                             scenes.append("upscale")
                         if "generation.js" in files:
                             scenes.extend(["modes", "custom"])
+                        if "live.js" in files:
+                            scenes.append("live")
                         for scene in scenes:
+                            if scene == "live":
+                                await dev.evaluate("""(() => {
+                                  const el=id=>document.getElementById(id);
+                                  window.reviewSelection=undefined;
+                                  document.dispatchEvent(new Event('pointerenter'));
+                                  el('workspace').click(); el('chooseLive').click();
+                                  el('liveSeed').value='42'; el('liveSeed').dispatchEvent(new Event('change'));
+                                })()""")
+                                actual = await dev.evaluate("""(() => {
+                                  const el=id=>document.getElementById(id);
+                                  if(el('livePlay').disabled || el('livePlay').getAttribute('aria-pressed')!=='false'
+                                      || !el('liveApplyLayer').disabled) throw Error('Unexpected live state');
+                                  return {play:el('livePlay').title,apply:el('liveApply').title,layer:el('liveApplyLayer').title,
+                                    seed:Number(el('liveSeed').value),strength:Number(el('liveStrength').value)};
+                                })()""")
+                                if actual != json.loads((WORK / "krita-1.53.0/live.json").read_text("utf-8")):
+                                    raise ValueError(f"Live controls differ from Krita: {actual!r}")
                             if scene == "prompts":
                                 prompt_ref = json.loads((WORK / "krita-1.53.0/prompts.json").read_text("utf-8"))
                                 point = await dev.evaluate("""(() => {
@@ -277,15 +296,18 @@ async def compare(widths, versions):
                             for width, reference in references.items():
                                 if reference.isNull():
                                     raise ValueError("Invalid original Qt capture")
-                                await dev.call("Emulation.setDeviceMetricsOverride",width=width,height=700,deviceScaleFactor=1,mobile=False)
+                                viewport_height = reference.height() if scene=="live" else 700
+                                await dev.call("Emulation.setDeviceMetricsOverride",width=width,height=viewport_height,deviceScaleFactor=1,mobile=False)
                                 await dev.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
                                 selector = {"queue":"#queueOptions", "modes":"#modeMenu", "styles":"#styleMenu"}.get(scene, "body")
+                                action_id = "livePlay" if scene == "live" else "generate"
                                 state = await dev.evaluate(f"""(() => {{
+                                  const action = document.getElementById('{action_id}');
                                   const rect = document.querySelector('{selector}').getBoundingClientRect();
                                   return {{top:Math.floor(rect.top),height:Math.ceil(rect.height),
                                     left:Math.floor(rect.left),width:Math.ceil(rect.width),overflow:document.documentElement.scrollWidth>innerWidth,
-                                    style:document.getElementById('style').getAttribute('data-selected-style') || document.getElementById('style').value, action:document.getElementById('generate').textContent,
-                                    enabled:!document.getElementById('generate').disabled}};
+                                    style:document.getElementById('style').getAttribute('data-selected-style') || document.getElementById('style').value, action:action.textContent || action.title,
+                                    enabled:!action.disabled}};
                                 }})()""")
                                 if state["style"] != STYLE or not state["action"] or state["height"] < 25:
                                     raise ValueError(f"Panel did not reach comparison state: {state}")
@@ -294,6 +316,8 @@ async def compare(widths, versions):
                                 clip = dict(x=0,y=state["top"],width=width,height=min(700,max(100,state["height"])),scale=1)
                                 if scene == "styles":
                                     clip.update(x=state["left"], width=state["width"])
+                                elif scene == "live":
+                                    clip.update(y=0,height=viewport_height)
                                 png = await dev.call("Page.captureScreenshot",format="png",clip=clip)
                                 output = directory / f"{scene}-{width}.png"
                                 compose(reference,base64.b64decode(png["data"]),version,clip["width"],output)
