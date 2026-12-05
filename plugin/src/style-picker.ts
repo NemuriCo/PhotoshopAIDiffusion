@@ -56,9 +56,10 @@ export class StylePicker {
     this.recent = (Array.isArray(recent) && recent.every(id => typeof id === "string") ? recent : defaults).slice(0,limit);
     this.select(preferred || (this.doc === undefined ? "" : this.selections.get(this.doc)) || this.defaultId);
   }
-  setDocument(id:number|undefined) {
+  setDocument(id:number|undefined, saved?:string) {
     if (id === this.doc) return;
     this.doc = id; this.toggle(false);
+    if(id!==undefined && saved)this.selections.set(id,saved);
     if (this.styles.length) this.select(id === undefined ? this.defaultId : this.selections.get(id) || this.defaultId);
   }
   select(id:string) {

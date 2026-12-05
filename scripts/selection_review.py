@@ -112,9 +112,9 @@ async def compile_packet(body, comfy):
         with suppress(asyncio.CancelledError):await pump
 
 
-def check_layer(directory, expected, target):
+def check_layer(directory, expected, target, source_name="input.png"):
     actual=QImage(str(directory/"layer.png"))
-    source=QImage(str(directory/"input.png"))
+    source=QImage(str(directory/source_name))
     composite=QImage(str(directory/"photoshop.png"))
     left,top=target["left"],target["top"]
     if (expected.width(),expected.height())!=(target["right"]-left,target["bottom"]-top) or actual.size()!=source.size() or composite.size()!=source.size():

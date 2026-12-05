@@ -110,6 +110,9 @@ def prepare_work(style, models, files, width, height, prompt, negative, strength
         if selection_size:
             mods = get_selection_modifiers(arch, mode, strength)
             inpaint = calc_selection_pre_process(inpaint, Bounds(0, 0, *selection_size), mods)
+        elif region_size and not live:
+            mods = get_selection_modifiers(arch, mode, strength)
+            inpaint = calc_selection_pre_process(inpaint, None, mods)
         elif live and region_size:
             free = mask.bounds.extent - region_size
             inpaint.grow = max(8,min(128,free.shortest_side//2))
@@ -360,7 +363,7 @@ class Engine:
             coverage = bytes(data[canvas_size:])
             if not (spec and bounds == Bounds(0,0,w,h) and coverage.count(255) == len(coverage)):
                 mask = Mask(bounds, QByteArray(coverage))
-        elif region := meta.get("live_region"):
+        elif region := meta.get("live_region") or meta.get("generation_region"):
             item = next(((part,payload) for part,payload in layers if part["kind"]=="region" and part["layer"]==region),None)
             if item is None:
                 raise ValueError("找不到当前区域的图层蒙版")

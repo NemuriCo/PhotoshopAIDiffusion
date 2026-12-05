@@ -87,6 +87,62 @@ async def check_control_workflow(body, comfy):
             await pump
 
 
+async def check_generation_region(engine,body,directory,target,mode):
+    from unittest.mock import patch
+    from bridge.server import unpack
+    from bridge.conditioning import split_layers
+    from ai_diffusion.backend import workflow
+    from ai_diffusion.image import Bounds, Extent
+    from ai_diffusion.settings import settings
+
+    meta,payload=unpack(body)
+    _,layers=split_layers(meta,payload)
+    if len(layers)!=1 or layers[0][0]["layer"]!=meta.get("generation_region") or meta.get("mask"):
+        raise ValueError("区域生成必须仅携带当前图层的透明度")
+    if meta["mode"]!="add_object" or meta["prompt"]!="雨后的河岸" or layers[0][0]["prompt"]!="石拱桥":
+        raise ValueError("区域重绘模式或提示词不符")
+    src=QImage(str(directory/"selection.png"))
+    alpha=[(x,y) for y in range(src.height()) for x in range(src.width()) if src.pixelColor(x,y).alpha()]
+    xs,ys=zip(*alpha)
+    bounds=Bounds(min(xs),min(ys),max(xs)-min(xs)+1,max(ys)-min(ys)+1)
+    pad=int(settings.selection_padding / 100 * bounds.extent.average_side)
+    area=Bounds.clamp(Bounds.pad(bounds,pad),Extent(512,512))
+    if [target["left"],target["top"],target["right"],target["bottom"]]!=[area.x,area.y,area.x+area.width,area.y+area.height]:
+        raise ValueError("区域上下文与原版算法不符")
+    captured={}
+    async def inspect(work,front=False):
+        mask=work.images.hires_mask._qimage
+        if (mask.width(),mask.height())!=tuple(area.extent):
+            raise ValueError("工作流高分辨率蒙版尺寸不符")
+        levels=set()
+        for y in range(mask.height()):
+            for x in range(mask.width()):
+                expected=src.pixelColor(x+area.x,y+area.y).alpha()
+                if mask.pixelColor(x,y).red()!=expected:
+                    raise ValueError(f"区域蒙版的覆盖值有误：{x}, {y}")
+                levels.add(expected)
+        if len(levels)<3 or work.inpaint.mode.name!="add_object" or any((work.inpaint.grow,work.inpaint.feather,work.inpaint.blend)):
+            raise ValueError("图层透明度经过额外处理")
+        if work.kind.name!=("inpaint" if mode=="generate-region" else "refine_region"):
+            raise ValueError("区域生成与优化选择了错误的工作流")
+        graph=workflow.create(work,engine.client.models)
+        nodes={n["class_type"] for n in graph.root.values()}
+        if any(node not in engine.client.models.node_inputs for node in nodes):
+            raise ValueError("机器缺少区域生成所需的节点")
+        positive=work.conditioning.positive
+        if "石拱桥" not in positive or "雨后的河岸" not in positive or "外部区域" in positive or work.conditioning.regions:
+            raise ValueError(f"工作流区域提示词错误：{positive}")
+        captured.update(kind=work.kind.name,mode=work.inpaint.mode.name,nodeCount=graph.node_count,
+                        canvasBounds=list(area),pixels=area.area,coverageLevels=len(levels),
+                        positive=positive,checkpoint=work.models.checkpoint)
+        return "region-compile-check"
+    await engine.connect()
+    with patch.object(engine.client,"enqueue",inspect):
+        keys=await engine.submit(meta,payload)
+        for key in keys:engine.jobs.pop(key)
+    return captured
+
+
 def check_region_packet(body):
     n = int.from_bytes(body[:4], "big")
     meta = json.loads(body[4:4+n])

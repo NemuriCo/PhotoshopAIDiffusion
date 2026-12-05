@@ -84,6 +84,11 @@ def unpack(body):
     region = meta.get("live_region")
     if region is not None and (not live or type(region) is not int or region <= 0 or meta.get("mask")):
         raise ValueError("无效的实时区域")
+    generation_region = meta.get("generation_region")
+    if generation_region is not None and (type(generation_region) is not int or generation_region <= 0 or
+            live or graph or quality or meta.get("upscale") or meta.get("preprocessor") or meta.get("mask") or
+            meta.get("mode") != "add_object"):
+        raise ValueError("无效的区域生成参数")
     if type(live) is not bool or (live and (meta.get("upscale") or meta.get("preprocessor")
             or meta.get("batches", 1) != 1 or meta.get("seed") is None or meta.get("replace")
             or meta.get("mode", "automatic") not in ("fill", "automatic"))):
@@ -139,13 +144,13 @@ def unpack(body):
         # Inspect IHDR before letting Qt allocate a decoded image.
         if (len(pixels) < 33 or bytes(pixels[:8]) != b"\x89PNG\r\n\x1a\n"
                 or bytes(pixels[12:16]) != b"IHDR" or struct.unpack_from(">II", pixels, 16) != (w, h)
-                or pixels[24] != 8 or c != 0 or (strength == 1 and not (upscale or preprocessor or editing or region or graph)) or meta.get("mask") is not None):
+                or pixels[24] != 8 or c != 0 or (strength == 1 and not (upscale or preprocessor or editing or region or generation_region or graph)) or meta.get("mask") is not None):
             raise ValueError("Invalid PNG canvas")
     elif meta.get("mask") is not None:
         rect = selection_bounds(meta["mask"], w, h)
         if c not in (3, 4) or len(pixels) != w*h*c + rect.width*rect.height:
             raise ValueError("Invalid canvas or selection mask data")
-    elif strength == 1 and not (upscale or preprocessor or editing or region or graph):
+    elif strength == 1 and not (upscale or preprocessor or editing or region or generation_region or graph):
         if c or pixels:
             raise ValueError("Generate expects dimensions only")
     elif c not in (3, 4) or len(pixels) != w*h*c:
@@ -184,7 +189,7 @@ def application(engine, exchange=None):
     async def catalog(request):
         await engine.connect()
         initial = Styles.list().default
-        return web.json_response({"styles": engine.styles(), "comfy": engine.url, "queue": True, "generation_modes": True, "multi_layer_regions": True, "live":True, "recording":True, "animation_sampling":True, "custom_workflows":True,
+        return web.json_response({"styles": engine.styles(), "comfy": engine.url, "queue": True, "generation_modes": True, "multi_layer_regions": True, "generation_region": True, "live":True, "recording":True, "animation_sampling":True, "custom_workflows":True,
                                   "recentStyles": settings.recent_styles, "recentStylesCount": settings.recent_styles_count,
                                   "initialStyle": {"id":initial.filename, "name":initial.name,
                                                    "icon":checkpoint_icon(resolve_arch(initial, engine.client.models))},
@@ -210,11 +215,12 @@ def application(engine, exchange=None):
             min_size = 256
             if query.get("live"):
                 min_size = 512 if query.get("sd15") else 800
-            if query.get("live") and query.get("region"):
+            if query.get("region"):
                 pad = int(settings.selection_padding / 100 * mask.extent.average_side)
-                target = Bounds.clamp(Bounds.pad(mask,pad,min_size=min_size,square=True),extent)
+                target = Bounds.clamp(Bounds.pad(mask,pad,min_size=min_size if query.get("live") else 0,
+                                              square=bool(query.get("live"))),extent)
                 if target.area > MAX_PIXELS:
-                    raise ValueError("实时区域超过像素上限")
+                    raise ValueError("区域超过像素上限")
                 return web.json_response(dict(left=target.x,top=target.y,right=target.x+target.width,bottom=target.y+target.height))
             mods = get_selection_modifiers(InpaintContext.automatic, mode, strength, min_size)
             factor = original.extent.diagonal

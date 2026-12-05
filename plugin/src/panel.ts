@@ -24,7 +24,7 @@ const translations = require("./zh-cn.json").translations;
 let nativePixels = true;
 try { imagingAPI(host); } catch { nativePixels = false; }
 const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
-const style = new StylePicker(controls), source = el<HTMLSelectElement>("source");
+const style = new StylePicker(()=>{generation.setSampling({style:style.value});controls();}), source = el<HTMLSelectElement>("source");
 const lang = el<HTMLSelectElement>("lang");
 const strength = el<HTMLElement & { value: number }>("strength");
 strength.value = 100;
@@ -51,7 +51,7 @@ const say = (s: string) => { el("status").textContent = s; };
 const tr = (zh: string, en: string) => lang.value === "en" ? en : translations[en] || zh;
 const inLive = () => el<HTMLButtonElement>("workspace").value === "live";
 const animation = new AnimationWorkspace(host,api,tr,controls,say,pngUrl);
-let canUseRegionLinks=false, canAnimate=false, canGraph=false, comfyUrl="";
+let canGenerateRegion=false,canUseRegionLinks=false, canAnimate=false, canGraph=false, comfyUrl="";
 const graphResults=new Map<number,ResultItem>();
 let graphLiveDoc:number|undefined;
 async function confirmGraph(title:string,message:string) {
@@ -98,7 +98,7 @@ const conditioning = new ConditioningLayers(host, tr, (docId, mode, bind, fromRe
     if (host.app.activeDocument.id !== docId) throw new Error(tr("请切回原文档", "Return to the source document"));
     await submitJob({mode, bind, fromRegions});
   });
-}, say, inLive, new DocumentSettings(host,"photoshopAIDiffusionBindings","保存区域与控制层设置",decodeBindings));
+}, say, inLive, new DocumentSettings(host,"photoshopAIDiffusionBindings","保存区域与控制层设置",decodeBindings),(present,linked)=>generation.setRegions(present,linked));
 
 function option(menu: HTMLSelectElement, value: string, label: string) {
   const e = document.createElement("option");
@@ -296,8 +296,12 @@ const drawLiveSlider=bindStrengthSlider("liveStrength","liveHandle","liveFill",(
   if (documentId) liveStrengths.set(documentId,snapStrength(value)||value);
   controls();
 });
+function setStrength(value:number){
+  strength.value=value;
+  generation.setSampling({strength:value});
+}
 const drawStrength=bindStrengthSlider("strength","strengthHandle","strengthFill",()=>Number(strength.value),value=>{
-  strength.value=snapStrength(value,false)||value;
+  setStrength(snapStrength(value,false)||value);
   controls();
 });
 for (const [field,up,down] of [["livePercent","strengthUp","strengthDown"],["liveSeed","seedUp","seedDown"],
@@ -317,7 +321,7 @@ for (const [field,up,down] of [["livePercent","strengthUp","strengthDown"],["liv
       while (next>min && next<max && point(next)===point(previous)) next+=step;
       value=point(next);
     } else value=clamp(previous+step);
-    if (normal) strength.value=value;
+    if (normal) setStrength(value);
     else if (percent) liveStrengths.set(documentId,value); else queue.liveSeed(documentId,value);
     input.value=String(value); controls();
   };
@@ -489,8 +493,8 @@ const historyView=new HistoryView<ResultItem>(el("history"),el("historyMenu"),s=
     }
     if(inGraph())graph.restoreParameters(data);
     await writeClipboard(positive);
-  }else if(op==="strength"){strength.value=Number(data.strength ?? 1)*100;controls();}
-  else if(op==="style"){style.select(String(data.style));controls();}
+  }else if(op==="strength"){setStrength(Math.round(Number(data.strength ?? 1)*100));controls();}
+  else if(op==="style"){style.select(String(data.style));generation.setSampling({style:style.value});controls();}
   else if(op==="seed" && item.seed!=null){
     queue.useFixedSeed(item.frame.id,item.seed);controls();
   }else if(op==="info"){
@@ -565,7 +569,9 @@ function scheduleDocumentRefresh() {
     documentId = id; selectionMode = selection; documentError = error;
     animationRevision=timeKey;
     documentWidth = width; documentHeight = height;
-    style.setDocument(id);
+    const saved=generation.settingsFor(id);
+    style.setDocument(id,saved?.style);
+    if(changedDocument)strength.value=saved?.strength ?? 100;
     conditioning.setDocument(id);
     const preview = el<HTMLImageElement>("preview");
     preview.style.display = pending && pending.preview && pending.frame.id === id ? "block" : "none";
@@ -698,7 +704,7 @@ function connectPanel(preferred?: string) { return run(async () => {
   link = "bridge"; controls();
   say(tr("正在检查 ComfyUI 节点、模型和风格…", "Checking ComfyUI nodes, models and styles…"));
   let data: {styles: Preset[]; models: string[]; loras: string[]; upscalers: string[];
-    recording?:boolean; animation_sampling?:boolean; custom_workflows?:boolean; multi_layer_regions?:boolean; comfy:string; recentStyles:string[]; recentStylesCount:number; initialStyle:PickerStyle};
+    recording?:boolean; animation_sampling?:boolean; custom_workflows?:boolean; multi_layer_regions?:boolean; generation_region?:boolean; comfy:string; recentStyles:string[]; recentStylesCount:number; initialStyle:PickerStyle};
   try {
     data = await (await api("/connect", "POST")).json();
     if (!("live" in data) || !("generation_modes" in data) || !data.initialStyle?.id || !Array.isArray(data.recentStyles) || !Array.isArray(data.upscalers)
@@ -709,6 +715,7 @@ function connectPanel(preferred?: string) { return run(async () => {
     el("preferences").style.display = "block";
     throw e;
   }
+  canGenerateRegion=data.generation_region===true;
   canUseRegionLinks=data.multi_layer_regions===true;
   canGraph=data.custom_workflows===true;comfyUrl=data.comfy;
   canRecord = data.recording === true;
@@ -759,16 +766,20 @@ async function buildPacket(preprocessor?:Preprocessor, replace = false, liveJob 
   const preset=presets.find(p=>p.id===styleId);
   const sd15=(editing && preset?.edit_style ? presets.find(p=>p.id===preset.edit_style) : preset)?.icon==="sd-version-15";
   let liveRegion:number|undefined;
-  const regionContext=liveJob ? async (f:Capture) => {
-    const region=conditioning.liveRegion();
+  let scope:number|undefined;
+  const normal=!liveJob && !wholeCanvas && !inGraph();
+  const regionContext=liveJob || normal ? async (f:Capture) => {
+    scope=normal?conditioning.generationScope(options.regionOnly):undefined;
+    if(scope && !canGenerateRegion)throw Error(tr("请重启项目的新版 Bridge","Restart the updated project Bridge"));
+    const region=liveJob?conditioning.liveRegion():scope?conditioning.contextLayers().find(l=>l.id===scope):undefined;
     if (!region) return undefined;
     const b=region.bounds, left=Math.max(0,Math.floor(b.left)), top=Math.max(0,Math.floor(b.top));
     const w=Math.min(f.docWidth,Math.ceil(b.right))-left, h=Math.min(f.docHeight,Math.ceil(b.bottom))-top;
-    if (w===f.docWidth && h===f.docHeight) return undefined;
+    if (liveJob && w===f.docWidth && h===f.docHeight) return undefined;
     if (w<=0 || h<=0) throw new Error(tr("区域图层没有像素","Region layer is empty"));
-    liveRegion=region.id;
+    if(liveJob)liveRegion=region.id;
     return (await api("/context","POST",JSON.stringify({width:f.docWidth,height:f.docHeight,strength:amount,plan:true,
-      mode:"fill",live:true,sd15,region:true,mask:[left,top,w,h]}))).json() as Promise<Capture["area"]>;
+      mode:liveJob?"fill":"add_object",live:!!liveJob,sd15,region:true,mask:[left,top,w,h]}))).json() as Promise<Capture["area"]>;
   } : undefined;
   const frame = nativePixels ? await capture(host, read && !isolated, layerOnly, async f => {
     const mode=options.mode==="automatic" ? (f.width>=f.docWidth || f.height>=f.docHeight?"expand":"fill") : options.mode;
@@ -793,14 +804,14 @@ async function buildPacket(preprocessor?:Preprocessor, replace = false, liveJob 
     if (current.selected) selection = [current.frame.area.left, current.frame.area.top, current.frame.width, current.frame.height];
   }
   const original=frame.selectionSize || [frame.width,frame.height];
-  const mode=frame.mask ? (options.mode==="automatic" ? (original[0]!>=frame.docWidth || original[1]!>=frame.docHeight?"expand":"fill") : options.mode) : "automatic";
+  const mode=frame.mask ? (options.mode==="automatic" ? (original[0]!>=frame.docWidth || original[1]!>=frame.docHeight?"expand":"fill") : options.mode) : scope ? "add_object" : "automatic";
   const context = frame.context || frame.area;
   if(useLayers && !fromRegions && !canUseRegionLinks && conditioning.needsRegionLinks(frame.id))
     throw Error(tr("请重启项目的新版 Bridge","Restart the updated project Bridge"));
-  const attachments = useLayers ? await conditioning.capture(frame, nativePixels, fromRegions, wholeCanvas && !anim ? undefined : prompt) : [];
+  const attachments = useLayers ? await conditioning.capture(frame, nativePixels, fromRegions, wholeCanvas && !anim ? undefined : prompt,scope) : [];
   const mask = frame.mask ? [frame.area.left-context.left, frame.area.top-context.top, frame.width, frame.height] : undefined;
   const metadata = { width: context.right-context.left, height: context.bottom-context.top,
-    components: frame.components, encoding: frame.encoding, mask, mode, editing, animation_quality:anim?.quality, live:liveJob || undefined, live_region:liveRegion, custom:mode==='custom'?options.custom:undefined, selection_size:frame.selectionSize, style: styleId, prompt, upscale, ...queueSettings,
+    components: frame.components, encoding: frame.encoding, mask, mode, editing, animation_quality:anim?.quality, live:liveJob || undefined, live_region:liveRegion, generation_region:scope || undefined, custom:mode==='custom'?options.custom:undefined, selection_size:frame.selectionSize, style: styleId, prompt, upscale, ...queueSettings,
     preprocessor: fromRegions ? undefined : preprocessor?.mode, selection,
     negative, strength: amount, layers: attachments.map(a => a.meta) };
   const body=packPixels(metadata,frame,attachments);

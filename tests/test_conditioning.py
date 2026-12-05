@@ -104,6 +104,44 @@ class LayerConditioningTests(unittest.TestCase):
         self.assertIsNot(first,second)
         self.assertEqual(first.range,second.range)
 
+    def test_region_generation_uses_parent_prompt_and_ordered_controls(self):
+        meta = self.meta | dict(generation_region=11)
+        child = self.region | dict(layer=12, x=4, prompt="bridge")
+        common = self.control | dict(region=0, strength=.4)
+        cond = build_conditioning(meta, [(child,bytes([255])*32), (self.region,bytes([128])*32),
+                                         (self.control,bytes(36)), (common,bytes(36))], self.client, Arch.flux2_4b)
+        self.assertEqual(cond.positive, workflow.merge_prompt("blue","scene"))
+        self.assertEqual([c.strength for c in cond.control], [.4,.8])
+        self.assertEqual(cond.regions[-1].positive, workflow.merge_prompt("bridge","scene"))
+        with self.assertRaisesRegex(ValueError, "图层蒙版"):
+            build_conditioning(meta, [(child,bytes(32))], self.client, Arch.flux2_4b)
+
+    def test_generation_region_requires_a_canvas_and_excludes_other_modes(self):
+        meta = self.meta | dict(mode="add_object",generation_region=11,components=3,layers=[self.region])
+        raw = bytes(8*8*3+32)
+        self.assertEqual(unpack(packet(meta,raw))[0]["generation_region"],11)
+        for invalid in [dict(generation_region=True),dict(live=True),dict(mode="fill"),dict(mask=[0,0,8,8])]:
+            with self.assertRaisesRegex(ValueError,"区域生成"):
+                unpack(packet(meta | invalid,raw))
+        with self.assertRaises(ValueError):
+            unpack(packet(meta,bytes(32)))
+
+    def test_png_region_generation_keeps_parent_alpha_and_root_prompt(self):
+        parent = self.region | dict(unlinked=True,prompt="")
+        alpha_image = image_from_pixels(bytes([50,80,90,128])*32,4,8,4)
+        encoded = bytes(alpha_image.to_bytes())
+        parent.update(encoding="png",bytes=len(encoded))
+        canvas = bytes(image_from_pixels(bytes([35,40,45])*64,8,8,3).to_bytes())
+        meta = self.meta | dict(mode="add_object", generation_region=11, encoding="png", layers=[parent])
+        header, payload = unpack(packet(meta, canvas+encoded))
+        baseline, layers = split_layers(header,payload)
+        self.assertEqual(bytes(baseline),canvas)
+        _, mask = layer_mask(*layers[0],Extent(8,8))
+        self.assertEqual((mask.pixel(1,1),mask.pixel(6,1)),(128,0))
+        cond = build_conditioning(header,layers,self.client,Arch.flux2_4b)
+        self.assertEqual(cond.positive,"scene")
+        self.assertEqual(cond.regions,[])
+
     def test_low_weight_does_not_discard_a_covered_region_or_its_control(self):
         meta = self.meta | dict(width=100, height=100)
         region = self.region | dict(width=10, height=50, weight=.25)

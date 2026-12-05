@@ -180,6 +180,29 @@ try {
        el("conditioning").querySelector(".controlBar") || !area.querySelector(".regionControlIcon"))
       throw Error("活动区域与非活动摘要不符："+JSON.stringify(choices));
     const rect=e=>{const b=e.getBoundingClientRect();return [b.x,b.y,b.width,b.height].map(Math.round);};
+    const toggle=el("regionMask");
+    const activeMode=["region-only","region-refine"].includes(config.scene);
+    let menuLabels=[];
+    if(activeMode){
+      await click(toggle);
+      if(config.scene==="region-refine"){
+        el("strengthNumber").value="55";el("strengthNumber").dispatchEvent(new Event("change",{bubbles:true}));
+      }
+      await click(el("mode"));menuLabels=Array.from(el("modeMenu").children,b=>b.textContent);
+      await click(el("modeMenu").children[1]);
+      if(el("customInpaint").style.display!=="flex")throw Error("当前区域自定义设置未显示");
+      await click(el("mode"));await click(el("modeMenu").children[0]);
+    }
+    result.regionButton={rect:rect(toggle),tip:toggle.title,operation:el("generateLabel").textContent,choices:menuLabels};
+    if(toggle.disabled || toggle.getAttribute("aria-pressed")!==String(activeMode))throw Error("活动图层开关状态错误");
+    if(config.scene==="region-only"){
+      const base=Array.from(doc.layers).find(l=>l.id!==river.id && l.id!==stone.id);
+      await chooseLayer(base);await sleep(450);
+      if(!toggle.disabled || el("generateLabel").textContent!=="生成")throw Error("未绑定图层仍使用区域生成");
+      await chooseLayer(stone);await sleep(450);
+      if(toggle.disabled || el("generateLabel").textContent!==result.regionButton.operation)throw Error("返回绑定图层后未恢复区域开关");
+      result.regionButton.unlinkedLayerDisabled=true;
+    }
     const header=rect(el("regionAbove").querySelector(".regionHeader")), editor=rect(shown?edit:root);
     const previews=Array.from(area.querySelectorAll(".regionPreview")).map(rect);
     if(header[3]!==33 || editor[3]!==44 || previews.length!==2 || previews.some(r=>r[3]!==35))

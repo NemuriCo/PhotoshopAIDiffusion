@@ -357,10 +357,13 @@ def main(widths):
         model.layers.active = stone
         other = model.regions.create_region(group=False)
         other.positive = "石拱桥"
-        for scene, active in (("region-switch",other),("region-common",model.regions),("region-repaint",other)):
+        for scene, active in (("region-switch",other),("region-only",other),("region-refine",other),("region-common",model.regions),("region-repaint",other)):
             if scene=="region-repaint":
                 paint_region(stone,repaint=True)
             model.regions.active = active
+            model.region_only=scene in ("region-only","region-refine")
+            model.strength=.55 if scene=="region-refine" else 1
+            widget.update_generate_options()
             settle_regions()
             widget.resize(360,420)
             settle_regions()
@@ -370,7 +373,9 @@ def main(widths):
                 return [pos.x(),pos.y(),node.width(),node.height()]
             geometry = {"header":measure(panel._prompt._header), "editor":measure(panel._prompt.positive),
                         "previews":[measure(row) for row in panel._inactive_regions],
-                        "generate":measure(widget.generate_button)}
+                        "generate":measure(widget.generate_button),"regionMask":measure(widget.region_mask_button),
+                        "operation":widget.generate_button.operation,"tooltip":widget.region_mask_button.toolTip(),
+                        "regionMenu":[a.text() for a in (widget.refine_region_menu if model.strength<1 else widget.generate_region_menu).actions()]}
             from ai_diffusion.ui.region import RegionThumbnailWidget
             geometry["thumbnails"]={}
             for thumb in panel.findChildren(RegionThumbnailWidget):

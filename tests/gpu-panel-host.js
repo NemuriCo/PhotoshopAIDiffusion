@@ -2,6 +2,7 @@
 const ps=require("photoshop"),fs=require("fs"),uxp=require("uxp"),sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const dir=config.dir,entry=id=>document.getElementById(id);
 let serial=0,attempts=0,source,output,dialog,css,ioFolder,opened,prepared=false,plan,lastError="";
+const layerRegion=["generate-region","refine-layer-region"].includes(config.mode);
 const graphLive=config.mode==="graph-live",graphAnimation=config.mode==="graph-animation";
 const graphJob=config.mode==="graph" || graphLive || graphAnimation;
 const report={passed:false,host:uxp.host.version,mode:config.mode,archive:config.archive};
@@ -71,9 +72,9 @@ async function verifyGeneration(folder){
     : entry("history").querySelector(".historySelected")),240,"未收到生成图像");
   if(prepared){
     report.prepared=true;
-    if(masked){
+    if(masked || layerRegion){
       const host=bundled("./host.js");
-      const frame=await host.capture(ps,true,false,async()=>plan);
+      const frame=await host.capture(ps,true,false,async()=>plan,false,layerRegion?async()=>plan:undefined);
       const file=await folder.getEntry("sample.rgba");
       const rgba=new Uint8Array(await file.read({format:uxp.storage.formats.binary}));
       const id=await host.apply(ps,frame,rgba,"选区回写验收");
@@ -117,7 +118,7 @@ async function verifyGeneration(folder){
         to:{_obj:"timecode",seconds:0,frame:1,frameRate:state.fps}}],{});
       if(at._obj==="error" || (await timeline(ps)).current!==1)throw Error("不能读取时间轴第 1 帧");
       await output.saveAs.png(await folder.createFile("frame-1.png",{overwrite:false}),{},true);
-    }else if(masked || graphJob)await saveMaskedLayers(output,folder);
+    }else if(masked || graphJob || layerRegion)await saveMaskedLayers(output,folder);
     report.result={width:output.width,height:output.height,layer:output.activeLayers[0].name,thumbnails:entry("history").querySelectorAll(".historyThumb").length};
     report.passed=true;
   }
@@ -158,13 +159,61 @@ try{
     click(entry("workspace"));click(entry("chooseUpscale"));
   }else{
     click(entry("style"));click(entry("styleMenu").querySelector('[data-style-id="'+config.style+'"]'));
-    if(config.mode==="refine-region"){
+    if(config.mode==="refine-region" || config.mode==="refine-layer-region"){
       entry("strengthNumber").value="55";
       entry("strengthNumber").dispatchEvent(new Event("change",{bubbles:true}));
     }
     entry("positive").value=config.mode==="expand"?"wooden table, sunlit window, soft natural light":config.mode==="fill"?"golden floral pattern on a blue porcelain teacup":"A blue ceramic teacup on a wooden table, soft window light, still life photograph";
   }
+  if(layerRegion){
+    const text=(id,value)=>{entry(id).value=value;entry(id).dispatchEvent(new Event("input",{bubbles:true}));};
+    text("positive","雨后的河岸");
+    click(entry("addRegion"));text("regionalPositive","外部区域");
+    const input=await ps.app.open(await folder.getEntry("selection.png"));
+    try{await input.duplicateLayers([input.layers[0]],source);}finally{await input.closeWithoutSaving();}
+    source.activeLayers=[source.layers[0]];
+    document.dispatchEvent(new Event("pointerenter"));await sleep(450);
+    click(entry("addRegion"));text("regionalPositive","石拱桥");
+    await waitFor(()=>!entry("regionMask").disabled,4,"区域生成按钮未启用");
+    click(entry("regionMask"));
+    const action=(config.mode==="generate-region"?"生成":"优化")+" 区域";
+    await waitFor(()=>entry("generateLabel").textContent===action,4,"区域操作文字不符 "+entry("generateLabel").textContent+" / "+entry("regionMask").getAttribute("aria-pressed"));
+    await source.saveAs.png(await folder.createFile("before.png",{overwrite:false}),{},true);
+    report.regionAction={text:action,layer:source.activeLayers[0].id,selected:entry("regionMask").getAttribute("aria-pressed")};
+  }
   dialog.close();await opened;opened=undefined;
+  if(layerRegion){
+    const state=()=>ps.action.batchPlay([{_obj:"get",_target:[{_property:"generatorSettings"},{_ref:"document",_id:source.id}]}],{});
+    for(let i=0;i<30;i++){
+      const [current]=await state();
+      const settings=current.generatorSettings?.photoshopAIDiffusionGeneration?.json;
+      if(settings && JSON.parse(settings).state.regionOnly)break;
+      await sleep(100);
+    }
+    const [stored]=await state();
+    if(!JSON.parse(stored.generatorSettings.photoshopAIDiffusionGeneration.json).state.regionOnly)throw Error("开关未写入文档");
+    const psd=await folder.createFile("当前区域.psd",{overwrite:false});
+    await source.saveAs.psd(psd);
+    await source.closeWithoutSaving();
+    document.dispatchEvent(new Event("pointerenter"));await sleep(250);
+    source=await ps.app.open(psd);
+    document.dispatchEvent(new Event("pointerenter"));
+    await waitFor(()=>entry("regionMask").getAttribute("aria-pressed")==="true" && entry("regionalPositive").value==="石拱桥",8,"重开 PSD 后区域开关或提示词丢失");
+    const restoredStyle=entry("style").getAttribute("data-selected-style"),restoredStrength=Number(entry("strengthNumber").value);
+    if(restoredStyle!==config.style || restoredStrength!==(config.mode==="generate-region"?100:55))
+      throw Error("重开后采样设置不符："+restoredStyle+" / "+restoredStrength);
+    report.regionAction.reopened=true;report.regionAction.style=restoredStyle;report.regionAction.strength=restoredStrength;
+    const [selection]=await ps.action.batchPlay([{_obj:"set",_target:[{_ref:"channel",_property:"selection"}],
+      to:{_obj:"rectangle",left:{_unit:"pixelsUnit",_value:32},top:{_unit:"pixelsUnit",_value:48},
+          right:{_unit:"pixelsUnit",_value:96},bottom:{_unit:"pixelsUnit",_value:80}}}],{});
+    if(selection._obj==="error")throw Error(selection.message);
+    const selected=await bundled("./host.js").capture(ps,false,false,undefined,false,async()=>{throw Error("已选区错误地执行区域裁切");});
+    if(selected.mask?.length!==64*32 || selected.area.left!==32 || selected.area.top!==48)throw Error("未优先读取画布选区");
+    report.regionAction.explicitSelection=[selected.area.left,selected.area.top,selected.width,selected.height];
+    const [cleared]=await ps.action.batchPlay([{_obj:"set",_target:[{_ref:"channel",_property:"selection"}],to:{_enum:"ordinal",_value:"none"}}],{});
+    if(cleared._obj==="error")throw Error(cleared.message);
+    document.dispatchEvent(new Event("pointerenter"));await sleep(250);
+  }
   report.source={id:source.id,width:source.width,height:source.height};
   if(config.mode==="regions")await reviewRegions(folder);
   else await verifyGeneration(folder);

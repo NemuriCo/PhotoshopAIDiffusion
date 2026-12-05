@@ -131,13 +131,14 @@ body[data-workspace=generation] #strengthRow { margin: 9px 0 6px; height: 27px; 
 body[data-workspace=generation] #generateRow { height: 35px; margin: 0 0 6px; }
 body[data-workspace=generation] #generateFace { height: 35px; margin: 0; }
 body[data-workspace=generation] #generateIcon { width: 24px; height: 24px; margin-right: 4px; }
+body[data-workspace=generation] #regionMaskFace { width: 24px; height: 28px; margin: 3px 0 0; align-self: flex-start; }
 body[data-workspace=generation] #modeFace { width: 24px; height: 32px; margin: 1px 0 0; align-self: flex-start; align-items: center; justify-content: center; }
 body[data-workspace=generation] #queueToggleFace { width: 62px; height: 28px; align-self: flex-start; margin: 3px 0 0 6px; background: transparent; border: 0; }
 .queueArrow { margin-left: auto; padding-right: 3px; }
 body[data-workspace=generation] #workspaceFace, body[data-workspace=generation] #settingsToggleFace { background: transparent; border: 0; }
 body[data-workspace=generation] #progress { box-sizing: border-box; border: 1px solid #303030; border-radius: 3px; }
 body[data-workspace=generation] #styleFace .commandArt, body[data-workspace=generation] #generateFace .commandArt,
-body[data-workspace=generation] #modeFace .commandArt { border: 1px solid #303030; border-radius: 3px;
+body[data-workspace=generation] #regionMaskFace .commandArt, body[data-workspace=generation] #modeFace .commandArt { border: 1px solid #303030; border-radius: 3px;
   background-color: #575757; background-image: linear-gradient(#606060, #515151); }
 body[data-workspace=generation] #styleFace:hover .commandArt, body[data-workspace=generation] #generateFace:hover .commandArt,
 body[data-workspace=generation] #modeFace:hover .commandArt { background-color: #626262; background-image: none; }

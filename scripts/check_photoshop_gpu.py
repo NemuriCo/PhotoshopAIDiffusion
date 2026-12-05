@@ -7,12 +7,13 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
+import sys
 from zipfile import ZipFile
 
 import aiohttp
 from PyQt5.QtGui import QColor, QImage
 
-from region_review import check_control_workflow, check_region_packet, check_segmentation, make_region_layers
+from region_review import check_generation_region, check_control_workflow, check_region_packet, check_segmentation, make_region_layers
 from selection_review import check_layer, check_packet, compile_packet, make_input, make_writeback_sample
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -29,6 +30,7 @@ GRAPH={
                                                     "batch_mode":"default","resize_canvas":False}},
 }
 
+REGION_MODES={"generate-region","refine-layer-region"}
 GRAPH_MODES={"graph":"regular","graph-live":"live","graph-animation":"animation"}
 
 
@@ -48,7 +50,7 @@ def free_vram():
 
 
 def launch(directory,mode,size,archive,digest,prepare_only):
-    if mode in ("fill","expand","refine-region"):
+    if mode in ("fill","expand","refine-region") or mode in REGION_MODES:
         image=make_input(directory,ROOT,mode)
     else:
         image=QImage(size,size,QImage.Format_RGB32)
@@ -76,6 +78,17 @@ def launch(directory,mode,size,archive,digest,prepare_only):
 
 
 async def run(mode,prepare_only=False):
+    if mode in REGION_MODES:
+        from aiohttp.test_utils import TestServer
+        sys.path.insert(0,str(ROOT))
+        from bridge.server import Engine, application
+        engine=Engine(COMFY)
+        async with TestServer(application(engine),host="127.0.0.1") as server:
+            return await check(mode,prepare_only,str(server.make_url("")).rstrip("/"),engine)
+    return await check(mode,prepare_only,BRIDGE)
+
+
+async def check(mode,prepare_only,bridge,engine=None):
     masked=mode in ("fill","expand","refine-region")
     graph_job=mode in GRAPH_MODES
     # Leave room for other applications, using the observed cold-start peaks of these presets.
@@ -106,8 +119,8 @@ async def run(mode,prepare_only=False):
         started=time.monotonic()
         own=None
         async def cancel_running():
-            if own and (await json_get(BRIDGE+"/jobs/"+own))["state"] in ("queued","running"):
-                async with http.post(BRIDGE+"/jobs/"+own+"/cancel",headers=HEADERS) as res:log["cancelRequested"]=await res.json()
+            if own and (await json_get(bridge+"/jobs/"+own))["state"] in ("queued","running"):
+                async with http.post(bridge+"/jobs/"+own+"/cancel",headers=HEADERS) as res:log["cancelRequested"]=await res.json()
         try:
             if not prepare_only and mode!="regions":await guard()
             launch(directory,mode,size,archive,digest,prepare_only)
@@ -139,6 +152,8 @@ async def run(mode,prepare_only=False):
                                 if meta.get("mode")!=operation or not meta.get("mask"):raise ValueError("面板选区模式与样本不符")
                                 if (meta["strength"]<1)!=(mode=="refine-region"):raise ValueError("局部优化强度不符")
                                 log["selection"]=check_packet(directory,meta,body,n,log["plan"])
+                            elif mode in REGION_MODES:
+                                log["regionWorkflow"]=await check_generation_region(engine,body,directory,log["plan"],mode)
                             elif (meta["width"],meta["height"])!=(size,size):raise ValueError("提交尺寸不符")
                             if mode=="upscale":
                                 if meta["upscale"]["model"]!=MODEL or meta["upscale"]["refine"] or meta["upscale"]["factor"]!=4:raise ValueError("放大参数不符")
@@ -156,6 +171,7 @@ async def run(mode,prepare_only=False):
                                 if masked:
                                     log["workflow"]=await compile_packet(body,COMFY)
                                     sample_patch=make_writeback_sample(directory,log["selection"]["target"])
+                                if mode in REGION_MODES:sample_patch=make_writeback_sample(directory,log["plan"])
                                 log["prepared"]=True
                                 raise ValueError("已完成提交前校验")
                             await guard()
@@ -170,13 +186,13 @@ async def run(mode,prepare_only=False):
                         elif mode=="regions" and (method,path)==("POST","/segmentation/pixels"):
                             body=req.with_suffix(".body").read_bytes()
                             log["regions"]=check_region_packet(body)
-                        elif masked and (method,path)==("POST","/context"):
+                        elif (masked or mode in REGION_MODES) and (method,path)==("POST","/context"):
                             body=req.with_suffix(".body").read_bytes()
                         elif (method,path) in [("GET","/health"),("POST","/connect"),("GET","/jobs")]:body=None
                         elif own and method=="GET" and path in ["/jobs/"+own+suffix for suffix in ("","/preview","/pixels","/png","/archive")]:body=None
                         else:raise ValueError("未预期的验收请求 "+method+" "+path)
                         headers=HEADERS | ({"Content-Type":"application/json"} if path in ("/context","/workflows/describe") else {})
-                        async with http.request(method,BRIDGE+path,headers=headers,data=body) as res:
+                        async with http.request(method,bridge+path,headers=headers,data=body) as res:
                             status=res.status
                             data=await res.read()
                         if path=="/context" and status==200:log["plan"]=json.loads(data)
@@ -193,6 +209,7 @@ async def run(mode,prepare_only=False):
             log["host"]=json.loads((directory/"host.json").read_bytes())
             if prepare_only and log.get("prepared") and log["host"].get("prepared") and not log["host"].get("error"):
                 if masked:log["sampleWriteback"]=check_layer(directory,sample_patch,log["selection"]["target"])
+                if mode in REGION_MODES:log["sampleWriteback"]=check_layer(directory,sample_patch,log["plan"],"before.png")
                 return
             if not log["host"]["passed"]:raise ValueError(log["host"]["error"])
             if mode=="regions":
@@ -200,7 +217,7 @@ async def run(mode,prepare_only=False):
                 log["writeback"]=check_segmentation(directory)
                 log["passed"]=True
                 return
-            finished=await json_get(BRIDGE+"/jobs/"+own)
+            finished=await json_get(bridge+"/jobs/"+own)
             if finished["state"]!="done":raise ValueError(str(finished))
             record=(await json_get(COMFY+"/history/"+own))[own]
             executed_graph=record["prompt"][2]
@@ -213,11 +230,12 @@ async def run(mode,prepare_only=False):
                               for n in record["prompt"][2].values() if keys.intersection(n["inputs"])]
             log["comfyStatus"]=record["status"]["status_str"]
             if log["comfyStatus"]!="success":raise ValueError("ComfyUI 历史未标记成功")
-            async with http.get(BRIDGE+"/jobs/"+own+"/png",headers=HEADERS) as res:
+            async with http.get(bridge+"/jobs/"+own+"/png",headers=HEADERS) as res:
                 res.raise_for_status();expected=QImage.fromData(await res.read())
             actual=QImage(str(directory/"photoshop.png"))
-            if masked:
-                log["writeback"]=check_layer(directory,expected,log["selection"]["target"])
+            if masked or mode in REGION_MODES:
+                log["writeback"]=(check_layer(directory,expected,log["plan"],"before.png") if mode in REGION_MODES else
+                                  check_layer(directory,expected,log["selection"]["target"]))
                 log["passed"]=True
                 log["outputSha256"]=hashlib.sha256((directory/"photoshop.png").read_bytes()).hexdigest()
                 return
@@ -273,7 +291,7 @@ async def run(mode,prepare_only=False):
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser()
-    parser.add_argument("mode",choices=["upscale","generate","fill","expand","refine-region","regions",*GRAPH_MODES])
+    parser.add_argument("mode",choices=["upscale","generate","fill","expand","refine-region","regions",*REGION_MODES,*GRAPH_MODES])
     parser.add_argument("--prepare-only",action="store_true",help="验证提交数据；有选区时编译工作流并检查样本回写，全程不提交推理")
     args=parser.parse_args()
     asyncio.run(run(args.mode,args.prepare_only))

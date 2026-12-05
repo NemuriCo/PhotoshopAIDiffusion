@@ -187,7 +187,7 @@ export class ConditioningLayers {
   constructor(private host: PngHost, private tr: Translate,
     private preprocess: (docId: number, mode: string, bind: (id: number) => void, fromRegions?: boolean) => void,
     private report: (message: string) => void, createLayerForRegion = () => false,
-    private storage?:DocumentSettings<SavedBindings>) {
+    private storage?:DocumentSettings<SavedBindings>, private regionsChanged?:(present:boolean,linked:boolean)=>void) {
     this.el("regionalPositive").addEventListener("input",()=>{
       const bound=this.bindings();
       const region=bound && this.active.get(bound)?.region;
@@ -354,6 +354,7 @@ export class ConditioningLayers {
     const state=bound && this.active.get(bound);
     const active=this.generationView ? state?.region : undefined;
     const trackLayers=this.generationView && !!bound?.regions.length;
+    this.regionsChanged?.(trackLayers,trackLayers && !!this.liveRegion());
     if(trackLayers && !this.layerTimer){
       // Some UXP hosts coalesce selection notifications while a script or modal owns the document.
       this.layerTimer=setInterval(()=>{
@@ -721,13 +722,22 @@ export class ConditioningLayers {
     const layer=this.host.app.activeDocument.activeLayers[0];
     const bound=this.bindings(), region=layer && bound && this.regionForLayer(bound,layer.id);
     if(!region)return undefined;
-    return links(region).includes(layer.id)?layer:this.entries.find(e=>links(region).includes(e.layer.id) && e.layer.kind==="group" &&
-      e.layer.layers?.some(child=>child.id===layer.id))?.layer;
+    const target=this.linkTarget(layer.id)?.layer;
+    if(target && links(region).includes(target.id))return target;
+    return links(region).includes(layer.id)?layer:undefined;
+  }
+  generationScope(regionOnly:boolean){
+    if(!this.bindings()?.regions.length)return undefined;
+    const active=this.liveRegion();
+    if(!active)return 0;
+    if(regionOnly)return active.id;
+    const entry=this.entries.find(e=>e.layer.id===active.id)!;
+    return this.entries.find(e=>e.path.length===entry.path.length-1 && e.path.every((n,i)=>entry.path[i]===n))?.layer.id ?? 0;
   }
   contextLayers() {
     return this.entries.map(({layer,name}) => ({id:layer.id, name, bounds:layer.bounds}));
   }
-  async capture(frame: Capture, native: boolean, regionsOnly = false, prompt?: string): Promise<Attachment[]> {
+  async capture(frame: Capture, native: boolean, regionsOnly = false, prompt?: string, scope?:number): Promise<Attachment[]> {
     const bindings = this.activeDocuments.get(frame.id);
     if (!bindings || (!this.hasLayers(frame.id) && !prompt?.match(/<layer:[^>]+>/i))) return [];
     const source = this.host.app.activeDocument;
@@ -767,14 +777,18 @@ export class ConditioningLayers {
       results.push({meta: {...info, layer: item.layer.id, width, height, components,
         encoding: native ? "raw" : "png", bytes: bytes.length}, bytes});
     };
-    for (const region of regions) for(const id of region.layers)find(id);
+    const parent=scope?find(scope):undefined;
+    if(scope===undefined)for (const region of regions) for(const id of region.layers)find(id);
     for (const item of entries.slice().reverse()) {
+      const target=parent?.layer.id===item.layer.id;
+      if(scope!==undefined && !target && (item.path.length!==(parent?.path.length ?? 0)+1 ||
+        !((parent?.path ?? []).every((n,i)=>item.path[i]===n))))continue;
       const region = regions.find(r => r.layers.includes(item.layer.id));
-      if (!region) continue;
+      if (!region && !target) continue;
       const area = intersection(extent, item.layer.bounds);
       if (!hasArea(area)) continue;
-      included.add(region.layer);
-      await read(item, area, true, {kind:"region",region_id:region.layer, x:area.left-extent.left, y:area.top-extent.top, prompt:region.prompt, weight:region.weight});
+      if(region)included.add(region.layer);
+      await read(item, area, true, {kind:"region",region_id:region?.layer,unlinked:target && !region || undefined, x:area.left-extent.left, y:area.top-extent.top, prompt:region?.prompt ?? "", weight:region?.weight ?? 1});
     }
     for (const ctrl of regionsOnly ? [] : controls) {
       if (ctrl.scope && !included.has(ctrl.scope)) continue;

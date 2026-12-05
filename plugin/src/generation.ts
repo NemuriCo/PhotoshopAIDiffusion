@@ -5,7 +5,7 @@ type Translate = (zh:string, en:string) => string;
 export type ModeStyle = {id:string; edit:boolean; edit_style:string; can_seamless:boolean; can_focus:boolean};
 type ContextLayer = {id:number; name:string; bounds:Bounds};
 type Choice = {mode:string; editing?:boolean; key:string; icon:string; disabled?:boolean};
-type State = {mode:string; editing:boolean; fill:string; seamless:boolean; focus:boolean; context:string};
+type State = {style?:string; strength?:number; regionOnly?:boolean; mode:string; editing:boolean; fill:string; seamless:boolean; focus:boolean; context:string};
 type Prompts = [string,string];
 type SavedGeneration = {version:1; state:State; root:Prompts; edit:Prompts};
 const isPair=(value:unknown):value is Prompts=>Array.isArray(value) && value.length===2 && value.every(v=>typeof v==="string");
@@ -18,7 +18,9 @@ export function generationSettings(host:Host) {
       !["none","neutral","blur","border","inpaint"].includes(s.fill) ||
       typeof s.context!=="string" || !/^(automatic|mask_bounds|entire_image|[1-9]\d*)$/.test(s.context) ||
       ![s.editing,s.seamless,s.focus].every(v=>typeof v==="boolean") ||
-      !isPair(data.root) || !isPair(data.edit))throw Error("无法读取此版本的文档生成设置");
+      (s.style!==undefined && typeof s.style!=="string") ||
+      (s.strength!==undefined && (!Number.isInteger(s.strength) || s.strength<1 || s.strength>100)) ||
+      (s.regionOnly!==undefined && typeof s.regionOnly!=="boolean") || !isPair(data.root) || !isPair(data.edit))throw Error("无法读取此版本的文档生成设置");
     return {version:1,state:s,root:data.root,edit:data.edit};
   });
 }
@@ -27,9 +29,14 @@ const defaultState = (): State => ({mode:"automatic",editing:false,fill:"neutral
 const operations: Record<string,string> = {automatic:"Default (Auto-detect)",fill:"Fill",expand:"Expand",
   add_object:"Add Content",remove_object:"Remove Content",replace_background:"Replace Background",custom:"Generate (Custom)"};
 
-export function modeChoices(selection:boolean, refine:boolean, pureEdit:boolean, canEdit:boolean): Choice[] {
+export function modeChoices(selection:boolean, refine:boolean, pureEdit:boolean, canEdit:boolean, regionOnly=false): Choice[] {
   const normal = refine ? "Refine" : "Generate";
   if (pureEdit) return [{mode:"automatic",key:"Edit",icon:"edit"}, {mode:"custom",key:"Edit (Custom)",icon:"inpaint-custom"}];
+  if(regionOnly){
+    const key=normal+" Region";
+    return [{mode:"automatic",editing:false,key,icon:refine?"refine-region":"generate-region"},
+      {mode:"custom",key:key+" (Custom)",icon:"inpaint-custom",editing:refine?false:undefined}];
+  }
   const edit = {mode:selection && !refine ? "add_object" : "automatic",editing:true,key:"Edit",icon:"edit",disabled:!canEdit};
   if (!selection || refine) {
     const items: Choice[] = [{mode:"automatic",editing:false,key:normal,icon:refine?"refine":"workspace-generation"},edit];
@@ -51,11 +58,23 @@ export class GenerationModes {
   private prompts = new Map<string,[string,string]>();
   private signature = "";
   private open = false;
+  private hasRegions=false;
+  private linked=false;
+  setRegions(hasRegions:boolean,linked:boolean){
+    if(hasRegions===this.hasRegions && linked===this.linked)return;
+    this.hasRegions=hasRegions;this.linked=linked;
+    void Promise.resolve().then(()=>this.changed());
+  }
   private layers:ContextLayer[] = [];
   constructor(private tr:Translate, private changed:()=>void, private storage?:DocumentSettings<SavedGeneration>,
     private report:(message:string)=>void=console.error) {
     for(const id of ["positive","negative"])field(id).addEventListener("input",()=>this.save());
     field("mode").addEventListener("click",()=>{if (field("workspace").value==="custom") return; this.open=!this.open; this.changed();});
+    field("regionMask").addEventListener("click",()=>{
+      if(!this.linked || !this.hasRegions || this.id===undefined)return;
+      this.state.regionOnly=!this.state.regionOnly;
+      this.save();this.changed();
+    });
     field("fillMethod").addEventListener("change",()=>{this.state.fill=field("fillMethod").value;this.save();});
     field("contextMethod").addEventListener("change",()=>{this.state.context=field("contextMethod").value;this.save();});
     field("seamless").addEventListener("change",()=>{this.state.seamless=field("seamless").checked;this.save();});
@@ -95,6 +114,10 @@ export class GenerationModes {
     void this.storage.write(id,{version:1,state:this.state,root:this.prompts.get(id+"/false") || ["",""],
       edit:this.prompts.get(id+"/true") || ["",""]}).catch(error=>this.report(String(error)));
   }
+  settingsFor(id?:number){return id===undefined?undefined:this.docs.get(id);}
+  setSampling(settings:{style?:string;strength?:number}){
+    Object.assign(this.state,settings);this.save();
+  }
   editing(base?:ModeStyle) { return !!base && (base.edit || (!!base.edit_style && this.state.editing)); }
   toggleEdit() { this.state.editing = !this.state.editing; this.save(); this.changed(); }
   refresh(id:number|undefined, base:ModeStyle|undefined, styles:ModeStyle[], selection:string|undefined,
@@ -113,16 +136,25 @@ export class GenerationModes {
     }
     const active = editing && base?.edit_style ? styles.find(s=>s.id===base.edit_style) || base : base;
     const canToggle=!!base?.edit_style && !base.edit;
-    const show=!upscale && (!!selection || canToggle);
-    const custom=!!selection && this.state.mode==="custom" && !upscale;
+    const regionView=this.hasRegions && document.body?.getAttribute("data-workspace")==="generation";
+    const regionOnly=regionView && this.linked && !!this.state.regionOnly;
+    field("regionMaskFace").style.display=regionView?"flex":"none";
+    field("regionMask").disabled=!this.linked;
+    const tip="Generate the active layer region only (use layer transparency as mask)";
+    field("regionMask").title=this.tr(tip,tip);
+    field("regionMask").setAttribute("aria-label",field("regionMask").title);
+    field("regionMask").setAttribute("aria-pressed",String(!!this.state.regionOnly));
+    field("regionMaskIcon").setAttribute("src","assets/region-alpha"+(regionOnly?"-active":"")+"-dark.png");
+    const show=!upscale && (!!selection || regionOnly || canToggle);
+    const custom=(!!selection || regionOnly) && this.state.mode==="custom" && !upscale;
     field("modeFace").style.display=show?"flex":"none";
     field("customInpaint").style.display=custom?"flex":"none";
     const signature=JSON.stringify([id,base?.id,active?.id,canToggle,base?.edit,active?.can_focus,active?.can_seamless,
-      editing,this.state.mode,refine,selection,upscale,locale,custom?layers.map(l=>[l.id,l.name]):[]]);
+      editing,this.state.mode,refine,selection,regionView,regionOnly,this.state.regionOnly,upscale,locale,custom?layers.map(l=>[l.id,l.name]):[]]);
     if (this.signature!==signature) {
       this.signature=signature; this.open=false;
       const menu=field("modeMenu"); menu.innerHTML="";
-      const choices=modeChoices(!!selection,refine,!!base?.edit,!!base?.edit_style);
+      const choices=modeChoices(!!selection,refine,!!base?.edit,!!base?.edit_style,regionView && !!this.state.regionOnly);
       for (const item of choices) {
         const button=document.createElement("button"), icon=document.createElement("img");
         icon.setAttribute("src","assets/"+item.icon+"-dark.png"); icon.setAttribute("width","16"); icon.setAttribute("height","16");
@@ -156,9 +188,9 @@ export class GenerationModes {
     field("modeMenu").style.display=show && this.open?"flex":"none";
     if (!upscale) {
       const mode=this.resolved(selection);
-      const label=editing?"Edit":refine?"Refine":!selection?"Generate":mode==="custom"?"Generate":operations[mode]!;
-      field("generateLabel").textContent=this.tr(label,label)+(custom?" "+this.tr("（自定义）","(Custom)"):"");
-      field("generateIcon").setAttribute("src","assets/"+(custom?"inpaint-custom":editing?"edit":refine?"refine":
+      const label=editing?"Edit":refine?"Refine":regionOnly?"Generate":!selection?"Generate":mode==="custom"?"Generate":operations[mode]!;
+      field("generateLabel").textContent=this.tr(label,label)+(regionOnly?" "+this.tr("Region","Region"):"")+(custom?" "+this.tr("（自定义）","(Custom)"):"");
+      field("generateIcon").setAttribute("src","assets/"+(custom?"inpaint-custom":editing?"edit":regionOnly?(refine?"refine-region":"generate-region"):refine?"refine":
         selection?"inpaint-"+mode:"workspace-generation")+"-dark.png");
     }
   }
@@ -172,7 +204,7 @@ export class GenerationModes {
   resolved(selection?:string) { return selection ? this.state.mode==="automatic"?selection:this.state.mode : "automatic"; }
   snapshot() {
     const s=this.state, layer=this.layers.find(l=>String(l.id)===s.context);
-    return {mode:s.mode, custom:{fill:s.fill,seamless:s.seamless,focus:s.focus},
+    return {mode:s.mode,regionOnly:!!s.regionOnly, custom:{fill:s.fill,seamless:s.seamless,focus:s.focus},
       context:layer?"layer_bounds":Number(s.context)?"automatic":s.context,layer:layer?.bounds};
   }
 }

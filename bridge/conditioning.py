@@ -184,20 +184,28 @@ def build_conditioning(meta, layers, client, arch, named=None):
     scopes = {0: [result.control]}
     linked_layers = set()
     capabilities = control_catalog(client, arch)
+    parent = meta.get("generation_region")
     for item, data in layers:
         if item["kind"] != "region":
             continue
         key = item["layer"]
         if key in linked_layers:
             raise ValueError("A layer cannot have two linked regions")
-        bounds, mask = layer_mask(item, data, extent)
-        region = RegionInput(mask, bounds, workflow.merge_prompt(item["prompt"], result.positive))
-        weighted_regions.append((region, item.get("weight", 1)))
         linked_layers.add(key)
-        scopes.setdefault(item.get("region_id",key), []).append(region.control)
-    for item, data in layers:
-        if item["kind"] != "control":
+        if key == parent:
+            if not item.get("unlinked"):
+                result.positive = workflow.merge_prompt(item["prompt"], meta["prompt"])
+                scopes.setdefault(item.get("region_id", key), []).append(result.control)
             continue
+        bounds, mask = layer_mask(item, data, extent)
+        region = RegionInput(mask, bounds, workflow.merge_prompt(item["prompt"], meta["prompt"]))
+        weighted_regions.append((region, item.get("weight", 1)))
+        scopes.setdefault(item.get("region_id",key), []).append(region.control)
+    if parent and parent not in linked_layers:
+        raise ValueError("找不到当前区域的图层蒙版")
+    controls = ((item,data) for item,data in layers if item["kind"] == "control")
+    # Krita appends the parent's controls after the common controls.
+    for item, data in sorted(controls, key=lambda part: bool(part[0].get("region"))):
         mode = ControlMode[item["mode"]]
         targets = scopes.get(item.get("region", 0))
         if targets is None:

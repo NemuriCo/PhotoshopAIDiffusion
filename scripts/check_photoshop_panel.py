@@ -45,7 +45,7 @@ def publish(directory, archive, scene):
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     if not data["passed"] or digest != data["archive"]:
         raise ValueError("Host report does not match the current archive")
-    switching=scene in ("region-switch","region-common","region-repaint")
+    switching=scene in ("region-switch","region-common","region-repaint","region-only","region-refine")
     region_scene=scene in ("regions","regions-wide","control-values","control-values-wide")
     filename=scene+".png" if switching else "control-values.png" if scene.startswith("control-values") else "regions-360.png" if region_scene else "history-menu.png" if scene=="history-menu" else f"{scene}-360.png"
     original = QImage(str(ROOT / ".runtime/ui-review/krita-1.53.0" / filename))
@@ -68,6 +68,13 @@ def publish(directory, archive, scene):
                 raise ValueError(f"区域 {key} 的高度不符")
         if [r[3] for r in native["previews"]]!=[r[3] for r in original_geometry["previews"]]:
             raise ValueError("非活动区域摘要的高度不符")
+        button=data["regionButton"]
+        if button["rect"][2:]!=original_geometry["regionMask"][2:] or button["tip"]!=original_geometry["tooltip"]:
+            raise ValueError(f"区域开关尺寸或提示不符：{button}, {original_geometry}")
+        if scene in ("region-only","region-refine") and (button["operation"]!=original_geometry["operation"] or button["choices"]!=original_geometry["regionMenu"]):
+            raise ValueError(f"区域操作或菜单不符：{button}, {original_geometry}")
+        if data["rects"]["generate"][2]!=original_geometry["generate"][2]:
+            raise ValueError("区域生成按钮宽度与原版不同")
         samples={}
         fixture=json.loads((ROOT/".runtime/ui-review/krita-1.53.0/region-thumbnail-fixture.json").read_bytes())
         for name,rect in native["thumbnails"].items():
@@ -180,7 +187,7 @@ def main(scene):
         # A standalone PSJS does not inherit the installed CCX's network permissions.
         config["catalogResponses"] = {}
         config["regionScene"]=scene in ("regions","regions-wide","control-values","control-values-wide")
-        config["switchScene"]=scene in ("region-switch","region-common","region-repaint")
+        config["switchScene"]=scene in ("region-switch","region-common","region-repaint","region-only","region-refine")
         config["regionScene"] |= config["switchScene"]
         reference_name = scene+".png" if config["switchScene"] else "control-values.png" if scene.startswith("control-values") else "regions-360.png"
         config["panelWidth"]=QImage(str(ROOT/".runtime/ui-review/krita-1.53.0"/reference_name)).width() if config["switchScene"] or scene.endswith("-wide") else 360
@@ -258,5 +265,5 @@ def main(scene):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--scene", choices=["generation","regions","regions-wide","region-switch","region-common","region-repaint","control-values","control-values-wide","animation","frame","graph","history","history-menu"], default="generation")
+    parser.add_argument("--scene", choices=["generation","regions","regions-wide","region-switch","region-common","region-repaint","region-only","region-refine","control-values","control-values-wide","animation","frame","graph","history","history-menu"], default="generation")
     main(parser.parse_args().scene)
