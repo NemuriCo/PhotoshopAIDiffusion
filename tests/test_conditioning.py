@@ -8,7 +8,7 @@ from bridge.server import unpack
 from ai_diffusion.image import Extent
 from ai_diffusion.backend import workflow
 from ai_diffusion.backend.client import ClientModels, CheckpointInfo
-from ai_diffusion.backend.resources import Arch
+from ai_diffusion.backend.resources import Arch, ControlMode, ResourceKind, resource_id
 from ai_diffusion.files import FileCollection, FileLibrary
 from ai_diffusion.style import Styles
 from test_bridge import packet
@@ -30,8 +30,8 @@ class LayerConditioningTests(unittest.TestCase):
         image = segmentation_image(extent, [(bottom, bytes([255, 255])), (top, alpha)])
         self.assertEqual(image._qimage.pixelColor(0, 0).getRgb(), (255, 127, 127, 255))
         self.assertEqual(image._qimage.pixelColor(1, 0).getRgb(), (255, 0, 0, 255))
-        _, weighted = layer_mask(top, alpha, extent, weight=top["weight"])
-        self.assertEqual(weighted._qimage.pixelColor(0, 0).red(), 32)
+        _, original = layer_mask(top, alpha, extent)
+        self.assertEqual(original._qimage.pixelColor(0, 0).red(), 128)
 
     def test_layer_packet_preserves_main_selection_and_rejects_invalid_links(self):
         layers = [self.region, self.control]
@@ -91,3 +91,25 @@ class LayerConditioningTests(unittest.TestCase):
         self.assertFalse(modes["reference"]["supported"])
         self.assertTrue(modes["line_art"]["preprocessor"])
         self.assertEqual(len(modes["depth"]["presets"]),5)
+
+    def test_low_weight_does_not_discard_a_covered_region_or_its_control(self):
+        meta = self.meta | dict(width=100, height=100)
+        region = self.region | dict(width=10, height=50, weight=.25)
+        cond = build_conditioning(meta, [(region, bytes([255])*500), (self.control, bytes(36))],
+                                  self.client, Arch.flux2_4b)
+        foreground = cond.regions[-1]
+        self.assertIn("blue", foreground.positive)
+        self.assertEqual(foreground.mask.pixel(1,1), 64)
+        self.assertEqual(foreground.control[0].range, (.1,.9))
+
+    def test_control_range_matches_the_selected_model_kind(self):
+        resources = self.client.models.resources
+        mode, arch = ControlMode.depth, Arch.sdxl
+        resources[resource_id(ResourceKind.model_patch, arch, mode)] = "depth-patch"
+        patch = control_catalog(self.client, arch)[mode.name]
+        self.assertTrue(patch["supported"])
+        self.assertFalse(patch["has_range"])
+        resources[resource_id(ResourceKind.controlnet, arch, mode)] = "depth-controlnet"
+        native = control_catalog(self.client, arch)[mode.name]
+        self.assertTrue(native["supported"])
+        self.assertTrue(native["has_range"])

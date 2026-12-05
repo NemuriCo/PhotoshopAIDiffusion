@@ -4,7 +4,7 @@ import { PngHost, readLayerPng } from "./png-host.js";
 import type {DocumentSettings} from "./graph-document.js";
 
 type Translate = (zh: string, en: string) => string;
-type Spec = {label: string; supported: boolean; reference: boolean; preprocessor: boolean; reason: string; presets: [number, number, number][]};
+type Spec = {label: string; supported: boolean; reference: boolean; has_range?: boolean; preprocessor: boolean; reason: string; presets: [number, number, number][]};
 export type Modes = Record<string, Spec>;
 type Region = {layer: number; prompt: string; weight: number};
 type Control = {layer: number; mode: string; region?: Region; preset: number; custom: boolean;
@@ -14,6 +14,83 @@ type StoredControl = Omit<Control,"region"> & {region?:number};
 type StoredBindings = {regions:Region[]; controls:StoredControl[]};
 type SavedBindings = {version:1; normal:StoredBindings; edit:StoredBindings};
 const emptyBindings = ():Bindings => ({regions:[],controls:[]});
+
+/** Horizontal control interval, matching Krita's twenty steps and overlapping handles. */
+function intervalControl(parent:HTMLElement, control:Control, tr:Translate, save:()=>void) {
+  const lowLabel=document.createElement("span"), highLabel=document.createElement("span");
+  const track=document.createElement("div"), groove=document.createElement("div"), travel=document.createElement("div");
+  const band=document.createElement("div"), low=document.createElement("div"), high=document.createElement("div");
+  lowLabel.className="intervalLow"; highLabel.className="intervalHigh";
+  track.className="controlTrack intervalTrack";
+  groove.className="controlGroove"; travel.className="controlTravel"; band.className="intervalBand";
+  low.className="controlHandle intervalStart"; high.className="controlHandle intervalEnd";
+  travel.appendChild(band); travel.appendChild(low); travel.appendChild(high);
+  track.appendChild(groove); track.appendChild(travel);
+  parent.appendChild(lowLabel); parent.appendChild(track); parent.appendChild(highLabel);
+  const sync=(start=control.start,end=control.end) => {
+    lowLabel.textContent=start.toFixed(2); highLabel.textContent=end.toFixed(2);
+    low.style.left=band.style.left=(start*100)+"%";
+    high.style.left=(end*100)+"%"; band.style.width=(Math.max(0,end-start)*100)+"%";
+    for(const [handle,value,min,max] of [[low,start,0,end],[high,end,start,1]] as const){
+      handle.setAttribute("aria-valuenow",String(value)); handle.setAttribute("aria-valuemin",String(min));
+      handle.setAttribute("aria-valuemax",String(max)); handle.setAttribute("aria-valuetext",value.toFixed(2));
+    }
+  };
+  const set=(which:"start"|"end",step:number) => {
+    if(!control.custom || !Number.isFinite(step))return;
+    const value=which==="start" ? Math.min(control.end,Math.max(0,step/20)) : Math.max(control.start,Math.min(1,step/20));
+    if(value===control[which])return;
+    control[which]=value; sync(); save();
+  };
+  for(const [handle,which] of [[low,"start"],[high,"end"]] as const){
+    handle.setAttribute("role","slider");
+    handle.setAttribute("tabindex",control.custom?"0":"-1");
+    handle.setAttribute("aria-disabled",String(!control.custom)); handle.setAttribute("aria-label",which==="start"?tr("起点","Start"):tr("终点","End"));
+    handle.addEventListener("keydown",event=>{
+      const step=Math.round(control[which]*20);
+      const keys:Record<string,number>={Home:0,End:20,ArrowLeft:step-1,ArrowDown:step-1,ArrowRight:step+1,ArrowUp:step+1};
+      if(control.custom && keys[event.key]!==undefined){event.preventDefault();set(which,keys[event.key]!);}
+    });
+  }
+  let drag:"start"|"end"|"both"|undefined, pointer:number|undefined;
+  const move=(event:PointerEvent)=>{
+    if(!drag || event.pointerId!==pointer)return;
+    const bounds=track.getBoundingClientRect();
+    if(bounds.width<=0 || track.isConnected===false)return;
+    const step=Math.max(0,Math.min(20,Math.round(20*(event.clientX-bounds.left)/bounds.width)));
+    if(drag==="both"){
+      if(step/20<control.end)drag="start";
+      else if(step/20>control.start)drag="end";
+      else return;
+    }
+    set(drag,step);
+  };
+  const finish=(event:PointerEvent)=>{
+    if(event.pointerId!==pointer)return;
+    drag=undefined; pointer=undefined;
+    document.removeEventListener("pointermove",move);
+    document.removeEventListener("pointerup",finish);
+    document.removeEventListener("pointercancel",finish);
+  };
+  track.addEventListener("pointerdown",event=>{
+    if(!control.custom || event.button!==0 || drag)return;
+    const hit=(handle:HTMLElement)=>{
+      const b=handle.getBoundingClientRect();
+      return event.clientX>=b.left && event.clientX<=b.right && event.clientY>=b.top && event.clientY<=b.bottom;
+    };
+    const left=hit(low), right=hit(high);
+    if(!left && !right)return;
+    drag=left && right?"both":left?"start":"end"; pointer=event.pointerId;
+    event.preventDefault();
+    (left?low:high).focus();
+    track.setPointerCapture?.(pointer);
+    document.addEventListener("pointermove",move);
+    document.addEventListener("pointerup",finish);
+    document.addEventListener("pointercancel",finish);
+  });
+  sync();
+  return sync;
+}
 
 function packBindings(bindings:Bindings):StoredBindings {
   return {regions:bindings.regions,controls:bindings.controls.map(({region,...control})=>({...control,region:region?.layer}))};
@@ -293,6 +370,7 @@ export class ConditioningLayers {
         warning.title = warning.textContent;
         line.appendChild(warning);
       }
+      let syncValues: (()=>void)|undefined;
       if (adjustable) {
         const slider = document.createElement("sp-slider") as HTMLInputElement;
         const track = document.createElement("div"), groove = document.createElement("div");
@@ -320,6 +398,7 @@ export class ConditioningLayers {
           handle.style.left = value*25+"%";
           control.preset = value;
           [control.strength,control.start,control.end] = spec.presets[value]!;
+          syncValues?.();
           this.persist(docId);
         };
         slider.addEventListener("input",setPreset);
@@ -366,11 +445,46 @@ export class ConditioningLayers {
           ...bound.regions.map((r): [string, string] => [String(r.layer), this.entries.find(e => e.layer.id === r.layer)?.name || "#" + r.layer])];
         menu(params, scopes, String(control.region?.layer || 0), v => control.region = bound.regions.find(r => r.layer === Number(v)));
       }
-      if (control.custom && adjustable) {
-        const sliders = row(advanced);
-        number(sliders, tr("强度", "Strength"), control.strength, 0, 1.5, .02, v => control.strength = v);
-        number(sliders, tr("起点", "Start"), control.start, 0, control.end, .05, v => {control.start=v;this.draw();});
-        number(sliders, tr("终点", "End"), control.end, control.start, 1, .05, v => {control.end=v;this.draw();});
+      if (adjustable) {
+        const values=document.createElement("div");
+        values.className="controlValues";
+        advanced.appendChild(values);
+        const valueRow=(key:string)=>{
+          const line=row(values); line.className="row controlValueRow";
+          const label=document.createElement("span"); label.className="controlValueLabel";
+          label.textContent=tr(key,key)+":"; line.appendChild(label); return line;
+        };
+        const strengthRow=valueRow("Strength");
+        const spacer=document.createElement("span"); spacer.className="intervalLow"; strengthRow.appendChild(spacer);
+        const track=document.createElement("div"), groove=document.createElement("div"), travel=document.createElement("div");
+        track.className="controlTrack"; groove.className="controlGroove"; travel.className="controlTravel";
+        const fill=document.createElement("div"), handle=document.createElement("div");
+        fill.className="intervalBand"; handle.className="controlHandle";
+        travel.appendChild(fill); travel.appendChild(handle); track.appendChild(groove); track.appendChild(travel);
+        const slider=document.createElement("sp-slider") as HTMLInputElement;
+        slider.className="controlAmount"; slider.disabled=!control.custom;
+        slider.setAttribute("aria-label",tr("强度","Strength"));
+        slider.setAttribute("min","0"); slider.setAttribute("max","75"); slider.setAttribute("step","1");
+        track.appendChild(slider); strengthRow.appendChild(track);
+        const output=document.createElement("span"); output.className="intervalHigh"; strengthRow.appendChild(output);
+        const syncRange=spec.has_range===false ? undefined : intervalControl(valueRow("Range"),control,tr,()=>this.persist(docId));
+        syncValues=()=>{
+          const preset=spec.presets[control.preset]!;
+          const strength=control.custom?control.strength:preset[0];
+          const step=Math.max(0,Math.min(75,Math.round(strength*50)));
+          slider.setAttribute("value",String(step));
+          handle.style.left=fill.style.width=(step/75*100)+"%";
+          output.textContent=strength.toFixed(2);
+          if(control.custom)syncRange?.(); else syncRange?.(preset[1],preset[2]);
+        };
+        const setStrength=()=>{
+          const step=Number(slider.value);
+          if(!control.custom || !Number.isInteger(step) || step<0 || step>75 || step/50===control.strength)return;
+          control.strength=step/50; syncValues!(); this.persist(docId);
+        };
+        slider.addEventListener("input",setStrength); slider.addEventListener("change",setStrength);
+        values.style.opacity=control.custom?"1":".6";
+        syncValues();
       }
     }
   }

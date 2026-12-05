@@ -50,14 +50,51 @@ async function reviewRegions(folder) {
   await saved(s=>s.normal.controls[0]?.preset===4);
   expand();
   if(selects()[4].value!==String(ids[1]))throw Error("新控制层没有使用活动区域");
+  if(!box.querySelector(".controlAmount")?.disabled || box.querySelector(".intervalStart")?.getAttribute("aria-disabled")!=="true")
+    throw Error("使用预设时高级滑块应显示并禁用");
   const custom=box.querySelector(".controlCustom");
   custom.checked=true;
   custom.dispatchEvent(new Event("input",{bubbles:true}));
   await waitFor(()=>preset().disabled,3,"勾选自定义强度后预设滑块未禁用");
   if(!preset().disabled)throw Error("自定义强度时预设滑块仍可用");
-  change(numbers()[2],.75);change(numbers()[3],.1);change(numbers()[4],.8);
+  dialog.style.height="690px";dialog.style.overflowY="auto";
+  opened=dialog.uxpShowModal({title:"控制层高级设置验收",size:{width:422,height:690}});
+  await waitFor(()=>box.querySelector(".intervalTrack")?.getBoundingClientRect().width>40,4,"展开后范围滑块没有可见宽度");
+  change(box.querySelector(".controlAmount"),38);
+  const low=box.querySelector(".intervalStart"),high=box.querySelector(".intervalEnd");
+  const track=box.querySelector(".intervalTrack");
+  const key=(field,value)=>field.dispatchEvent(new KeyboardEvent("keydown",{key:value,bubbles:true}));
+  const read=()=>[low,high].map(el=>Number(el.getAttribute("aria-valuenow")));
+  await waitFor(()=>track.getBoundingClientRect().width>40 && low.getBoundingClientRect().width>0,4,"区间控件没有获得可点击的尺寸");
+  const bounds=track.getBoundingClientRect();
+  async function drag(handle,step){
+    await sleep(100);
+    const rect=handle.getBoundingClientRect();
+    const send=(target,type,x)=>{
+      const e=new Event(type,{bubbles:true,cancelable:true});
+      Object.assign(e,{button:0,pointerId:9,clientX:x,clientY:rect.top+rect.height/2});
+      target.dispatchEvent(e);
+    };
+    send(track,"pointerdown",rect.left+rect.width/2);
+    send(document,"pointermove",bounds.left+bounds.width*step/20);
+    send(document,"pointerup",bounds.left+bounds.width*step/20);
+  }
+  key(low,"Home");key(high,"End");
+  await drag(low,20);
+  if(read().join()!=="1,1")throw Error("双手柄未在终点重合："+read());
+  await drag(low,2);
+  if(read().join()!=="0.1,1")throw Error("重合后向左拖动未分离起点："+read());
+  await drag(high,16);
+  if(read().join()!=="0.1,0.8")throw Error("拖动终点失败："+read());
+  key(low,"End");key(high,"Home");
+  if(read().join()!=="0.8,0.8")throw Error("越界时手柄没有停在相遇位置："+read());
+  await drag(high,18);
+  if(read().join()!=="0.8,0.9")throw Error("重合后向右拖动未分离终点："+read());
+  await drag(low,2);await drag(high,16);
+  report.interval={strength:box.querySelector(".controlAmount").value/50,values:read(),overlapBothDirections:true};
+  dialog.close();await opened;opened=undefined;
   const checkControl=c=>c?.mode==="segmentation" && c.region===ids[1] && c.custom &&
-    c.strength===.75 && c.start===.1 && c.end===.8;
+    c.strength===.76 && c.start===.1 && c.end===.8;
   await saved(s=>s.normal.regions[1]?.prompt==="流水" && s.normal.regions[1].weight===.25 &&
     checkControl(s.normal.controls[0]) && s.normal.controls[0].layer===ids[0]);
   const selectMode=async index=>{click(entry("mode"));click(entry("modeMenu").children[index]);await sleep(150);};
@@ -81,7 +118,9 @@ async function reviewRegions(folder) {
   const restored=await metadata(), linked=selects().map(s=>s.value);
   if(source.id===originalId || prompts().map(p=>p.value).join()!=="石桥,流水" ||
      linked.join()!==[ids[0],ids[1],"segmentation",ids[0],ids[1]].join() ||
-     numbers().map(n=>Number(n.value)).join()!=="1,0.25,0.75,0.1,0.8" || !checkControl(restored.normal.controls[0]))
+     numbers().map(n=>Number(n.value)).join()!=="1,0.25" || Number(box.querySelector(".controlAmount").value)!==38 ||
+     box.querySelector(".intervalStart").getAttribute("aria-valuenow")!=="0.1" ||
+     box.querySelector(".intervalEnd").getAttribute("aria-valuenow")!=="0.8" || !checkControl(restored.normal.controls[0]))
     throw Error("重开后图层、区域作用范围或参数不符："+JSON.stringify({ids,linked,restored,values:numbers().map(n=>n.value)}));
   await selectMode(1);
   if(prompts()[0]?.value!=="编辑区域")throw Error("重开后编辑区域未恢复");
@@ -96,6 +135,8 @@ async function reviewRegions(folder) {
   if(ids.includes(newLayer.id))throw Error("生成分割图覆盖了原始图层");
   await saved(s=>s.normal.controls[0]?.layer===newLayer.id && checkControl(s.normal.controls[0]));
   await source.saveAs.png(await folder.createFile("photoshop.png",{overwrite:false}),{},true);
+  click(entry("generate"));
+  await waitFor(()=>prepared,40,"没有从生成入口取得控制工作流");
   await saveMaskedLayers(source,folder);
   report.bindings={newDocument:source.id!==originalId,layerIds:ids,layerNames:ids.map(id=>Array.from(source.layers).find(l=>l.id===id)?.name),
     normal:restored.normal,edit:restored.edit,generatedLayer:newLayer.id,generatedName:newLayer.name,button:button.title,preset:Number(preset().value),custom:checkControl(restored.normal.controls[0])};

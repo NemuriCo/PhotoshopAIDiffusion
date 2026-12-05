@@ -14,14 +14,15 @@ async function forward(url,options={}){
     else await file.write(options.body,{format:uxp.storage.formats.binary});
   }
   const number=key.slice(key.lastIndexOf("/")+1);
-  fs.writeFileSync(key+".request",JSON.stringify({path,method}),"utf8");
+  const reviewControl=config.mode==="regions" && method==="POST" && path==="/jobs";
+  fs.writeFileSync(key+".request",JSON.stringify({path:reviewControl?"/test/control-workflow":path,method}),"utf8");
   for(let i=0;i<1200;i++){
     const files=await ioFolder.getEntries();
     if(files.some(f=>f.name===number+".reply")){
       const {status}=JSON.parse(fs.readFileSync(key+".reply","utf8"));
       if(status>=400){
         const message=fs.readFileSync(key+".data","utf8");
-        if(config.prepareOnly && status===409 && path==="/jobs" && message==="已完成提交前校验")prepared=true;
+        if((config.prepareOnly || reviewControl) && status===409 && path==="/jobs" && message==="已完成提交前校验")prepared=true;
         else lastError=message;
       }
       if(method==="GET" && /^\/jobs\/[a-f0-9-]+$/.test(path) && status===200){

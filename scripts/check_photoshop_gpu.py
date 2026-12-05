@@ -12,7 +12,7 @@ from zipfile import ZipFile
 import aiohttp
 from PyQt5.QtGui import QColor, QImage
 
-from region_review import check_region_packet, check_segmentation, make_region_layers
+from region_review import check_control_workflow, check_region_packet, check_segmentation, make_region_layers
 from selection_review import check_layer, check_packet, compile_packet, make_input, make_writeback_sample
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -124,6 +124,9 @@ async def run(mode,prepare_only=False):
                     except (ValueError,PermissionError):continue
                     path,method=spec["path"],spec["method"]
                     try:
+                        if mode=="regions" and (method,path)==("POST","/test/control-workflow"):
+                            log["controlWorkflow"]=await check_control_workflow(req.with_suffix(".body").read_bytes(),COMFY)
+                            raise ValueError("已完成提交前校验")
                         if (method,path)==("POST","/jobs"):
                             if mode=="regions":raise ValueError("从区域生成不应提交推理")
                             if log["submitted"]:raise ValueError("每次验收仅一张")
@@ -193,7 +196,7 @@ async def run(mode,prepare_only=False):
                 return
             if not log["host"]["passed"]:raise ValueError(log["host"]["error"])
             if mode=="regions":
-                if log["submitted"] or not log.get("regions"):raise ValueError("没有收到真实分割请求")
+                if log["submitted"] or not log.get("regions") or not log.get("controlWorkflow"):raise ValueError("没有收到真实分割请求")
                 log["writeback"]=check_segmentation(directory)
                 log["passed"]=True
                 return

@@ -270,7 +270,7 @@ body[data-workspace=generation] #result, body[data-workspace=custom] #result { d
 .controlBar select { flex: 2; min-width: 0; margin: 0 3px 0 0; }
 .controlBar select:first-child { flex: 1.5; }
 .controlTrack { position: relative; flex: 1; min-width: 40px; height: 23px; margin: 0 4px; }
-.controlTrack .controlPreset { position: absolute; top: 0; left: 0; width: 100%; min-width: 0; height: 23px; margin: 0; opacity: 0; }
+.controlTrack .controlPreset, .controlTrack .controlAmount { position: absolute; top: 0; left: 0; width: 100%; min-width: 0; height: 23px; margin: 0; opacity: 0; }
 .controlGroove { position: absolute; left: 0; right: 0; top: 10px; height: 4px; border: 1px solid #343434; background-color: #646464; }
 .controlTravel { position: absolute; left: 5px; right: 5px; top: 0; height: 100%; }
 .controlHandle { position: absolute; top: 5px; width: 10px; height: 13px; margin-left: -5px; border: 1px solid #373737; border-radius: 2px; background-color: #777; }
@@ -284,3 +284,14 @@ body[data-workspace=generation] #result, body[data-workspace=custom] #result { d
 .controlWarning { flex: 2; color: #e9bb58; min-width: 0; }
 .controlAdvanced { border-left: 1px solid #606060; margin: 2px 4px 6px 10px; padding-left: 8px; }
 .controlAdvanced .row { align-items: center; margin-bottom: 2px; }
+
+.controlValueRow { flex-wrap: nowrap; min-height: 23px; }
+.controlValueRow > * { margin: 0; }
+.controlValueLabel { flex: 0 0 45px; }
+.intervalLow, .intervalHigh { flex: 0 0 32px; text-align: right; }
+.controlValueRow .controlTrack { margin: 0 6px; }
+.intervalBand { position: absolute; top: 10px; left: 0; height: 4px; background-color: #5a829e; }
+.intervalTrack { touch-action: none; }
+.intervalTrack .controlHandle:focus { border-color: #7ea8c2; }
+
+.controlAdvanced, .controlAdvanced span { color: #eee; }

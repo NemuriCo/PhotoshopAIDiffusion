@@ -38,6 +38,8 @@ def control_catalog(client, arch):
             reason = f"{arch.value}: " + (", ".join(names) if names else mode.text)
         presets = [ControlPresets.instance().interpolate(mode, arch, i / 4) for i in range(5)]
         result[mode.name] = {"label": mode.text, "supported": supported, "reference": mode.is_ip_adapter,
+                             "has_range": (not mode.is_control_net or arch.supports_edit
+                                           or models.find_control(mode) == models.control.find(mode, True)),
                              "preprocessor": mode.has_preprocessor, "reason": reason,
                              "presets": [[int(p.strength * 50) / 50, *p.range] for p in presets]}
     return result
@@ -114,18 +116,27 @@ def region_conditioning(result, regions, extent, minimum):
     # model/region.py::process_regions receives layers from bottom to top.
     accumulated = None
     visible = []
-    for region in reversed(regions):
-        if region.bounds.area / extent.pixel_count < 2 * minimum:
+    for region, weight in reversed(regions):
+        if weight == 0 or region.bounds.area / extent.pixel_count < 2 * minimum:
             continue
         original = region.mask
         mask = Image.mask_subtract(original, accumulated) if accumulated is not None else original
+        # Threshold on visible layer alpha before applying the regional prompt's weight.
         coverage = mask.average()
+        if coverage < minimum:
+            continue
+        if weight != 1:
+            image = original._qimage
+            lut = bytes(round(i * weight) for i in range(256))
+            pixels = image.constBits().asstring(image.sizeInBytes()).translate(lut)
+            original = Image(QImage(pixels, image.width(), image.height(), image.bytesPerLine(),
+                                    QImage.Format_Grayscale8).copy())
+            mask = Image.mask_subtract(original, accumulated) if accumulated is not None else original
+            coverage = mask.average()
         if coverage > .9 and minimum > 0:
             result.positive = region.positive
             result.control.extend(region.control)
             return
-        if coverage < minimum:
-            continue
         if accumulated is None:
             accumulated = Image.copy(original)
         accumulated = Image.mask_add(accumulated, original)
@@ -137,15 +148,13 @@ def region_conditioning(result, regions, extent, minimum):
         result.regions.insert(0, RegionInput(accumulated, Bounds.from_extent(extent), result.positive))
 
 
-def layer_mask(item, data, extent, *, weight=1):
+def layer_mask(item, data, extent):
     bounds = Bounds(item["x"], item["y"], item["width"], item["height"])
     if item.get("encoding") == "png":
         rgba = Image.from_bytes(data, "PNG")._qimage.convertToFormat(QImage.Format_RGBA8888)
         alpha = rgba.constBits().asstring(rgba.byteCount())[3::4]
     else:
         alpha = bytes(data)
-    if weight != 1:
-        alpha = alpha.translate(bytes(round(i * weight) for i in range(256)))
     return bounds, Mask(bounds, QByteArray(alpha)).to_image(extent)
 
 
@@ -167,18 +176,18 @@ def build_conditioning(meta, layers, client, arch, named=None):
     result = ConditioningInput(meta["prompt"], meta["negative"])
     if not layers:
         return result
-    regions = {}
+    weighted_regions = []
     scopes = {0: result.control}
     capabilities = control_catalog(client, arch)
     for item, data in layers:
         if item["kind"] != "region":
             continue
         key = item["layer"]
-        if key in regions:
+        if key in scopes:
             raise ValueError("A layer cannot have two linked regions")
-        bounds, mask = layer_mask(item, data, extent, weight=item.get("weight", 1))
+        bounds, mask = layer_mask(item, data, extent)
         region = RegionInput(mask, bounds, workflow.merge_prompt(item["prompt"], result.positive))
-        regions[key] = region
+        weighted_regions.append((region, item.get("weight", 1)))
         scopes[key] = region.control
     for item, data in layers:
         if item["kind"] != "control":
@@ -207,5 +216,5 @@ def build_conditioning(meta, layers, client, arch, named=None):
             named[name] = control
         else:
             scope.append(control)
-    region_conditioning(result, list(regions.values()), extent, 0 if meta.get("upscale") else .02)
+    region_conditioning(result, weighted_regions, extent, 0 if meta.get("upscale") else .02)
     return result

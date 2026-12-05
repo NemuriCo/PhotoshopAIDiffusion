@@ -25,6 +25,61 @@ def make_region_layers(directory):
             raise IOError("无法保存区域图层样本")
 
 
+async def check_control_workflow(body, comfy):
+    """Compile the real Photoshop request without starting a ComfyUI prompt."""
+    import asyncio
+    import sys
+    from contextlib import suppress
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from PyQt5.QtCore import QCoreApplication
+    from bridge.conditioning import build_conditioning, split_layers
+    from bridge.engine import Engine, prepare_work, resolve_arch
+    from bridge.server import unpack
+    from ai_diffusion.backend import workflow
+    from ai_diffusion.style import Styles
+
+    app = QCoreApplication.instance() or QCoreApplication([])
+    async def events():
+        while True:
+            app.processEvents()
+            await asyncio.sleep(.015)
+
+    pump = asyncio.create_task(events())
+    engine = Engine(comfy)
+    try:
+        await asyncio.wait_for(engine.connect(), 20)
+        client = engine.client
+        meta, payload = unpack(body)
+        base, layers = split_layers(meta, payload)
+        if base or meta.get("mask") or (meta["width"],meta["height"],meta["components"]) != (512,512,0):
+            raise ValueError("预期整图文生图请求及单独的控制层")
+        controls = [item for item, _ in layers if item["kind"]=="control"]
+        owner = next(item["layer"] for item, _ in layers if item.get("prompt")=="流水")
+        if len(controls)!=1 or controls[0]["region"]!=owner or controls[0]["mode"]!="segmentation":
+            raise ValueError("生成请求的控制层或区域有误")
+        style = Styles.list().find(meta["style"])
+        cond = build_conditioning(meta, layers, client, resolve_arch(style,client.models))
+        work = prepare_work(style,client.models,engine.files,512,512,meta["prompt"],meta["negative"],
+                            meta["strength"],conditioning=cond,seed=42)
+        graph = workflow.create(work,client.models)
+        applied = [n["inputs"] for n in graph.root.values() if n["class_type"]=="ControlNetApplyAdvanced"]
+        params = [(n["strength"],n["start_percent"],n["end_percent"]) for n in applied]
+        if not params or any(values!=(.76,.1,.8) for values in params):
+            raise ValueError(f"实际控制节点的强度或范围未正确传递：{params}")
+        missing = {n["class_type"] for n in graph.root.values() if n["class_type"] not in client.models.node_inputs}
+        if missing:
+            raise ValueError(f"本机缺少节点：{sorted(missing)}")
+        return {"checkpoint":work.models.checkpoint, "nodeCount":graph.node_count, "regionLayer":owner,
+                "controlNode":"ControlNetApplyAdvanced", "strength":params[0][0],
+                "startPercent":params[0][1], "endPercent":params[0][2]}
+    finally:
+        await engine.close()
+        pump.cancel()
+        with suppress(asyncio.CancelledError):
+            await pump
+
+
 def check_region_packet(body):
     n = int.from_bytes(body[:4], "big")
     meta = json.loads(body[4:4+n])

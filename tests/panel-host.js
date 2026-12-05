@@ -64,10 +64,10 @@ try {
   css.textContent=config.css;
   document.body.appendChild(css);
   dialog=document.createElement("dialog");
-  if (config.scene!=="generation") dialog.style.height=config.regionScene?"520px":"400px";
+  if (config.scene!=="generation") dialog.style.height=config.scene.startsWith("control-values")?"620px":config.regionScene?"520px":"400px";
   dialog.innerHTML=config.html;
   document.body.appendChild(dialog);
-  opened=dialog.uxpShowModal({title:config.title,size:{width:(config.panelWidth || 360)+62,height:config.regionScene?520:400}});
+  opened=dialog.uxpShowModal({title:config.title,size:{width:(config.panelWidth || 360)+62,height:config.scene.startsWith("control-values")?620:config.regionScene?520:400}});
   bundled("./entry.js");
   const status=el("status"), style=el("style"), action=el("generate");
   for (let i=0;i<60 && (!style.getAttribute("data-selected-style") || action.disabled);i++)
@@ -119,6 +119,22 @@ try {
     }
     const moreRect=rect(more()), sliderRect=result.regionUI.preset;
     if(sliderRect[0]+sliderRect[2]>moreRect[0])throw Error("预设滑块遮挡了高级设置："+JSON.stringify({sliderRect,moreRect}));
+    if(config.scene.startsWith("control-values")){
+      await click(more());
+      const custom=box.querySelector(".controlCustom");
+      custom.checked=true;custom.dispatchEvent(new Event("input",{bubbles:true}));
+      const value=box.querySelector(".controlAmount");value.value="38";value.dispatchEvent(new Event("input",{bubbles:true}));
+      const key=(el,k)=>el.dispatchEvent(new KeyboardEvent("keydown",{key:k,bubbles:true}));
+      const low=box.querySelector(".intervalStart"),high=box.querySelector(".intervalEnd");
+      key(low,"Home");key(high,"End");
+      for(let i=0;i<2;i++)key(low,"ArrowRight");
+      for(let i=0;i<4;i++)key(high,"ArrowLeft");
+      const rows=Array.from(box.querySelectorAll(".controlValueRow"));
+      result.regionUI.values=rows.map(r=>r.textContent);
+
+      if(!result.regionUI.values[0].includes("0.76") || !result.regionUI.values[1].includes("0.10") ||
+         !result.regionUI.values[1].includes("0.80"))throw Error("控制值未显示："+JSON.stringify(result.regionUI.values));
+    }
     if(!result.regionUI.collapsed || result.regionUI.preset[2]<40 || result.regionUI.bar[3]>36)throw Error("紧凑行或预设滑块尺寸不符："+JSON.stringify(result.regionUI));
   }
   if(historyScene){
@@ -199,6 +215,15 @@ try {
     result.emptyTarget=(bounds.left===bounds.right || bounds.top===bounds.bottom) && el("animationImage").style.display==="none";
     if (result.action!=="生成单帧" || !result.emptyTarget || result.target!==doc.activeLayers[0].id || el("status").textContent)
       throw Error("宿主未正确显示空白目标层："+el("status").textContent);
+  }
+  if(config.scene.startsWith("control-values")){
+    await sleep(200);
+    const box=el("conditioning"), rr=node=>{const b=node.getBoundingClientRect();return [b.x,b.y,b.width,b.height].map(Math.round);};
+    result.regionUI.range=rr(box.querySelector(".intervalTrack"));
+    if(result.regionUI.range[2]<40)throw Error("范围滑块没有可见宽度");
+    for(const img of box.querySelector(".controlBar").querySelectorAll("img")){
+      result.regionUI.icons[img.getAttribute("src").split("/").pop()]=rr(img);
+    }
   }
   for (const img of dialog.querySelectorAll("img")) {
     const asset=config.icons[img.getAttribute("src")];

@@ -304,6 +304,19 @@ def main(widths):
         qt.processEvents()
         if not widget.grab().save(str(PREVIEW/"regions-360.png")):
             raise OSError("保存原版区域与控制层截图失败")
+        from ai_diffusion.ui.control import ControlWidget
+        editor = next(w for w in widget.findChildren(ControlWidget) if w._control is control and w.isVisible())
+        editor.expand_button.click()
+        editor.custom_checkbox.click()
+        editor.strength_slider.setValue(38)
+        editor.range_slider.setInterval(2,16)
+        widget.resize(widget.width(),520)
+        qt.processEvents()
+        if (not editor.range_slider.isVisible() or not control.use_custom_strength or
+                (control.strength,control.start,control.end)!=(38,.1,.8)):
+            raise ValueError("原版高级设置未进入指定状态")
+        if not widget.grab().save(str(PREVIEW/"control-values.png")):
+            raise OSError("原版高级设置截图失败")
     finally:
         finish(root.connection.disconnect())
 
