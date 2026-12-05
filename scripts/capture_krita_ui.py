@@ -5,7 +5,7 @@ import shutil
 import sys
 from time import monotonic, sleep
 
-from PyQt5.QtCore import QByteArray, QPoint
+from PyQt5.QtCore import QByteArray, QPoint, QCoreApplication, QEvent
 from PyQt5.QtGui import QColor, QFont, QFontDatabase, QFontMetrics, QPalette
 from PyQt5.QtWidgets import QApplication
 
@@ -291,6 +291,11 @@ def main(widths):
         doc.setSelection(None)
         model.document._poll()
         model.inpaint.mode = InpaintMode.automatic
+        def settle_regions():
+            # The normal Qt event loop destroys obsolete region/control widgets after the slot returns.
+            qt.processEvents()
+            QCoreApplication.sendPostedEvents(None,QEvent.DeferredDelete)
+            qt.processEvents()
         layer = model.layers.create("流水")
         model.layers.active = layer
         region = model.regions.create_region(group=False)
@@ -301,7 +306,9 @@ def main(widths):
         widget.update_generate_options()
         widget.show()
         widget.resize(360, 420)
-        qt.processEvents()
+        settle_regions()
+        widget.resize(360,420)
+        settle_regions()
         if not widget.grab().save(str(PREVIEW/"regions-360.png")):
             raise OSError("保存原版区域与控制层截图失败")
         from ai_diffusion.ui.control import ControlWidget
@@ -310,13 +317,37 @@ def main(widths):
         editor.custom_checkbox.click()
         editor.strength_slider.setValue(38)
         editor.range_slider.setInterval(2,16)
-        widget.resize(widget.width(),520)
-        qt.processEvents()
+        widget.resize(360,520)
+        settle_regions()
+        widget.resize(360,520)
+        settle_regions()
         if (not editor.range_slider.isVisible() or not control.use_custom_strength or
                 (control.strength,control.start,control.end)!=(38,.1,.8)):
             raise ValueError("原版高级设置未进入指定状态")
         if not widget.grab().save(str(PREVIEW/"control-values.png")):
             raise OSError("原版高级设置截图失败")
+        # Keep the peer regional control visible as a glyph in its inactive prompt row.
+        editor.expand_button.click()
+        model.regions.positive = "雨后的河岸"
+        stone = model.layers.create("石桥")
+        model.layers.active = stone
+        other = model.regions.create_region(group=False)
+        other.positive = "石拱桥"
+        for scene, active in (("region-switch",other),("region-common",model.regions)):
+            model.regions.active = active
+            settle_regions()
+            widget.resize(360,420)
+            settle_regions()
+            panel = widget.region_prompt
+            def measure(node):
+                pos = node.mapTo(widget,QPoint(0,0))
+                return [pos.x(),pos.y(),node.width(),node.height()]
+            geometry = {"header":measure(panel._prompt._header), "editor":measure(panel._prompt.positive),
+                        "previews":[measure(row) for row in panel._inactive_regions],
+                        "generate":measure(widget.generate_button)}
+            (PREVIEW/(scene+".json")).write_text(json.dumps(geometry),"utf-8")
+            if not widget.grab().save(str(PREVIEW/(scene+".png"))):
+                raise OSError("无法保存区域切换的原版截图")
     finally:
         finish(root.connection.disconnect())
 

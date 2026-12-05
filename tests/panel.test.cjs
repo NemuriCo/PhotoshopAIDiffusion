@@ -475,14 +475,16 @@ test("PSD bindings retain scoped controls and reject invalid or ambiguous region
   const make=(regions,controls)=>({version:1,normal:{regions,controls},edit:{regions:[],controls:[]}});
   const valid=make([region],[control]);
   assert.equal(decodeBindings(valid),valid);
+  const linked={...make([{...region,layers:[8,11]},{...region,layer:9,layers:[]}],[control]),version:2};
+  assert.equal(decodeBindings(linked),linked);
   for(const invalid of [make([region,region],[]),make([],[control]),make([{...region,weight:2}],[]),
-    make([region],[{...control,start:-1}]),make([region],[{...control,preset:2.5}]),{...valid,version:2}]){
+    make([region],[{...control,start:-1}]),make([region],[{...control,preset:2.5}]),{...valid,version:3}, {...make([{...region,layers:[7,8]},{...region,layer:9,layers:[8]}],[]),version:2}]){
     assert.throws(()=>decodeBindings(invalid),/区域与控制层/);
   }
 });
 
 test("region capture keeps document bindings, layer offsets, alpha and stacking order", async () => {
-  const ids = Object.fromEntries(["conditioning","addControl","addRegion","newRegionLayer"].map(id=>[id,new Element()]));
+  const ids = Object.fromEntries(["conditioning","addControl","addRegion","newRegionLayer","regionalPositive","regionAbove","prompts","positive","positiveField","negativeField","showNegative","promptGrip"].map(id=>[id,new Element()]));
   const document = {getElementById: id => ids[id], createElement: () => new Element()};
   const modules = {"./host.js": require("../dist/plugin/host.js"), "./png-host.js": {}}, exports = {};
   runInNewContext(readFileSync("dist/plugin/conditioning.js","utf8"), {document,exports,require: id => modules[id]});
@@ -513,7 +515,7 @@ test("region capture keeps document bindings, layer offsets, alpha and stacking 
 });
 
 test("preprocessing binds the returned layer and respects a newer layer choice", () => {
-  const ids = Object.fromEntries(["conditioning","addControl","addRegion","newRegionLayer"].map(id=>[id,new Element()]));
+  const ids = Object.fromEntries(["conditioning","addControl","addRegion","newRegionLayer","regionalPositive","regionAbove","prompts","positive","positiveField","negativeField","showNegative","promptGrip"].map(id=>[id,new Element()]));
   const document = {getElementById: id => ids[id], createElement: () => new Element()};
   const exports = {};
   runInNewContext(readFileSync("dist/plugin/conditioning.js","utf8"), {document,exports,require: () => ({})});

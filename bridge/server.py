@@ -184,7 +184,7 @@ def application(engine, exchange=None):
     async def catalog(request):
         await engine.connect()
         initial = Styles.list().default
-        return web.json_response({"styles": engine.styles(), "comfy": engine.url, "queue": True, "generation_modes": True, "live":True, "recording":True, "animation_sampling":True, "custom_workflows":True,
+        return web.json_response({"styles": engine.styles(), "comfy": engine.url, "queue": True, "generation_modes": True, "multi_layer_regions": True, "live":True, "recording":True, "animation_sampling":True, "custom_workflows":True,
                                   "recentStyles": settings.recent_styles, "recentStylesCount": settings.recent_styles_count,
                                   "initialStyle": {"id":initial.filename, "name":initial.name,
                                                    "icon":checkpoint_icon(resolve_arch(initial, engine.client.models))},

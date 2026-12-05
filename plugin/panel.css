@@ -295,3 +295,18 @@ body[data-workspace=generation] #result, body[data-workspace=custom] #result { d
 .intervalTrack .controlHandle:focus { border-color: #7ea8c2; }
 
 .controlAdvanced, .controlAdvanced span { color: #eee; }
+
+#regionAbove:empty { display: none; }
+#regionAbove .regionHeader, .regionPreview { width: 100%; height: 35px; min-height: 35px; margin: 0 0 2px; background-color: #383838; }
+.regionHeader > img, .regionPreview .commandArt > img { width: 18px; height: 18px; margin: 0 4px; }
+.regionHeader .regionTitle { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-style: italic; color: #a2a2a2; }
+.regionHeader .controlAction { width: 22px; height: 22px; margin: 0; }
+.regionPreview .commandArt { justify-content: flex-start; }
+.regionPreview .commandArt > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.regionPreview[data-empty=true] .commandArt { color: #a2a2a2; font-style: italic; }
+#regionAbove .regionBinding { margin-bottom: 2px; }
+#regionAbove .regionHeader { height: 33px; min-height: 33px; margin-bottom: 0; }
+.regionPreview .commandArt > img:first-child, .regionHeader > img { margin-left: 6px; margin-right: 10px; }
+.regionPreview .commandArt > .regionControlIcon { width: 20px; height: 20px; }
+#regionalPositive { width: 100%; min-height: 0; margin: 0; border: 0; background-color: #383838; color: #eee; }
+#prompts[data-region-active=true] #negativeField { display:none !important; }

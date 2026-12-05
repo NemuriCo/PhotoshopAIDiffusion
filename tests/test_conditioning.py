@@ -92,6 +92,18 @@ class LayerConditioningTests(unittest.TestCase):
         self.assertTrue(modes["line_art"]["preprocessor"])
         self.assertEqual(len(modes["depth"]["presets"]),5)
 
+    def test_multiple_layers_share_regional_control_without_duplicating_the_image(self):
+        front = self.region | dict(layer=12,x=4,prompt="blue",region_id=17)
+        back = self.region | dict(region_id=17)
+        controls = self.control | dict(region=17)
+        cond = build_conditioning(self.meta, [(back,bytes([255])*32),(front,bytes([255])*32),
+                                              (controls,bytes(36))],self.client,Arch.flux2_4b)
+        self.assertEqual(len(cond.regions),2)
+        first, second = [r.control[0] for r in cond.regions]
+        self.assertIs(first.image,second.image)
+        self.assertIsNot(first,second)
+        self.assertEqual(first.range,second.range)
+
     def test_low_weight_does_not_discard_a_covered_region_or_its_control(self):
         meta = self.meta | dict(width=100, height=100)
         region = self.region | dict(width=10, height=50, weight=.25)

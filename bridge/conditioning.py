@@ -1,4 +1,5 @@
 """Translate Photoshop layer snapshots into v1.53.0 workflow conditioning."""
+from copy import copy
 from math import isfinite
 import struct
 
@@ -65,6 +66,9 @@ def split_layers(meta, payload):
                     or (w, h) != (meta["width"], meta["height"])):
                 raise ValueError("自定义工作流图层必须与原画布的尺寸和参数类型匹配")
         elif item.get("kind") == "region":
+            owner = item.get("region_id",item["layer"])
+            if type(owner) is not int or owner <= 0:
+                raise ValueError("Invalid region identifier")
             weight = item.get("weight", 1)
             if (channels != 1 or not isinstance(item.get("prompt"), str)
                     or type(weight) not in (float, int) or not 0 <= weight <= 1):
@@ -177,26 +181,28 @@ def build_conditioning(meta, layers, client, arch, named=None):
     if not layers:
         return result
     weighted_regions = []
-    scopes = {0: result.control}
+    scopes = {0: [result.control]}
+    linked_layers = set()
     capabilities = control_catalog(client, arch)
     for item, data in layers:
         if item["kind"] != "region":
             continue
         key = item["layer"]
-        if key in scopes:
+        if key in linked_layers:
             raise ValueError("A layer cannot have two linked regions")
         bounds, mask = layer_mask(item, data, extent)
         region = RegionInput(mask, bounds, workflow.merge_prompt(item["prompt"], result.positive))
         weighted_regions.append((region, item.get("weight", 1)))
-        scopes[key] = region.control
+        linked_layers.add(key)
+        scopes.setdefault(item.get("region_id",key), []).append(region.control)
     for item, data in layers:
         if item["kind"] != "control":
             continue
         mode = ControlMode[item["mode"]]
-        scope = scopes.get(item.get("region", 0))
-        if scope is None:
+        targets = scopes.get(item.get("region", 0))
+        if targets is None:
             raise ValueError("Control refers to an unbound region")
-        if not capabilities[mode.name]["supported"] or len(scope) >= client.features.max_control_layers:
+        if not capabilities[mode.name]["supported"] or any(len(target) >= client.features.max_control_layers for target in targets):
             raise ValueError(f"{mode.name} unavailable for {arch.value} or control layer limit reached")
         w, h, c = item["width"], item["height"], item["components"]
         fmt = QImage.Format_RGB888 if c == 3 else QImage.Format_RGBA8888
@@ -215,6 +221,7 @@ def build_conditioning(meta, layers, client, arch, named=None):
                 raise ValueError("无效的参考图层名称")
             named[name] = control
         else:
-            scope.append(control)
+            for target in targets:
+                target.append(copy(control))
     region_conditioning(result, weighted_regions, extent, 0 if meta.get("upscale") else .02)
     return result

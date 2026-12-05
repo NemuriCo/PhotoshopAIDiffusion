@@ -1,6 +1,6 @@
 export function bindPrompt(activate:()=>void, cleared?:()=>void) {
   const field = (id:string) => document.getElementById(id) as HTMLTextAreaElement;
-  const positive = field("positive"), negative = field("negative");
+  const positive = field("positive"), regional = field("regionalPositive"), negative = field("negative");
   const grip = field("promptGrip"), showNegative = document.getElementById("showNegative") as HTMLInputElement;
   const lineHeight = 17, maxLines = 40;
   let lines = 2;
@@ -12,6 +12,7 @@ export function bindPrompt(activate:()=>void, cleared?:()=>void) {
   function resize(count:number) {
     lines = Math.max(1,Math.min(maxLines,count));
     positive.style.height = (lines * lineHeight + 10) + "px";
+    if(regional)regional.style.height=positive.style.height;
     grip.setAttribute("aria-valuenow",String(lines));
   }
   function save() {
@@ -21,7 +22,8 @@ export function bindPrompt(activate:()=>void, cleared?:()=>void) {
   function placeGrip() {
     field("positiveField").style.marginBottom = showNegative.checked ? "0px" : "4px";
     field("negativeField").style.display = showNegative.checked ? "block" : "none";
-    field(showNegative.checked ? "negativeField" : "positiveField").appendChild(grip);
+    const regionActive=field("prompts")?.getAttribute("data-region-active")==="true";
+    field(showNegative.checked && !regionActive ? "negativeField" : "positiveField").appendChild(grip);
   }
   showNegative.addEventListener("change",() => { negative.value = ""; cleared?.(); placeGrip(); });
   grip.addEventListener("pointerdown",event => {
@@ -43,7 +45,8 @@ export function bindPrompt(activate:()=>void, cleared?:()=>void) {
       event.preventDefault(); resize(lines+(event.key === "ArrowUp" ? -1 : 1)); save();
     }
   });
-  for (const input of [positive,negative]) {
+  for (const input of [positive,negative,regional]) {
+    if(!input)continue;
     input.addEventListener("keydown",event => {
       if (event.key === "Enter" && event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey && !event.isComposing) {
         event.preventDefault(); activate();

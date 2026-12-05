@@ -45,19 +45,29 @@ def publish(directory, archive, scene):
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     if not data["passed"] or digest != data["archive"]:
         raise ValueError("Host report does not match the current archive")
+    switching=scene in ("region-switch","region-common")
     region_scene=scene in ("regions","regions-wide","control-values","control-values-wide")
-    filename="control-values.png" if scene.startswith("control-values") else "regions-360.png" if region_scene else "history-menu.png" if scene=="history-menu" else f"{scene}-360.png"
+    filename=scene+".png" if switching else "control-values.png" if scene.startswith("control-values") else "regions-360.png" if region_scene else "history-menu.png" if scene=="history-menu" else f"{scene}-360.png"
     original = QImage(str(ROOT / ".runtime/ui-review/krita-1.53.0" / filename))
     raw = QImage(str(directory / "dialog.png"))
     if original.isNull() or raw.isNull():
         raise ValueError("Missing original Qt or native Photoshop capture")
-    width = original.width() if scene.endswith("-wide") else 360
+    width = original.width() if switching or scene.endswith("-wide") else 360
     scale = raw.width() / (width+62)
     if scene == "generation":
         with ZipFile(archive) as package:
             data["iconScores"] = toolbar_icons(raw, data["rects"], package.read, scale)
         if min(data["iconScores"].values()) < .7:
             raise ValueError(f"Photoshop toolbar artwork mismatch: {data['iconScores']}")
+    if switching:
+        native=data["regionEditor"]
+        original_geometry=json.loads((ROOT/".runtime/ui-review/krita-1.53.0"/(scene+".json")).read_bytes())
+        data["originalRegionGeometry"]=original_geometry
+        for key in ("header","editor"):
+            if native[key][3]!=original_geometry[key][3]:
+                raise ValueError(f"区域 {key} 的高度不符")
+        if [r[3] for r in native["previews"]]!=[r[3] for r in original_geometry["previews"]]:
+            raise ValueError("非活动区域摘要的高度不符")
     if region_scene:
         icons = data["regionUI"]["icons"]
         expected = {"more-dark.png", "remove-dark.png"}
@@ -105,6 +115,7 @@ def publish(directory, archive, scene):
     caption = ("两侧均打开原版 workflow-custom 示例，参数已重置。" if scene=="graph"
                else "两侧使用相同的 CPU 测试样图，第二张已选中。" if scene.startswith("history")
                else "两侧自定义强度为 0.76，生效区间为 0.10 至 0.80。" if scene.startswith("control-values")
+               else "两个区域共用「雨后的河岸」，流水带有一个分割控制层。" if switching
                else "两侧均有一个区域和一个分割控制层。" if region_scene
                else "两侧均选中 Digital Artwork，强度 100%。")
     painter.drawText(20, height+84, caption+"原始 Photoshop 窗口截图另存。")
@@ -113,7 +124,7 @@ def publish(directory, archive, scene):
     if target.resolve() != target or target.parent != ROOT/"docs/ui":
         raise ValueError("Unexpected output directory")
     target.mkdir(exist_ok=True)
-    comparison_name=f"photoshop-{scene.removesuffix('-wide')}-{width}.png" if region_scene else f"photoshop-{scene}-360.png"
+    comparison_name=f"photoshop-{scene.removesuffix('-wide')}-{width}.png" if region_scene else f"photoshop-{scene}-{width}.png"
     if not picture.save(str(target/comparison_name)):
         raise OSError("Writing native screenshot comparison failed")
     prefix = "photoshop" if scene == "generation" else f"photoshop-{scene}"
@@ -141,8 +152,10 @@ def main(scene):
         # A standalone PSJS does not inherit the installed CCX's network permissions.
         config["catalogResponses"] = {}
         config["regionScene"]=scene in ("regions","regions-wide","control-values","control-values-wide")
-        reference_name = "control-values.png" if scene.startswith("control-values") else "regions-360.png"
-        config["panelWidth"]=QImage(str(ROOT/".runtime/ui-review/krita-1.53.0"/reference_name)).width() if scene.endswith("-wide") else 360
+        config["switchScene"]=scene in ("region-switch","region-common")
+        config["regionScene"] |= config["switchScene"]
+        reference_name = scene+".png" if config["switchScene"] else "control-values.png" if scene.startswith("control-values") else "regions-360.png"
+        config["panelWidth"]=QImage(str(ROOT/".runtime/ui-review/krita-1.53.0"/reference_name)).width() if config["switchScene"] or scene.endswith("-wide") else 360
         if scene=="generation":
             config["testFolder"]="file:/"+directory.as_posix()
         if scene.startswith("history"):
@@ -215,5 +228,5 @@ def main(scene):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--scene", choices=["generation","regions","regions-wide","control-values","control-values-wide","animation","frame","graph","history","history-menu"], default="generation")
+    parser.add_argument("--scene", choices=["generation","regions","regions-wide","region-switch","region-common","control-values","control-values-wide","animation","frame","graph","history","history-menu"], default="generation")
     main(parser.parse_args().scene)

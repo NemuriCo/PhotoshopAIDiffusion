@@ -55,11 +55,17 @@ async def check_control_workflow(body, comfy):
         if base or meta.get("mask") or (meta["width"],meta["height"],meta["components"]) != (512,512,0):
             raise ValueError("预期整图文生图请求及单独的控制层")
         controls = [item for item, _ in layers if item["kind"]=="control"]
-        owner = next(item["layer"] for item, _ in layers if item.get("prompt")=="流水")
+        linked = [item for item, _ in layers if item.get("prompt")=="流水"]
+        owner = linked[0]["region_id"]
+        if len(linked)!=2 or len({item["layer"] for item in linked})!=2 or any(item["region_id"]!=owner for item in linked):
+            raise ValueError("同一区域的两个图层没有分别传入蒙版")
         if len(controls)!=1 or controls[0]["region"]!=owner or controls[0]["mode"]!="segmentation":
             raise ValueError("生成请求的控制层或区域有误")
         style = Styles.list().find(meta["style"])
         cond = build_conditioning(meta, layers, client, resolve_arch(style,client.models))
+        scoped = [r for r in cond.regions if "流水" in r.positive]
+        if len(scoped)!=2 or any(len(r.control)!=1 or r.control[0].range!=(.1,.8) for r in scoped):
+            raise ValueError("两个区域蒙版未同时收到控制图和时间范围")
         work = prepare_work(style,client.models,engine.files,512,512,meta["prompt"],meta["negative"],
                             meta["strength"],conditioning=cond,seed=42)
         graph = workflow.create(work,client.models)
@@ -71,6 +77,7 @@ async def check_control_workflow(body, comfy):
         if missing:
             raise ValueError(f"本机缺少节点：{sorted(missing)}")
         return {"checkpoint":work.models.checkpoint, "nodeCount":graph.node_count, "regionLayer":owner,
+                "linkedLayers":[item["layer"] for item in linked], "controlledMasks":len(scoped),
                 "controlNode":"ControlNetApplyAdvanced", "strength":params[0][0],
                 "startPercent":params[0][1], "endPercent":params[0][2]}
     finally:

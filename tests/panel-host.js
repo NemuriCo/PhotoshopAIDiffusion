@@ -58,7 +58,13 @@ function bundled(name) {
 let doc,dialog,opened,css;
 try {
   doc=await ps.app.createDocument({width:512,height:512,resolution:72,fill:config.scene==="frame"?"transparent":"white",name:"面板尺寸测试"});
-  if(config.regionScene)await doc.createLayer({name:"流水"});
+  let river,stone;
+  if(config.regionScene)river=await doc.createLayer({name:"流水"});
+  const chooseLayer=async layer=>{
+    const [r]=await ps.action.batchPlay([{_obj:"select",_target:[{_ref:"layer",_id:layer.id}],makeVisible:false}],{});
+    if(r._obj==="error")throw Error(String(r.message));
+  };
+  if(config.switchScene){stone=await doc.createLayer({name:"石桥"});await chooseLayer(river);}
   if (config.scene==="frame") doc.activeLayers[0].name="Background";
   css=document.createElement("style");
   css.textContent=config.css;
@@ -94,19 +100,20 @@ try {
   el("strengthNumber").dispatchEvent(new Event("change",{bubbles:true}));
   if(config.regionScene){
     const box=el("conditioning");
+    if(config.switchScene){el("positive").value="雨后的河岸";el("positive").dispatchEvent(new Event("input",{bubbles:true}));}
     await click(el("addRegion"));
-    const text=box.querySelector("textarea");text.value="流水";text.dispatchEvent(new Event("input",{bubbles:true}));
+    const text=el("regionalPositive");text.value="流水";text.dispatchEvent(new Event("input",{bubbles:true}));
     await click(el("addControl"));
     const menus=()=>Array.from(box.querySelectorAll("select"));
-    const mode=menus()[1];mode.value="segmentation";mode.dispatchEvent(new Event("change",{bubbles:true}));
+    const mode=menus()[0];mode.value="segmentation";mode.dispatchEvent(new Event("change",{bubbles:true}));
     const more=()=>box.querySelector(".controlMore");
     const expanded=()=>more().getAttribute("aria-expanded");
     if(expanded()!=="false" || box.querySelector(".controlAdvanced"))throw Error("高级设置应默认收拢");
     await click(more());
     const from=Array.from(box.querySelectorAll("button")).find(b=>b.title==="Generate segmentation control layer from current regions");
-    if(!from || from.disabled || menus()[3].value!==String(doc.activeLayers[0].id))throw Error("区域分割控制层的按钮或作用范围不符");
+    if(!from || from.disabled || menus()[2].value!==String(doc.activeLayers[0].id))throw Error("区域分割控制层的按钮或作用范围不符");
     const rect=node=>{const r=node.getBoundingClientRect();return [r.x,r.y,r.width,r.height].map(Math.round);};
-    result.regionUI={prompt:box.querySelector("textarea").value,mode:menus()[1].value,scope:menus()[3].value,
+    result.regionUI={prompt:el("regionalPositive").value,mode:menus()[0].value,scope:menus()[2].value,
       button:from.title,fromRegionsInDetails:!!box.querySelector(".controlAdvanced .controlActionText"),advancedOpened:expanded()==="true"};
     await click(more());
     result.regionUI.collapsed=expanded()==="false" && !box.querySelector(".controlAdvanced");
@@ -136,6 +143,24 @@ try {
          !result.regionUI.values[1].includes("0.80"))throw Error("控制值未显示："+JSON.stringify(result.regionUI.values));
     }
     if(!result.regionUI.collapsed || result.regionUI.preset[2]<40 || result.regionUI.bar[3]>36)throw Error("紧凑行或预设滑块尺寸不符："+JSON.stringify(result.regionUI));
+  }
+  if(config.switchScene){
+    await chooseLayer(stone);await sleep(350);await click(el("addRegion"));
+    const edit=el("regionalPositive");edit.value="石拱桥";edit.dispatchEvent(new Event("input",{bubbles:true}));
+    if(config.scene==="region-common")await click(el("conditioning").querySelector('[data-region="0"]'));
+    await sleep(200);
+    const area=el("prompts"), root=el("positive"), shown=area.getAttribute("data-region-active")==="true";
+    const choices=Array.from(area.querySelectorAll(".regionChoice")).map(b=>b.getAttribute("aria-label"));
+    const expected=shown?["流水","雨后的河岸"]:["流水","石拱桥"];
+    if(shown!==(config.scene==="region-switch") || expected.some(s=>!choices.includes(s)) ||
+       el("conditioning").querySelector(".controlBar") || !area.querySelector(".regionControlIcon"))
+      throw Error("活动区域与非活动摘要不符："+JSON.stringify(choices));
+    const rect=e=>{const b=e.getBoundingClientRect();return [b.x,b.y,b.width,b.height].map(Math.round);};
+    const header=rect(el("regionAbove").querySelector(".regionHeader")), editor=rect(shown?edit:root);
+    const previews=Array.from(area.querySelectorAll(".regionPreview")).map(rect);
+    if(header[3]!==33 || editor[3]!==44 || previews.length!==2 || previews.some(r=>r[3]!==35))
+      throw Error("区域编辑器或摘要行高度与原版不符："+JSON.stringify({header,editor,previews}));
+    result.regionEditor={header,editor,previews,active:shown?edit.value:root.value,choices,selectedLayer:doc.activeLayers[0].id,scopedControls:true};
   }
   if(historyScene){
     const history=el("history"),fixture=config.historyFixture;

@@ -51,7 +51,7 @@ const say = (s: string) => { el("status").textContent = s; };
 const tr = (zh: string, en: string) => lang.value === "en" ? en : translations[en] || zh;
 const inLive = () => el<HTMLButtonElement>("workspace").value === "live";
 const animation = new AnimationWorkspace(host,api,tr,controls,say,pngUrl);
-let canAnimate=false, canGraph=false, comfyUrl="";
+let canUseRegionLinks=false, canAnimate=false, canGraph=false, comfyUrl="";
 const graphResults=new Map<number,ResultItem>();
 let graphLiveDoc:number|undefined;
 async function confirmGraph(title:string,message:string) {
@@ -698,7 +698,7 @@ function connectPanel(preferred?: string) { return run(async () => {
   link = "bridge"; controls();
   say(tr("正在检查 ComfyUI 节点、模型和风格…", "Checking ComfyUI nodes, models and styles…"));
   let data: {styles: Preset[]; models: string[]; loras: string[]; upscalers: string[];
-    recording?:boolean; animation_sampling?:boolean; custom_workflows?:boolean; comfy:string; recentStyles:string[]; recentStylesCount:number; initialStyle:PickerStyle};
+    recording?:boolean; animation_sampling?:boolean; custom_workflows?:boolean; multi_layer_regions?:boolean; comfy:string; recentStyles:string[]; recentStylesCount:number; initialStyle:PickerStyle};
   try {
     data = await (await api("/connect", "POST")).json();
     if (!("live" in data) || !("generation_modes" in data) || !data.initialStyle?.id || !Array.isArray(data.recentStyles) || !Array.isArray(data.upscalers)
@@ -709,6 +709,7 @@ function connectPanel(preferred?: string) { return run(async () => {
     el("preferences").style.display = "block";
     throw e;
   }
+  canUseRegionLinks=data.multi_layer_regions===true;
   canGraph=data.custom_workflows===true;comfyUrl=data.comfy;
   canRecord = data.recording === true;
   canAnimate = data.animation_sampling === true;
@@ -794,6 +795,8 @@ async function buildPacket(preprocessor?:Preprocessor, replace = false, liveJob 
   const original=frame.selectionSize || [frame.width,frame.height];
   const mode=frame.mask ? (options.mode==="automatic" ? (original[0]!>=frame.docWidth || original[1]!>=frame.docHeight?"expand":"fill") : options.mode) : "automatic";
   const context = frame.context || frame.area;
+  if(useLayers && !fromRegions && !canUseRegionLinks && conditioning.needsRegionLinks(frame.id))
+    throw Error(tr("请重启项目的新版 Bridge","Restart the updated project Bridge"));
   const attachments = useLayers ? await conditioning.capture(frame, nativePixels, fromRegions, wholeCanvas && !anim ? undefined : prompt) : [];
   const mask = frame.mask ? [frame.area.left-context.left, frame.area.top-context.top, frame.width, frame.height] : undefined;
   const metadata = { width: context.right-context.left, height: context.bottom-context.top,
