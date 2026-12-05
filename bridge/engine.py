@@ -78,7 +78,8 @@ def result_pixels(image):
 
 def prepare_work(style, models, files, width, height, prompt, negative, strength, image=None,
                  mask=None, mode=InpaintMode.automatic, conditioning=None, seed=None, resolution=1.0,
-                 *, editing=False, prompt_style=None, custom=None, selection_size=None, references=None, live=False, region_size=None):
+                 *, editing=False, prompt_style=None, custom=None, selection_size=None, references=None,
+                 live=False, region_size=None, animation_quality=None):
     seed = workflow.generate_seed() if seed is None else seed
     arch = resolve_arch(style, models)
     if mask and mode is InpaintMode.automatic:
@@ -86,8 +87,9 @@ def prepare_work(style, models, files, width, height, prompt, negative, strength
     editing = editing or arch.is_edit
     source = conditioning or ConditioningInput(prompt, negative)
     source.edit_reference = editing
+    fast_sampling = live or animation_quality == "fast"
     cond = workflow.prepare_prompts(source, prompt_style or style, seed, arch, ref_layers=references,
-                                    inpaint=mode if mask and strength == 1 and not live else None, files=files, is_live=live)
+                                    inpaint=mode if mask and strength == 1 and not live else None, files=files, is_live=fast_sampling)
     kind = WorkflowKind.generate if strength == 1 and not editing else WorkflowKind.refine
     inpaint = None
     if mask:
@@ -114,7 +116,7 @@ def prepare_work(style, models, files, width, height, prompt, negative, strength
                             cond.conditioning, style, seed, models, files,
                             PerformanceSettings(batch_size=1, resolution_multiplier=resolution),
                             strength=strength, loras=cond.loras,
-                            mask=mask, inpaint=inpaint, is_live=live)
+                            mask=mask, inpaint=inpaint, is_live=fast_sampling)
 
 
 class PhotoshopComfyClient(ComfyClient):
@@ -350,7 +352,8 @@ class Engine:
                                           InpaintMode[meta.get("mode", "automatic")], conditioning,
                                           seed + offset, resolution, editing=editing, prompt_style=prompt_style,
                                           custom=meta.get("custom"), selection_size=meta.get("selection_size"),
-                                          references=references, live=meta.get("live", False), region_size=region_size))
+                                          references=references, live=meta.get("live", False), region_size=region_size,
+                                          animation_quality=meta.get("animation_quality")))
             extent = mask.bounds.extent if mask else Extent(w, h)
         document = meta.get("document", 0)
         for key in meta.get("replace", []):

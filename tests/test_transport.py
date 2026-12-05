@@ -157,6 +157,20 @@ class TransportTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual((await client.get(path)).status, 404)
                     # Advertise the sampler LoRA only in this isolated fixture.
                     engine.client.models.loras.append("hyper")
+                    for quality in ("fast", "quality"):
+                        frame = meta | {"animation_quality":quality, "seed":42, "document":7}
+                        r = await client.post("/jobs", data=packet(frame, bytes(512*512*3)))
+                        self.assertEqual(r.status, 202, await r.text())
+                        receipt = await r.json()
+                        self.assertEqual(receipt["jobs"][0]["seed"],42)
+                        frame_path = "/jobs/" + receipt["id"]
+                        while (status := await (await client.get(frame_path)).json())["state"] in ("queued","running"):
+                            await asyncio.sleep(.03)
+                        self.assertEqual(status["state"],"done",status)
+                        self.assertEqual("hyper" in str(observed[-1]),quality=="fast")
+                        self.assertFalse(engine.jobs[receipt["id"]].is_live)
+                        self.assertEqual(await (await client.get(frame_path+"/pixels")).read(),pixels)
+                        self.assertEqual((await client.delete(frame_path)).status,204)
                     r = await client.post("/jobs", data=packet(meta | {"live":True, "seed":42}, bytes(512*512*3)))
                     self.assertEqual(r.status, 202, await r.text())
                     live_path = "/jobs/" + (await r.json())["id"]

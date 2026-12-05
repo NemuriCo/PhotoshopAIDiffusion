@@ -12,6 +12,7 @@ from PyQt5.QtCore import QCoreApplication
 
 from .engine import Engine, MAX_PIXELS, MAX_UPSCALED_PIXELS, available_upscalers, checkpoint_icon, result_pixels
 from .recording import save_frame
+from .animation import keyframes
 from .style_editor import describe, update_style
 from .conditioning import MAX_LAYER_BYTES, segmentation_image, split_layers
 from ai_diffusion.style import SamplerPresets, Styles
@@ -59,6 +60,11 @@ def unpack(body):
         raise ValueError("Unknown inpaint mode")
     editing = meta.get("editing", False)
     live = meta.get("live", False)
+    quality = meta.get("animation_quality")
+    if quality is not None and (quality not in ("fast", "quality") or live or
+            meta.get("upscale") or meta.get("preprocessor") or meta.get("mask") is not None or
+            meta.get("mode", "automatic") != "automatic" or meta.get("batches", 1) != 1):
+        raise ValueError("动画帧需要整幅画布和有效的采样质量")
     region = meta.get("live_region")
     if region is not None and (not live or type(region) is not int or region <= 0 or meta.get("mask")):
         raise ValueError("无效的实时区域")
@@ -162,7 +168,7 @@ def application(engine, exchange=None):
     async def catalog(request):
         await engine.connect()
         initial = Styles.list().default
-        return web.json_response({"styles": engine.styles(), "comfy": engine.url, "queue": True, "generation_modes": True, "live":True, "recording":True,
+        return web.json_response({"styles": engine.styles(), "comfy": engine.url, "queue": True, "generation_modes": True, "live":True, "recording":True, "animation_sampling":True,
                                   "recentStyles": settings.recent_styles, "recentStylesCount": settings.recent_styles_count,
                                   "initialStyle": {"id":initial.filename, "name":initial.name,
                                                    "icon":checkpoint_icon(resolve_arch(initial, engine.client.models))},
@@ -308,6 +314,10 @@ def application(engine, exchange=None):
             return web.json_response(receipt, status=201)
 
     thumb = Extent(256, 256)
+    async def animation_keys(request):
+        return web.json_response(await asyncio.to_thread(keyframes, exchange, await request.json()))
+
+    app.router.add_post("/animation/keyframes", animation_keys)
     app.router.add_post("/jobs/{id}/record", record)
     app.router.add_post("/context", context)
     app.router.add_get("/health", health)
