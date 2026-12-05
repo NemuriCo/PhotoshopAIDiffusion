@@ -12,6 +12,7 @@ type Imaging = {
   putPixels(options: Options): Promise<void>;
 };
 export type Layer = { id: number; name: string; kind: string; bounds: Bounds; visible: boolean;
+  move(relative:Layer, placement:string):void;
   layers?: Layer[]; delete(): Promise<void> };
 export type ModalContext = { isCancelled: boolean; hostControl: {
   suspendHistory(options:{documentID:number; name:string}):Promise<number>;

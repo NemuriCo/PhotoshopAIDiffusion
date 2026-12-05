@@ -5,13 +5,15 @@ export type Entry = {
   write(data: ArrayBuffer, options: { format: symbol }): Promise<void>;
   delete(): Promise<void>;
 };
-export type Folder = { nativePath: string; getEntry(name:string):Promise<Entry | Folder>; createFile(name: string, options: {overwrite: false}): Promise<Entry> };
+export type Folder = { nativePath: string; getEntry(name:string):Promise<Entry | Folder>;
+  createFolder(name:string):Promise<Folder>; createFile(name: string, options: {overwrite: false}): Promise<Entry> };
 type Uxp = { storage: { formats: { binary: symbol }; localFileSystem: { getFolder(): Promise<Folder | null> } } };
 declare function require(name: "uxp"): Uxp;
 type PngDoc = Host["app"]["activeDocument"] & {
   createLayerGroup(options:{name:string; fromLayers:Layer[]}):Promise<Layer>;
   bitsPerChannel: string; colorProfileName: string;
-  saveAs: { png(file: Entry, options: object, asCopy: boolean): Promise<void> };
+  saveAs: { png(file: Entry, options: object, asCopy: boolean): Promise<void>;
+    psd(file:Entry, options:object, asCopy:boolean):Promise<void> };
   duplicateLayers(layers: Layer[], destination: PngDoc): Promise<Layer[]>;
   duplicate(name: string): Promise<PngDoc>;
   crop(bounds: Bounds): Promise<void>;
@@ -32,6 +34,12 @@ export async function chooseExchange(path: string) {
   }
   folder = selected;
   return folder;
+}
+export async function writePng(folder:Folder, name:string, pixels:ArrayBuffer) {
+  const entry=await folder.createFile(name,{overwrite:false});
+  try { await entry.write(pixels,{format:require("uxp").storage.formats.binary}); }
+  catch (error) { await entry.delete(); throw error; }
+  return entry;
 }
 async function temporary<T>(fn: (file: Entry, binary: symbol) => Promise<T>, directory = folder): Promise<T> {
   if (!directory) throw new Error("Connect and select the project exchange folder");

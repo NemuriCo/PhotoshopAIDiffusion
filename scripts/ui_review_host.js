@@ -4,7 +4,12 @@ const modules = {};
 const layer = {id: 1, name: "背景", kind: "pixel", bounds: {left:0,top:0,right:512,bottom:512}};
 const doc = {id: 1, width:512, height:512, layers:[layer], activeLayers:[layer]};
 const host = {app:{version:"24.7", documents:[doc], activeDocument:doc},
-  action:{batchPlay:async () => [window.reviewSelection ? {selection:window.reviewSelection} : {}]}, imaging:{getPixels(){throw Error("layout only");},
+  action:{batchPlay:async commands => commands.map(command=>command._obj==="get" ? {_obj:"error"} :
+    window.reviewSelection ? {selection:window.reviewSelection} : {})}, imaging:{async getPixels(request){
+      if (!window.reviewAnimation || request.layerID!==layer.id) throw Error("layout only");
+      return {sourceBounds:layer.bounds,imageData:{width:512,height:512,components:4,componentSize:8,
+        getData:async()=>new Uint8Array(512*512*4),dispose(){}}};
+    },
     createImageDataFromBuffer(){throw Error("layout only");}, putPixels(){throw Error("layout only");}}};
 window.require = function require(name) {
   if (name === "photoshop") return host;
@@ -22,6 +27,12 @@ window.require = function require(name) {
 window.fetch = async (url, init = {}) => {
   const path = new URL(url).pathname, method = init.method || "GET";
   const key = method + " " + path;
+  if (key==="POST /animation/preview" && window.reviewAnimation) {
+    // Encode the layout fixture's transparent target layer just as the Bridge encodes host pixels.
+    const canvas=document.createElement("canvas");canvas.width=canvas.height=512;
+    canvas.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(init.body),512,512),0,0);
+    return new Response(await new Promise(resolve=>canvas.toBlob(resolve,"image/png")));
+  }
   if (!(key in window.panelResponses)) throw Error("Layout capture disallows " + key);
   return new Response(JSON.stringify(window.panelResponses[key]),{headers:{"Content-Type":"application/json"}});
 };

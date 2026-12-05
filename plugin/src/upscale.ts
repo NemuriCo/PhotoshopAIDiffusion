@@ -16,6 +16,7 @@ function choices(id: string, entries: [string, string][], fallback: string) {
 export function upscaleLabels(tr: Translator) {
   get("workspace").title = tr("切换工作区","Switch between workspaces: image generation, upscaling, live preview and animation.");
   get("chooseGeneration").textContent = tr("生成","Generate");
+  get("chooseAnimation").textContent = tr("动画","Animation");
   get("chooseLive").textContent = tr("实时","Live");
   get("chooseUpscale").textContent = tr("放大","Upscale");
   choices("overlapMode", [["auto", tr("自动", "Automatic")], ["custom", tr("自定义", "Custom")]], "auto");
@@ -70,7 +71,7 @@ export function bindUpscale(changed: () => void) {
   get("workspace").addEventListener("click", () => {
     const menu = get("workspaceMenu"); menu.style.display = menu.style.display === "flex" ? "none" : "flex";
   });
-  for (const [id,value] of [["chooseGeneration","generation"],["chooseUpscale","upscale"],["chooseLive","live"]] as const) {
+  for (const [id,value] of [["chooseGeneration","generation"],["chooseUpscale","upscale"],["chooseLive","live"],["chooseAnimation","animation"]] as const) {
     get(id).addEventListener("click", () => {
       input("workspace").value = value;
       get("workspaceIcon").setAttribute("src","assets/workspace-" + (value === "upscale" ? "upscaling" : value) + "-dark.png");

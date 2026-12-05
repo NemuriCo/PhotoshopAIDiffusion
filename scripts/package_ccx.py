@@ -16,7 +16,7 @@ PACKAGES = ROOT / "dist/packages"
 # This panel's release inventory. Fail visibly if the build adds or loses a file.
 FILES = {
     "manifest.json", "index.html", "panel.css", "entry.js", "panel.js", "host.js", "prompt.js", "live.js",
-    "recording.js", "png-host.js", "conditioning.js", "zh-cn.json", "LICENSE", "NOTICE.md",
+    "recording.js", "animation.js", "png-host.js", "conditioning.js", "zh-cn.json", "LICENSE", "NOTICE.md",
     "style-editor.js", "style-picker.js", "upscale.js", "queue.js", "generation.js",
     *(f"assets/{name}-dark.png" for name in ICONS),
 }

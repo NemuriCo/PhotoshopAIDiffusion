@@ -111,9 +111,30 @@ def main(widths):
             qt.processEvents()
             if model.animation.batch_mode != (scene == "animation") or animation.target_layer.isVisible() != (scene == "frame"):
                 raise ValueError("Original animation mode did not switch")
+            quality = animation.style_select._quality_combo
+            (PREVIEW / f"{scene}.json").write_text(json.dumps({
+                "radios":[animation.batch_mode_button.text(), animation.frame_mode_button.text()],
+                "batch":animation.batch_mode_button.isChecked(), "quality":quality.currentText(),
+                "options":[quality.itemText(i) for i in range(quality.count())],
+                "action":animation.generate_button.text(), "tip":animation.generate_button.toolTip(),
+                "target":animation.target_layer.currentText() if animation.target_layer.isVisible() else None
+            },ensure_ascii=False),"utf-8")
             for width in widths:
                 animation.resize(width, 330)
                 qt.processEvents()
+                fields={"workspace":animation.workspace_select,"style":animation.style_select._combo,"animationQuality":quality,
+                        "positive":animation.prompt_textbox,"strength":animation.strength_slider._slider,
+                        "strengthValue":animation.strength_slider._input,"addControl":animation.add_control_button,
+                        "batchModeLabel":animation.batch_mode_button, "frameModeLabel":animation.frame_mode_button,
+                        "generate":animation.generate_button,"queueToggle":animation.queue_button,
+                        "progress":animation.progress_bar}
+                if scene=="frame":
+                    fields["animationTarget"]=animation.target_layer
+                boxes={}
+                for key,control in fields.items():
+                    pos=control.mapTo(animation,QPoint())
+                    boxes[key]=[pos.x(),pos.y(),control.width(),control.height()]
+                (PREVIEW / f"{scene}-geometry-{animation.width()}.json").write_text(json.dumps(boxes),"utf-8")
                 if not animation.grab().save(str(PREVIEW / f"{scene}-{width}.png")):
                     raise OSError("Writing original animation screenshot failed")
         animation.hide()

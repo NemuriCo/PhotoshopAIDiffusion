@@ -10,7 +10,7 @@ from pathlib import Path
 from aiohttp import web
 from PyQt5.QtCore import QCoreApplication
 
-from .engine import Engine, MAX_PIXELS, MAX_UPSCALED_PIXELS, available_upscalers, checkpoint_icon, result_pixels
+from .engine import Engine, MAX_PIXELS, MAX_UPSCALED_PIXELS, available_upscalers, checkpoint_icon, image_from_pixels, result_pixels
 from .recording import save_frame
 from .animation import keyframes
 from .style_editor import describe, update_style
@@ -162,7 +162,7 @@ def application(engine, exchange=None):
     exchange.mkdir(exist_ok=True)
 
     async def health(request):
-        return web.json_response({"bridge": "0.9.1", "upstream": "1.53.0", "comfy": engine.url,
+        return web.json_response({"bridge": "0.10.0", "upstream": "1.53.0", "comfy": engine.url,
                                   "connected": engine.connected.is_set(), "exchange": str(exchange)})
 
     async def catalog(request):
@@ -317,6 +317,19 @@ def application(engine, exchange=None):
     async def animation_keys(request):
         return web.json_response(await asyncio.to_thread(keyframes, exchange, await request.json()))
 
+    async def layer_preview(request):
+        width,height,components = (int(request.query[k]) for k in ("w","h","c"))
+        if min(width,height)<1 or width*height>MAX_PIXELS or components not in (3,4):
+            raise ValueError("目标层预览尺寸无效")
+        raw = await request.read()
+        if len(raw) != width*height*components:
+            raise ValueError("目标层像素数量不匹配")
+        image = image_from_pixels(raw,width,height,components)
+        if max(width,height)>512:
+            image = Image.scale(image,image.extent.scale_keep_aspect(Extent(512,512)))
+        return web.Response(body=bytes(image.to_bytes()),content_type="image/png")
+
+    app.router.add_post("/animation/preview", layer_preview)
     app.router.add_post("/animation/keyframes", animation_keys)
     app.router.add_post("/jobs/{id}/record", record)
     app.router.add_post("/context", context)

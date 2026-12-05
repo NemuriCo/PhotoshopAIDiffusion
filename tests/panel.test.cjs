@@ -42,6 +42,9 @@ function mountPanel(host,fetch,overrides={}) {
   runInNewContext(readFileSync("dist/plugin/prompt.js","utf8"),{document,exports:prompt});
   modules["./prompt.js"] = prompt;
   Object.assign(modules,overrides);
+  const animation={};
+  runInNewContext(readFileSync("dist/plugin/animation.js","utf8"),{document,exports:animation,require:id=>modules[id]});
+  modules["./animation.js"]=animation;
   const live = {};
   runInNewContext(readFileSync("dist/plugin/live.js","utf8"),{document,exports:live,setTimeout});
   modules["./live.js"] = live;

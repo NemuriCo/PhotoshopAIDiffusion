@@ -151,3 +151,45 @@ body[data-workspace=generation] #modeFace:hover .commandArt { background-color: 
 #styleFace .commandArt { padding: 1px 5px; }
 #queueToggleFace .commandArt { justify-content: flex-start; padding: 0 2px; }
 #settingsToggleFace { flex-shrink: 0; }
+
+#animationQuality, #animationModes, #animationDisplay { display: none; }
+body[data-workspace=animation] { padding: 2px 4px 0 0; font-size:13px; display:flex; flex-direction:column; height:100vh; box-sizing:border-box; }
+body[data-workspace=animation] > * { flex-shrink:0; }
+body[data-workspace=animation] #toolbar { height:26px; margin:0 0 6px; }
+body[data-workspace=animation] #toolbar > #workspaceFace { align-self:flex-start; width:38px; min-height:23px; height:23px; margin:1px 6px 0 0; }
+body[data-workspace=animation] #styleFace { height:26px; }
+body[data-workspace=animation] #stylePicker { flex:3 1 0; margin-right:6px; }
+body[data-workspace=animation] #animationQuality { display:block; flex:1 1 0; min-width:0; padding:0; box-sizing:border-box; height:26px; margin:0 6px 0 0; border:0; box-shadow:inset 0 0 0 1px #555; }
+@media (min-width:319px) {
+  body[data-workspace=animation] #stylePicker { min-width:179px; }
+}
+body[data-workspace=animation] #settingsToggleFace { width:24px; }
+body[data-workspace=animation] #strengthRow { margin-top:2px; }
+body[data-workspace=animation] #strengthRow > #addControlFace { margin-right:0; }
+body[data-workspace=animation] #promptGrip { display:none; }
+body[data-workspace=animation] #status:empty, body[data-workspace=animation] #documentState:empty { display:none; margin:0; }
+body[data-workspace=animation] #animationTarget { height:26px; width:100%; flex-shrink:0; margin:0; }
+body[data-workspace=animation] #generateRow { height:31px; margin:0 0 6px; }
+body[data-workspace=animation] #queueToggleFace { height:31px; margin:0 0 0 6px; }
+body[data-workspace=animation] #animationModes { display: flex; flex-direction: row; margin: 6px 0; }
+#animationModes label { flex: 1; display: flex; align-items: center; min-height: 24px; }
+body[data-workspace=animation] #animationDisplay { display: flex; margin-top:6px; flex-direction: column; flex:1 0 0; min-height:0; }
+#animationImage { width:100%; height:0; min-height:0; flex:1; object-fit:contain; object-position:top left; }
+body[data-workspace=animation] #generateFace { height:31px; margin:0; }
+body[data-workspace=animation] #generateFace .commandArt, body[data-workspace=animation] #styleFace .commandArt { border: 1px solid #303030; background-color: #575757; border-radius: 3px; }
+body[data-workspace=animation] #addRegionFace, body[data-workspace=animation] #modeFace,
+body[data-workspace=animation] #generateIcon, body[data-workspace=animation] #history,
+body[data-workspace=animation] #modeMenu, body[data-workspace=animation] #customInpaint,
+body[data-workspace=animation] #preview, body[data-workspace=animation] #result { display:none !important; }
+
+#animationModes label:first-child { margin-right:6px; }
+#animationModes input { width:14px; height:14px; margin:0 5px 0 0; accent-color:#969696; }
+body[data-workspace=animation] #animationQuality, body[data-workspace=animation] #animationTarget,
+body[data-workspace=animation] #generateFace .commandArt, body[data-workspace=animation] #styleFace .commandArt {
+  border-radius:3px; background-color:#575757; background-image:linear-gradient(#606060,#515151);
+}
+body[data-workspace=animation] #progress { box-sizing:border-box; border:1px solid #303030; border-radius:3px; }
+
+#strengthValue, #strengthValue label, #strengthValue span, #strengthNumber,
+#animationModes label, #animationModes label span { color:#eee; }
+#strengthNumber { background-color:transparent; }

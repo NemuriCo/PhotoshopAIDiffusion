@@ -112,6 +112,12 @@ class TransportTest(unittest.IsolatedAsyncioTestCase):
             exchange = Path(directory.name)
             async with TestClient(TestServer(application(engine, exchange)), headers={"X-Photoshop-AI": "1"}) as client:
                 async with asyncio.timeout(30):
+                    rgba = bytes([17, 68, 119, 255, 0, 0, 0, 0])
+                    preview = await client.post("/animation/preview?w=2&h=1&c=4", data=rgba)
+                    self.assertEqual(preview.status, 200)
+                    self.assertEqual(result_pixels(Image.from_bytes(await preview.read(), "PNG")), rgba)
+                    invalid = await client.post("/animation/preview?w=2&h=1&c=4", data=rgba[:4])
+                    self.assertEqual(invalid.status, 400)
                     r = await client.post("/connect")
                     self.assertEqual(r.status, 200, await r.text())
                     catalog = await r.json()

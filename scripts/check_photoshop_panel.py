@@ -1,4 +1,5 @@
 """Exercise the archived panel's startup, styles and controls in a real UXP dialog."""
+import argparse
 import base64
 import ctypes
 from ctypes import wintypes
@@ -34,22 +35,27 @@ def capture_dialog(app, directory, title):
     return True
 
 
-def publish(directory, archive):
+def publish(directory, archive, scene):
     if QFontDatabase.addApplicationFont("C:/Windows/Fonts/msyh.ttc") < 0:
         raise ValueError("Chinese font unavailable")
     data = json.loads((directory / "result.json").read_bytes())
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     if not data["passed"] or digest != data["archive"]:
         raise ValueError("Host report does not match the current archive")
-    original = QImage(str(ROOT / ".runtime/ui-review/krita-1.53.0/generation-360.png"))
+    original = QImage(str(ROOT / f".runtime/ui-review/krita-1.53.0/{scene}-360.png"))
     raw = QImage(str(directory / "dialog.png"))
     if original.isNull() or raw.isNull():
         raise ValueError("Missing original Qt or native Photoshop capture")
     scale = raw.width() / 422
-    with ZipFile(archive) as package:
-        data["iconScores"] = toolbar_icons(raw, data["rects"], package.read, scale)
-    if min(data["iconScores"].values()) < .7:
-        raise ValueError(f"Photoshop toolbar artwork mismatch: {data['iconScores']}")
+    if scene == "generation":
+        with ZipFile(archive) as package:
+            data["iconScores"] = toolbar_icons(raw, data["rects"], package.read, scale)
+        if min(data["iconScores"].values()) < .7:
+            raise ValueError(f"Photoshop toolbar artwork mismatch: {data['iconScores']}")
+    if scene == "frame":
+        x, y, w, h = data["rects"]["animationTarget"]
+        if (y+h)*scale > raw.height()+1:
+            raise ValueError("Native screenshot clipped the target layer selector")
     x, y = data["rects"]["workspace"][:2]
     y -= 3
     height = min(original.height(), int(raw.height()/scale)-y)
@@ -73,13 +79,14 @@ def publish(directory, archive):
     if target.resolve() != target or target.parent != ROOT/"docs/ui":
         raise ValueError("Unexpected output directory")
     target.mkdir(exist_ok=True)
-    if not picture.save(str(target/"photoshop-generation-360.png")):
+    if not picture.save(str(target/f"photoshop-{scene}-360.png")):
         raise OSError("Writing native screenshot comparison failed")
-    shutil.copyfile(directory/"dialog.png", target/"photoshop-dialog.png")
-    (target/"photoshop-panel.json").write_text(json.dumps(data,ensure_ascii=False,indent=2), "utf-8")
+    prefix = "photoshop" if scene == "generation" else f"photoshop-{scene}"
+    shutil.copyfile(directory/"dialog.png", target/f"{prefix}-dialog.png")
+    (target/f"{prefix}-panel.json").write_text(json.dumps(data,ensure_ascii=False,indent=2), "utf-8")
 
 
-def main():
+def main(scene):
     version = json.loads((ROOT / "plugin/manifest.json").read_bytes())["version"]
     archive = ROOT / "dist/packages" / f"PhotoshopAIDiffusion-{version}.ccx"
     runtime = ROOT / ".runtime"
@@ -94,7 +101,7 @@ def main():
                  for n in package.namelist() if n.endswith(".png")}
         html = re.sub(r'src="(assets/[^"]+)"', lambda m:'src="' + icons[m[1]] + '"', html)
         config = {"html":html, "css":package.read("panel.css").decode(), "result":report.as_posix(),
-                  "icons":icons, "title":title, "ready":(directory/"ready.json").as_posix(),
+                  "icons":icons, "scene":scene, "title":title, "ready":(directory/"ready.json").as_posix(),
                   "version":version, "archive":hashlib.sha256(archive.read_bytes()).hexdigest()}
         # A standalone PSJS does not inherit the installed CCX's network permissions.
         config["catalogResponses"] = {}
@@ -102,6 +109,11 @@ def main():
             request = Request("http://127.0.0.1:7823"+path, method=method, headers={"X-Photoshop-AI":"1"})
             with urlopen(request, timeout=20) as response:
                 config["catalogResponses"][method+" "+request.full_url] = json.load(response)
+        if scene == "frame":
+            exchange = (ROOT / ".runtime/exchange").resolve()
+            if exchange.parent != ROOT / ".runtime":
+                raise ValueError("Unexpected exchange directory")
+            config["exchangeUrl"] = "file:/" + exchange.as_posix()
         preamble = ["const config = " + json.dumps(config) + ";", "const factories = {};"]
         for name in package.namelist():
             if name.endswith(".js"):
@@ -127,11 +139,13 @@ def main():
             print(json.dumps(data, ensure_ascii=False), flush=True)
             if not data.get("passed"):
                 raise RuntimeError(data.get("error", "Panel check failed"))
-            publish(directory, archive)
+            publish(directory, archive, scene)
             return
         sleep(.25)
     raise TimeoutError(report)
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--scene", choices=["generation","animation","frame"], default="generation")
+    main(parser.parse_args().scene)

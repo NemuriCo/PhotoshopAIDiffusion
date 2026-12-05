@@ -199,8 +199,30 @@ async def compare(widths, versions):
                             scenes.extend(["modes", "custom"])
                         if "live.js" in files:
                             scenes.append("live")
+                        if "animation.js" in files:
+                            scenes.extend(["animation","frame"])
                         measurements = {}
+                        animation_geometry = {}
                         for scene in scenes:
+                            if scene in ("animation","frame"):
+                                if scene=="animation":
+                                    await dev.evaluate("""(() => {window.reviewAnimation=true;layer.name="Background";
+                                      document.getElementById('workspace').click();document.getElementById('chooseAnimation').click();})()""")
+                                else:
+                                    await dev.click_visible("#animationSingle")
+                                    async with asyncio.timeout(10):
+                                        while not await dev.evaluate("document.getElementById('animationImage').getAttribute('src')?.startsWith('data:image/png')"):
+                                            await asyncio.sleep(.05)
+                                expected=json.loads((WORK/"krita-1.53.0"/f"{scene}.json").read_bytes())
+                                actual=await dev.evaluate("""(() => {
+                                  const el=id=>document.getElementById(id),q=el('animationQuality'),target=el('animationTarget');
+                                  return {radios:[el('batchCaption').textContent,el('singleCaption').textContent],
+                                    batch:el('animationBatch').checked,quality:q.selectedOptions[0].textContent,
+                                    options:Array.from(q.options,o=>o.textContent),action:el('generateLabel').textContent,
+                                    tip:el('generate').title,target:target.getBoundingClientRect().height ? target.selectedOptions[0].textContent:null};
+                                })()""")
+                                if actual!=expected:
+                                    raise ValueError(f"Animation state differs from Krita: {actual} / {expected}")
                             if scene == "generation" and b'id="strengthHandle"' in files["index.html"]:
                                 if "assets/settings-dark.png" in files:
                                     await dev.evaluate("document.getElementById('style').focus()")
@@ -367,7 +389,7 @@ async def compare(widths, versions):
                             for width, reference in references.items():
                                 if reference.isNull():
                                     raise ValueError("Invalid original Qt capture")
-                                same_height = scene == "live" or (scene == "generation" and b'id="strengthHandle"' in files["index.html"])
+                                same_height = scene in ("live","animation","frame") or (scene == "generation" and b'id="strengthHandle"' in files["index.html"])
                                 viewport_height = reference.height() if same_height else 700
                                 await dev.call("Emulation.setDeviceMetricsOverride",width=width,height=viewport_height,deviceScaleFactor=1,mobile=False)
                                 await dev.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
@@ -389,6 +411,16 @@ async def compare(widths, versions):
                                       .filter(e=>e.getBoundingClientRect().right>innerWidth+0.5)
                                       .map(e=>[e.id || e.tagName,Math.round(e.getBoundingClientRect().right)]).slice(0,12)""")
                                     raise ValueError(f"Panel overflows or primary action is unavailable: {state}; {outside}")
+                                if scene in ("animation","frame") and width==reference.width():
+                                    expected=json.loads((WORK/"krita-1.53.0"/f"{scene}-geometry-{width}.json").read_bytes())
+                                    actual=await dev.evaluate(f"""Object.fromEntries({json.dumps(list(expected))}.map(id=>{{
+                                        const r=document.getElementById(id).getBoundingClientRect(), x=Math.round(r.left), y=Math.round(r.top);
+                                        return [id,[x,y,Math.round(r.right)-x,Math.round(r.bottom)-y]]
+                                    }}))""")
+                                    if actual != expected:
+                                        differences = {k:(v,actual[k]) for k,v in expected.items() if actual[k]!=v}
+                                        raise ValueError(f"{scene} layout differs at {width}px: {differences}")
+                                    animation_geometry.setdefault(scene,{})[width]={"krita":expected,"ccx":actual}
                                 if scene == "generation" and b'id="strengthHandle"' in files["index.html"]:
                                     baseline = json.loads((WORK / "krita-1.53.0" / f"geometry-{width}.json").read_bytes())
                                     measured = await dev.evaluate(f"""Object.fromEntries({json.dumps(list(baseline))}.map(id => {{
@@ -435,6 +467,7 @@ async def compare(widths, versions):
                         if measurements:
                             report = {"version":version, "ccx_sha256":hashlib.sha256(archive.read_bytes()).hexdigest(),
                                       "geometry":measurements}
+                            if animation_geometry: report["animation"]=animation_geometry
                             (directory / "geometry.json").write_text(json.dumps(report,indent=2), "utf-8")
                     await socket.send_json(dict(id=dev.sequence+1,method="Browser.close"))
             finally:

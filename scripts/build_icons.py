@@ -7,7 +7,7 @@ SOURCE = ROOT / "reference/krita-ai-diffusion/ai_diffusion/icons"
 ICONS = {
     "generate", "apply", "discard", "settings", "warning", "queue-inactive", "queue-active",
     "queue-waiting", "random", "control-add", "region-add", "play", "pause", "record",
-    "record-active", "apply-layer", "workspace-live", "workspace-generation", "workspace-upscaling",
+    "record-active", "apply-layer", "workspace-live", "workspace-generation", "workspace-upscaling", "workspace-animation",
     "edit", "refine", "inpaint-automatic", "inpaint-fill", "inpaint-expand", "inpaint-add_object",
     "inpaint-remove_object", "inpaint-replace_background", "inpaint-custom",
     *(p.stem.removesuffix("-dark") for p in SOURCE.glob("sd-version-*-dark.svg")),

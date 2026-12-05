@@ -35,6 +35,28 @@ try {
   result.history={before:before.id,after:groupHistory.id,name:groupHistory.name};
   if (before.id===groupHistory.id || groupHistory.name!==group.name)
     throw Error("Missing recording history entry");
+  const state=await recording.timeline(ps);
+  if (state.current!==1 || state.fps!==result.fps) throw Error("Timeline cursor mismatch: "+JSON.stringify(state));
+  const framesDir=await folder.getEntry(config.frames[0].folder);
+  const frames=[];
+  for (const [i,entry] of config.frames.entries())
+    frames.push({file:await framesDir.getEntry(entry.file),index:i*3,duration:i===0?3:2});
+  const generated=await recording.importTimelineFrames(ps,take,"动画曝光测试",frames,undefined,state.fps);
+  const animationGroup=doc.layers.find(l=>l.id===generated);
+  if (!animationGroup || animationGroup.layers.length!==2) throw Error("Missing animation exposures");
+  result.exposures=[];
+  for (const frame of [0,1,2,3,4]) {
+    await ps.action.batchPlay([{_obj:"set",_target:[{_property:"time"},{_ref:"timeline"}],
+      to:{_obj:"timecode",seconds:0,frame,frameRate:state.fps}}],{});
+    result.exposures.push(sample({x:4,y:4}));
+  }
+  if (result.exposures.map(c=>c.join()).join("|")!==["255,0,0","255,0,0","255,0,0","0,0,255","0,0,255"].join("|"))
+    throw Error("Animation exposure duration mismatch");
+  await recording.importTimelineFrames(ps,take,"单帧测试",[{file:frames[0].file,index:4,duration:1}],
+    {target:animationGroup,frame:4},state.fps);
+  if (!animationGroup.layers.find(l=>l.name==="单帧测试") || sample({x:4,y:4}).join()!=="255,0,0")
+    throw Error("Single frame was not inserted at time 4");
+  result.singleFrame=true;
   doc.activeHistoryState=before;
   if (doc.layers.length!==1 || doc.layers[0].kind==="group") throw Error("Undo did not restore the source layers");
   result.undo=true;
