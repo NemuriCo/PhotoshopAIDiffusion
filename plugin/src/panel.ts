@@ -8,7 +8,7 @@ import { ConditioningLayers, Modes } from "./conditioning.js";
 import { GenerationModes, ModeStyle } from "./generation.js";
 import { QueueOptions } from "./queue.js";
 import { importRecording, RecordedFrame, Recording } from "./recording.js";
-import { bindLiveSlider, LiveScheduler } from "./live.js";
+import { bindStrengthSlider, LiveScheduler } from "./live.js";
 declare function require(name: "photoshop"): PngHost;
 declare function require(name: "uxp"): {host: {version: string; uiLocale?: string}};
 declare function require(name: "./zh-cn.json"): {translations: Record<string, string>};
@@ -21,10 +21,11 @@ const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElem
 const style = new StylePicker(controls), source = el<HTMLSelectElement>("source");
 const lang = el<HTMLSelectElement>("lang");
 const strength = el<HTMLElement & { value: number }>("strength");
+strength.value = 100;
 const generate = el<HTMLButtonElement>("generate"), connect = el<HTMLButtonElement>("connect");
 const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 let busy = false;
-type Sampling = {sampler:string; scheduler:string; steps:number; cfg:number};
+type Sampling = {sampler:string; scheduler:string; steps:number; cfg:number; snap?:(number|null)[]};
 type Preset = ModeStyle & PickerStyle & Sampling & { checkpoint: string; live_sampling:Sampling & {snap?:(number|null)[]}; edit: boolean; unblur: boolean; controls: Modes };
 let presets: Preset[] = [];
 let link: "untried" | "bridge" | "catalog" | "offline" | "comfyError" = "untried";
@@ -41,7 +42,7 @@ let documentWidth = 0, documentHeight = 0;
 let selectionMode: "fill" | "expand" | undefined;
 let documentError = "";
 const say = (s: string) => { el("status").textContent = s; };
-const tr = (zh: string, en: string) => lang.value === "zh" ? translations[en] || zh : en;
+const tr = (zh: string, en: string) => lang.value === "en" ? en : translations[en] || zh;
 const inLive = () => el<HTMLButtonElement>("workspace").value === "live";
 const liveStrengths = new Map<number,number>();
 const liveResults = new Map<number,{id:string; frame:Capture; preview:string}>();
@@ -261,32 +262,38 @@ el("livePlay").addEventListener("click",()=>{
 el("liveEdit").addEventListener("click",()=>generation.toggleEdit());
 el("liveApply").addEventListener("click",()=>run(()=>applyLive(false)));
 el("liveApplyLayer").addEventListener("click",()=>run(()=>applyLive(true)));
-function snapStrength(value:number) {
+function snapStrength(value:number, liveQuality = true) {
   const chosen = presets.find(p=>p.id===style.value);
   const active = generation.editing(chosen) && chosen?.edit_style ? presets.find(p=>p.id===chosen.edit_style) : chosen;
-  return active?.live_sampling?.snap?.[value-1];
+  return (liveQuality ? active?.live_sampling : active)?.snap?.[value-1];
 }
-const drawLiveSlider=bindLiveSlider(()=>liveStrengths.get(documentId!) ?? 30,value=>{
+const drawLiveSlider=bindStrengthSlider("liveStrength","liveHandle","liveFill",()=>liveStrengths.get(documentId!) ?? 30,value=>{
   if (documentId) liveStrengths.set(documentId,snapStrength(value)||value);
   controls();
 });
-for (const [field,up,down] of [["livePercent","strengthUp","strengthDown"],["liveSeed","seedUp","seedDown"]] as const) {
-  const input=el<HTMLInputElement>(field), percent=field==="livePercent";
+const drawStrength=bindStrengthSlider("strength","strengthHandle","strengthFill",()=>Number(strength.value),value=>{
+  strength.value=snapStrength(value,false)||value;
+  controls();
+});
+for (const [field,up,down] of [["livePercent","strengthUp","strengthDown"],["liveSeed","seedUp","seedDown"],
+    ["strengthNumber","generateStrengthUp","generateStrengthDown"]] as const) {
+  const input=el<HTMLInputElement>(field), percent=field!=="liveSeed", normal=field==="strengthNumber";
   const min=percent?1:0, max=percent?100:2**32-1;
   const set=(step:number)=>{
     if (!documentId) return;
-    const previous=percent ? liveStrengths.get(documentId) ?? 30 : queue.liveSeed(documentId);
+    const previous=normal ? Number(strength.value) : percent ? liveStrengths.get(documentId) ?? 30 : queue.liveSeed(documentId);
     const clamp=(v:number)=>Math.max(min,Math.min(max,v));
     let value=previous;
     if (step===0) {
       if (/^\d+$/.test(input.value.trim())) value=clamp(Number(input.value));
     } else if (percent) {
-      const point=(v:number)=>clamp(snapStrength(v) || Math.floor(v/5)*5);
+      const point=(v:number)=>clamp(snapStrength(v,!normal) || Math.floor(v/5)*5);
       let next=clamp(previous+step);
       while (next>min && next<max && point(next)===point(previous)) next+=step;
       value=point(next);
     } else value=clamp(previous+step);
-    if (percent) liveStrengths.set(documentId,value); else queue.liveSeed(documentId,value);
+    if (normal) strength.value=value;
+    else if (percent) liveStrengths.set(documentId,value); else queue.liveSeed(documentId,value);
     input.value=String(value); controls();
   };
   input.addEventListener("change",()=>set(0));
@@ -300,6 +307,7 @@ for (const [field,up,down] of [["livePercent","strengthUp","strengthDown"],["liv
 }
 el("liveRandom").addEventListener("click",()=>{ if (documentId) { queue.liveSeed(documentId,Math.floor(Math.random()*2**32)); controls(); } });
 function controls() {
+  document.body.setAttribute("data-workspace",el<HTMLButtonElement>("workspace").value || "generation");
   const preset = presets.find(s => s.id === style.value);
   const upscale = inUpscale();
   const canUpscale = updateUpscale(preset, tr, documentWidth, documentHeight);
@@ -317,7 +325,9 @@ function controls() {
   conditioning.setModes(effective?.controls,lang.value);
   if (upscale) el("generateLabel").textContent=tr("放大","Upscale");
   source.disabled = busy;
-  el<HTMLInputElement>("strengthNumber").value = String(strength.value);
+  drawStrength(Number(strength.value));
+  if (document.activeElement!==el("strengthNumber")) el<HTMLInputElement>("strengthNumber").value = String(strength.value);
+  el("strengthNumber").setAttribute("aria-valuenow",String(strength.value));
   const sampling=inLive() ? effective?.live_sampling : effective;
   el("sampling").textContent = sampling ? [sampling.sampler, sampling.scheduler, sampling.steps + tr(" 步", " steps"), "CFG " + sampling.cfg].join(" · ") : "";
   const unknown = tr("待检查", "unchecked");
@@ -342,7 +352,8 @@ function labels() {
   const seedTip="The seed controls the random part of the output. The same seed value will always produce the same result.";
   el("liveSeedBox").title=tr(seedTip,seedTip);
   for (const [id,zh,en] of [["strengthUp","增加强度","Increase strength"],["strengthDown","降低强度","Decrease strength"],
-    ["seedUp","增加种子值","Increase seed"],["seedDown","减小种子值","Decrease seed"]])
+    ["seedUp","增加种子值","Increase seed"],["seedDown","减小种子值","Decrease seed"],
+    ["generateStrengthUp","增加强度","Increase strength"],["generateStrengthDown","降低强度","Decrease strength"]])
     el(id!).setAttribute("aria-label",tr(zh!,en!));
   const selected = source.value;
   source.innerHTML = "";
@@ -354,7 +365,7 @@ function labels() {
   el("negativeLabel").textContent = tr("负面提示词","Negative Prompt");
   el<HTMLTextAreaElement>("positive").placeholder = tr("描述你想看到的内容，也可留空。", "Describe the content you want to see, or leave empty.");
   el<HTMLTextAreaElement>("negative").placeholder = tr("描述你想避免的内容。", "Describe content you want to avoid.");
-  el("strengthLabel").textContent = tr("强度", "Strength");
+  el("strengthLabel").textContent = tr("强度", "Strength")+": ";
   if (!presets.length) {
     style.unavailable(link === "catalog" ? tr("没有匹配的风格", "No matching styles") : tr("连接后读取风格", "Connect to load styles"));
   }
@@ -661,14 +672,8 @@ el("discard").addEventListener("click", () => run(async () => {
   if (pending === selected) clearResult();
   renderHistory(); say("");
 }));
-strength.addEventListener("input", controls);
-el("strengthNumber").addEventListener("change", () => {
-  const value = Number(el<HTMLInputElement>("strengthNumber").value);
-  if (Number.isInteger(value) && value >= 1 && value <= 100) strength.value = value;
-  controls();
-});
-strength.addEventListener("change", controls);
 lang.setAttribute("value", "zh");
+lang.value = "zh";
 lang.addEventListener("change", labels);
 el("version").textContent = "Photoshop " + runtime.version + (nativePixels ? " · Imaging" : " · PNG");
 labels();

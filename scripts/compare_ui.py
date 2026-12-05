@@ -198,7 +198,21 @@ async def compare(widths, versions):
                             scenes.extend(["modes", "custom"])
                         if "live.js" in files:
                             scenes.append("live")
+                        measurements = {}
                         for scene in scenes:
+                            if scene == "generation" and b'id="strengthHandle"' in files["index.html"]:
+                                steps = await dev.evaluate("""(() => {
+                                  const box = document.getElementById('strengthNumber');
+                                  box.value='67'; box.dispatchEvent(new Event('change'));
+                                  const steps = ['generateStrengthUp','generateStrengthUp','generateStrengthDown'].map(id => {
+                                    document.getElementById(id).click(); return Number(box.value);
+                                  });
+                                  box.value='100'; box.dispatchEvent(new Event('change'));
+                                  return steps;
+                                })()""")
+                                expected = json.loads((WORK / "krita-1.53.0/generation-strength.json").read_bytes())
+                                if steps != expected:
+                                    raise ValueError(f"Generation strength differs from Krita: {steps} / {expected}")
                             if scene == "live":
                                 await dev.evaluate("""(() => {
                                   const el=id=>document.getElementById(id);
@@ -344,7 +358,8 @@ async def compare(widths, versions):
                             for width, reference in references.items():
                                 if reference.isNull():
                                     raise ValueError("Invalid original Qt capture")
-                                viewport_height = reference.height() if scene=="live" else 700
+                                same_height = scene == "live" or (scene == "generation" and b'id="strengthHandle"' in files["index.html"])
+                                viewport_height = reference.height() if same_height else 700
                                 await dev.call("Emulation.setDeviceMetricsOverride",width=width,height=viewport_height,deviceScaleFactor=1,mobile=False)
                                 await dev.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
                                 selector = {"queue":"#queueOptions", "modes":"#modeMenu", "styles":"#styleMenu"}.get(scene, "body")
@@ -361,10 +376,20 @@ async def compare(widths, versions):
                                     raise ValueError(f"Panel did not reach comparison state: {state}")
                                 if style_picker and (state["overflow"] or not state["enabled"]):
                                     raise ValueError(f"Panel overflows or primary action is unavailable: {state}")
+                                if scene == "generation" and b'id="strengthHandle"' in files["index.html"]:
+                                    baseline = json.loads((WORK / "krita-1.53.0" / f"geometry-{width}.json").read_bytes())
+                                    measured = await dev.evaluate(f"""Object.fromEntries({json.dumps(list(baseline))}.map(id => {{
+                                      const r = document.getElementById(id).getBoundingClientRect();
+                                      return [id,[r.x,r.y,r.width,r.height].map(Math.round)];
+                                    }}))""")
+                                    measurements[width] = {"krita":baseline,"ccx":measured}
+                                    if measured != baseline:
+                                        raise ValueError(f"Generation layout differs at {width}px: " +
+                                                         str({k:(baseline[k],v) for k,v in measured.items() if v != baseline[k]}))
                                 clip = dict(x=0,y=state["top"],width=width,height=min(700,max(100,state["height"])),scale=1)
                                 if scene == "styles":
                                     clip.update(x=state["left"], width=state["width"])
-                                elif scene == "live":
+                                elif same_height:
                                     clip.update(y=0,height=viewport_height)
                                 png = await dev.call("Page.captureScreenshot",format="png",clip=clip)
                                 output = directory / f"{scene}-{width}.png"
@@ -378,6 +403,10 @@ async def compare(widths, versions):
                                   el('showNegative').click();
                                   for (let i=0;i<2;i++) el('promptGrip').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp'}));
                                 })()""")
+                        if measurements:
+                            report = {"version":version, "ccx_sha256":hashlib.sha256(archive.read_bytes()).hexdigest(),
+                                      "geometry":measurements}
+                            (directory / "geometry.json").write_text(json.dumps(report,indent=2), "utf-8")
                     await socket.send_json(dict(id=dev.sequence+1,method="Browser.close"))
             finally:
                 try:

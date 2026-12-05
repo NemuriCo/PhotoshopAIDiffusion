@@ -5,7 +5,7 @@ import shutil
 import sys
 from time import monotonic, sleep
 
-from PyQt5.QtCore import QByteArray
+from PyQt5.QtCore import QByteArray, QPoint
 from PyQt5.QtGui import QColor, QFont, QFontDatabase, QFontMetrics, QPalette
 from PyQt5.QtWidgets import QApplication
 
@@ -43,6 +43,7 @@ def main(widths):
     from ai_diffusion.ui.generation import GenerationWidget
     from ai_diffusion.ui.upscale import UpscaleWidget
     from ai_diffusion.ui.live import LiveWidget
+    from ai_diffusion.ui.animation import AnimationWidget
     import krita
 
     settings.auto_update = False
@@ -66,6 +67,7 @@ def main(widths):
         widget = GenerationWidget()
         upscale = UpscaleWidget()
         live = LiveWidget()
+        animation = AnimationWidget()
         doc = krita.Krita.instance().openDocument("ui-review.kra")
         doc.resizeImage(0,0,512,512)
         model: DocumentModel = root.model_for_active_document()
@@ -101,7 +103,28 @@ def main(widths):
             "layer":live.apply_layer_button.toolTip(), "seed":int(live.seed_input.value()),
             "strength":round(model.live.strength*100)}), "utf-8")
         live.hide()
+        animation.model = model
+        model.workspace = Workspace.animation
+        animation.show()
+        for scene, button in [("animation", animation.batch_mode_button), ("frame", animation.frame_mode_button)]:
+            button.click()
+            qt.processEvents()
+            if model.animation.batch_mode != (scene == "animation") or animation.target_layer.isVisible() != (scene == "frame"):
+                raise ValueError("Original animation mode did not switch")
+            for width in widths:
+                animation.resize(width, 330)
+                qt.processEvents()
+                if not animation.grab().save(str(PREVIEW / f"{scene}-{width}.png")):
+                    raise OSError("Writing original animation screenshot failed")
+        animation.hide()
         model.workspace = Workspace.generation
+        model.strength = .67
+        amounts = []
+        for step in [1, 1, -1]:
+            widget.strength_slider._input.stepBy(step)
+            amounts.append(widget.strength_slider._input.value())
+        (PREVIEW / "generation-strength.json").write_text(json.dumps(amounts), "utf-8")
+        model.strength = 1.0
         combo = widget.style_select._combo
         from ai_diffusion.ui import theme
         icon_names = [p.stem.removesuffix("-dark") for p in (REF / "ai_diffusion/icons").glob("sd-version-*-dark.svg")]
@@ -153,6 +176,18 @@ def main(widths):
             for width in widths:
                 panel.resize(width,height or panel.sizeHint().height())
                 qt.processEvents()
+                if name == "generation":
+                    controls = {"workspace":widget.workspace_select, "style":widget.style_select._combo,
+                                "positive":prompt.positive, "strength":widget.strength_slider._slider,
+                                "strengthValue":widget.strength_slider._input, "addControl":widget.add_control_button,
+                                "addRegion":widget.add_region_button, "generate":widget.generate_button,
+                                "mode":widget.inpaint_mode_button, "queueToggle":widget.queue_button,
+                                "progress":widget.progress_bar}
+                    geometry = {}
+                    for key, control in controls.items():
+                        origin = control.mapTo(widget, QPoint())
+                        geometry[key] = [origin.x(), origin.y(), control.width(), control.height()]
+                    (PREVIEW / f"geometry-{width}.json").write_text(json.dumps(geometry), "utf-8")
                 if not panel.grab().save(str(PREVIEW / f"{name}-{width}.png")):
                     raise OSError("Writing Qt screenshot failed")
             panel.hide()

@@ -156,7 +156,7 @@ def application(engine, exchange=None):
     exchange.mkdir(exist_ok=True)
 
     async def health(request):
-        return web.json_response({"bridge": "0.9.0", "upstream": "1.53.0", "comfy": engine.url,
+        return web.json_response({"bridge": "0.9.1", "upstream": "1.53.0", "comfy": engine.url,
                                   "connected": engine.connected.is_set(), "exchange": str(exchange)})
 
     async def catalog(request):

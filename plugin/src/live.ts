@@ -1,8 +1,9 @@
 export type LiveInput = {body:Uint8Array; location:string};
 
-export function bindLiveSlider(read:()=>number, change:(value:number)=>void) {
-  const slider = document.getElementById("liveStrength")!;
-  const handle = document.getElementById("liveHandle")!;
+export function bindStrengthSlider(id:string, handleId:string, fillId:string, read:()=>number, change:(value:number)=>void) {
+  const slider = document.getElementById(id)!;
+  const handle = document.getElementById(handleId)!;
+  const fill = document.getElementById(fillId)!;
   let drag:{pointer:number; offset:number}|undefined;
   function set(value:number) { change(Math.max(1,Math.min(100,Math.round(value)))); }
   slider.addEventListener("pointerdown",event=>{
@@ -36,7 +37,7 @@ export function bindLiveSlider(read:()=>number, change:(value:number)=>void) {
     slider.setAttribute("aria-valuenow",String(amount));
     slider.setAttribute("aria-valuetext",amount+"%");
     handle.style.left=fraction;
-    document.getElementById("liveFill")!.style.width=fraction;
+    fill.style.width=fraction;
   };
 }
 

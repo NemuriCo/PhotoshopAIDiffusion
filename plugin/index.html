@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html><head><meta charset="utf-8"><link rel="stylesheet" href="panel.css"></head><body>
+<html><head><meta charset="utf-8"><link rel="stylesheet" href="panel.css"></head><body data-workspace="generation">
 <div class="row" id="toolbar"><button id="workspace" value="generation" aria-label="工作区"><img id="workspaceIcon" src="assets/workspace-generation-dark.svg" width="20" height="20" alt=""> ▾</button><div id="liveActions" style="display:none"><button id="livePlay"><img id="playIcon" src="assets/play-dark.svg" alt=""></button><button id="liveRecord"><img id="recordIcon" src="assets/record-dark.svg" alt=""></button><button id="liveApply"><img src="assets/apply-dark.svg" alt=""></button><button id="liveApplyLayer"><img src="assets/apply-layer-dark.svg" alt=""></button></div><select id="upscaler" style="display:none"></select><div id="mainStyleSlot"><div class="row" id="styleRow"><div id="stylePicker"><button id="style" aria-label="风格预设" aria-haspopup="listbox" aria-expanded="false"><img id="styleIcon" width="16" height="16" alt="" style="display:none"><span id="styleLabel"></span><span aria-hidden="true">▾</span></button><div id="styleMenu" role="listbox" aria-label="风格预设" style="display:none"></div></div><button id="settingsToggle" title="设置"><img src="assets/settings-dark.svg" width="16" height="16" alt="设置"></button></div></div></div>
 <div id="workspaceMenu" class="row" style="display:none"><button id="chooseGeneration"></button><button id="chooseUpscale"></button><button id="chooseLive"></button><button id="workspaceSettings"></button></div>
 <div id="preferences" style="display:none">
@@ -28,13 +28,13 @@
 <div id="conditioning"></div>
 </div>
 <div id="liveLayerActions" style="display:none"></div></div>
-<div class="row" id="strengthRow"><sp-slider id="strength" min="1" max="100" value="100"></sp-slider><div id="strengthValue"><label id="strengthLabel" for="strengthNumber"></label><input type="number" id="strengthNumber" value="100" min="1" max="100" step="1"><span>%</span></div><button id="addControl"><img src="assets/control-add-dark.svg" width="20" height="20" alt="添加控制层"></button><button id="addRegion"><img src="assets/region-add-dark.svg" width="20" height="20" alt="添加区域"></button></div>
+<div class="row" id="strengthRow"><div id="strength" role="slider" tabindex="0" aria-labelledby="strengthLabel" aria-valuemin="1" aria-valuemax="100" aria-valuenow="100"><div class="liveGroove"><div id="strengthFill"></div></div><div class="liveHandleTrack"><div id="strengthHandle"></div></div></div><div id="strengthValue" class="liveNumber"><label id="strengthLabel" for="strengthNumber"></label><input type="text" inputmode="numeric" role="spinbutton" id="strengthNumber" aria-labelledby="strengthLabel" aria-valuemin="1" aria-valuemax="100" value="100"><span>%</span><div class="stepButtons"><button id="generateStrengthUp">▴</button><button id="generateStrengthDown">▾</button></div></div><button id="addControl"><img src="assets/control-add-dark.svg" width="20" height="20" alt="添加控制层"></button><button id="addRegion"><img src="assets/region-add-dark.svg" width="20" height="20" alt="添加区域"></button></div>
 <div id="customInpaint" class="row condition-row" style="display:none">
 <label><input type="checkbox" id="seamless"><span id="seamlessLabel"></span></label>
 <label id="focusOption"><input type="checkbox" id="focusMask"><span id="focusLabel"></span></label>
 <label><input type="checkbox" id="customEdit"><span id="customEditLabel"></span></label>
 <select id="fillMethod" aria-label="预填充"></select><select id="contextMethod" aria-label="上下文"></select></div>
-<div class="row" id="generateRow"><button id="generate" disabled><img id="generateIcon" src="assets/generate-dark.svg" width="18" height="18" alt=""><span id="generateLabel"></span></button><button id="mode" aria-label="生成模式">▾</button><button id="queueToggle"><img id="queueIcon" width="16" height="16" alt=""><span id="queueCount">0</span></button></div>
+<div class="row" id="generateRow"><button id="generate" disabled><img id="generateIcon" src="assets/generate-dark.svg" width="18" height="18" alt=""><span id="generateLabel"></span></button><button id="mode" aria-label="生成模式">▾</button><button id="queueToggle"><img id="queueIcon" width="16" height="16" alt=""><span id="queueCount">0</span><span class="queueArrow" aria-hidden="true">▾</span></button></div>
 <div id="modeMenu" style="display:none"></div>
 <div id="queueOptions" style="display:none">
   <div id="queueCounts"></div>

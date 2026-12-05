@@ -19,7 +19,7 @@ function mountPanel(host,fetch,overrides={}) {
   const html = readFileSync("dist/plugin/index.html", "utf8");
   const elements = Object.fromEntries([...html.matchAll(/id="([^"]+)"/g)].map(m => [m[1], new Element()]));
   const document = Object.assign(new Element(), {
-    getElementById: id => elements[id], createElement: () => new Element()
+    body: new Element(), getElementById: id => elements[id], createElement: () => new Element()
   });
   const styleEditor = {};
   runInNewContext(readFileSync("dist/plugin/style-editor.js", "utf8"), {document, exports: styleEditor});

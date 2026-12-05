@@ -1,0 +1,132 @@
+"""Exercise the archived panel's startup, styles and controls in a real UXP dialog."""
+import base64
+import ctypes
+from ctypes import wintypes
+import hashlib
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+from tempfile import mkdtemp
+from time import monotonic, sleep
+from urllib.request import Request, urlopen
+from zipfile import ZipFile
+
+from PyQt5.QtCore import Qt
+from PyQt5.QtGui import QColor, QFont, QFontDatabase, QGuiApplication, QImage, QPainter
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def capture_dialog(app, directory, title):
+    """Capture only the unique test window. Ignore every other Photoshop/user window."""
+    user32 = ctypes.windll.user32
+    user32.FindWindowW.restype = wintypes.HWND
+    window = user32.FindWindowW(None, title)
+    if not window:
+        return False
+    image = app.primaryScreen().grabWindow(int(window)).toImage()
+    if image.isNull() or not image.save(str(directory / "dialog.png")):
+        raise OSError("Photoshop dialog capture failed")
+    (directory / "captured").touch()
+    return True
+
+
+def publish(directory, archive):
+    if QFontDatabase.addApplicationFont("C:/Windows/Fonts/msyh.ttc") < 0:
+        raise ValueError("Chinese font unavailable")
+    data = json.loads((directory / "result.json").read_bytes())
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    if not data["passed"] or digest != data["archive"]:
+        raise ValueError("Host report does not match the current archive")
+    original = QImage(str(ROOT / ".runtime/ui-review/krita-1.53.0/generation-360.png"))
+    raw = QImage(str(directory / "dialog.png"))
+    if original.isNull() or raw.isNull():
+        raise ValueError("Missing original Qt or native Photoshop capture")
+    scale = raw.width() / 422
+    x, y = data["rects"]["workspace"][:2]
+    y -= 3
+    height = min(original.height(), int(raw.height()/scale)-y)
+    right = raw.copy(round(x*scale), round(y*scale), round(360*scale), round(height*scale))
+    right = right.scaled(360, height, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+    picture = QImage(780, height+100, QImage.Format_RGB32)
+    picture.fill(QColor("#242424"))
+    painter = QPainter(picture)
+    painter.setPen(Qt.white)
+    painter.setFont(QFont("Microsoft YaHei UI", 11))
+    painter.drawText(20, 24, "Krita AI Diffusion  v1.53.0")
+    painter.drawText(400, 24, "Photoshop " + data["host"] + "  ·  移植版 " + data["version"])
+    painter.setFont(QFont("Microsoft YaHei UI", 9))
+    painter.drawText(20, 46, "原版 Qt 控件 · 简体中文 · 360 像素")
+    painter.drawText(400, 46, "实机脚本窗口 · 按 360 逻辑像素对齐")
+    painter.drawImage(20, 58, original.copy(0,0,360,height))
+    painter.drawImage(400, 58, right)
+    painter.drawText(20, height+84, "两侧均选中 Digital Artwork，强度 100%。原始 Photoshop 窗口截图另存。")
+    painter.end()
+    target = ROOT / "docs/ui" / data["version"]
+    if target.resolve() != target or target.parent != ROOT/"docs/ui":
+        raise ValueError("Unexpected output directory")
+    target.mkdir(exist_ok=True)
+    if not picture.save(str(target/"photoshop-generation-360.png")):
+        raise OSError("Writing native screenshot comparison failed")
+    shutil.copyfile(directory/"dialog.png", target/"photoshop-dialog.png")
+    (target/"photoshop-panel.json").write_text(json.dumps(data,ensure_ascii=False,indent=2), "utf-8")
+
+
+def main():
+    version = json.loads((ROOT / "plugin/manifest.json").read_bytes())["version"]
+    archive = ROOT / "dist/packages" / f"PhotoshopAIDiffusion-{version}.ccx"
+    runtime = ROOT / ".runtime"
+    if runtime.resolve() != runtime:
+        raise ValueError("Unexpected linked test directory")
+    directory = Path(mkdtemp(prefix="panel-test-", dir=runtime))
+    report = directory / "result.json"
+    title = "面板尺寸测试 " + directory.name
+    with ZipFile(archive) as package:
+        html = package.read("index.html").decode().split("<body", 1)[1].split(">", 1)[1].split("<script", 1)[0]
+        icons = {n:"data:image/svg+xml;base64," + base64.b64encode(package.read(n)).decode()
+                 for n in package.namelist() if n.endswith(".svg")}
+        html = re.sub(r'src="(assets/[^"]+)"', lambda m:'src="' + icons[m[1]] + '"', html)
+        config = {"html":html, "css":package.read("panel.css").decode(), "result":report.as_posix(),
+                  "icons":icons, "title":title, "ready":(directory/"ready.json").as_posix(),
+                  "version":version, "archive":hashlib.sha256(archive.read_bytes()).hexdigest()}
+        # A standalone PSJS does not inherit the installed CCX's network permissions.
+        config["catalogResponses"] = {}
+        for method, path in [("GET","/health"),("POST","/connect"),("GET","/jobs")]:
+            request = Request("http://127.0.0.1:7823"+path, method=method, headers={"X-Photoshop-AI":"1"})
+            with urlopen(request, timeout=20) as response:
+                config["catalogResponses"][method+" "+request.full_url] = json.load(response)
+        preamble = ["const config = " + json.dumps(config) + ";", "const factories = {};"]
+        for name in package.namelist():
+            if name.endswith(".js"):
+                preamble.append("factories[" + json.dumps(name) + "] = function(exports,require,fetch){\n" +
+                                package.read(name).decode() + "\n};")
+        preamble.append("const modules = {'zh-cn.json':" + package.read("zh-cn.json").decode() + "};")
+    script = directory / "panel.psjs"
+    script.write_text("\n".join(preamble) + "\n" + (ROOT / "tests/panel-host.js").read_text("utf-8"), "utf-8")
+    app = QGuiApplication(["photoshop-panel-check"])
+    subprocess.Popen([r"C:\Program Files\Adobe\Adobe Photoshop 2023\Photoshop.exe", str(script)],
+                     cwd=ROOT, creationflags=subprocess.CREATE_NO_WINDOW)
+    print(script, flush=True)
+    deadline = monotonic() + 50
+    while monotonic() < deadline:
+        if (directory/"ready.json").is_file() and not (directory/"captured").exists():
+            capture_dialog(app, directory, title)
+        if report.exists():
+            try:
+                data = json.loads(report.read_bytes())
+            except (PermissionError, ValueError):
+                sleep(.2)
+                continue
+            print(json.dumps(data, ensure_ascii=False), flush=True)
+            if not data.get("passed"):
+                raise RuntimeError(data.get("error", "Panel check failed"))
+            publish(directory, archive)
+            return
+        sleep(.25)
+    raise TimeoutError(report)
+
+
+if __name__ == "__main__":
+    main()

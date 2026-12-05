@@ -250,14 +250,16 @@ class Engine:
                 continue
             sampling = workflow.sampling_from_style(style, 1.0, False)
             live_sampling = workflow.sampling_from_style(style, 1.0, True)
-            minimum, maximum = style.get_steps(is_live=True)
-            snap = [workflow.snap_to_percent(*workflow.apply_strength(n / 100, maximum, minimum), maximum)
-                    for n in range(1, 101)]
+            def strength_points(live):
+                minimum, maximum = style.get_steps(is_live=live)
+                return [workflow.snap_to_percent(*workflow.apply_strength(n / 100, maximum, minimum), maximum)
+                        for n in range(1, 101)]
             arch = resolve_arch(style, self.client.models)
             result.append({"id": style.filename, "name": style.name, "checkpoint": cp, "icon": checkpoint_icon(arch),
                            "sampler": sampling.sampler, "scheduler": sampling.scheduler,
                            "live_sampling": {"sampler": live_sampling.sampler, "scheduler": live_sampling.scheduler,
-                                             "steps": live_sampling.total_steps, "cfg": live_sampling.cfg_scale, "snap": snap},
+                                             "steps": live_sampling.total_steps, "cfg": live_sampling.cfg_scale, "snap": strength_points(True)},
+                           "snap": strength_points(False),
                            "steps": sampling.total_steps, "cfg": sampling.cfg_scale, "edit": arch.is_edit,
                            "edit_style": (style.filename if arch.supports_edit else style.linked_edit_style),
                            "supports_edit": arch.supports_edit, "can_focus": arch.name == "sd15" or arch.is_sdxl_like,

@@ -91,22 +91,53 @@ footer { justify-content: space-between; margin-top: 12px; opacity: .85; }
 #livePercent { width: 21px; }
 .liveNumber > span:first-child { margin-right: 2px; }
 .liveNumber > .stepButtons { display: flex; flex-direction: column; margin-left: auto; flex-shrink: 0; width: 14px; }
-#liveParams .stepButtons button {
+#liveParams .stepButtons button, #strengthValue .stepButtons button {
   display: flex; align-items: center; justify-content: center; flex: 0 0 11px;
   width: 14px; height: 11px; min-width: 14px; min-height: 11px; padding: 0; margin: 0;
   border-radius: 0; font-size: 10px; line-height: 9px; background-color: var(--uxp-host-border-color, #505050);
 }
 #liveSeed { flex: 1; width: 75px; }
 #liveStrength { flex: 1 1 58px; min-width: 25px; height: 24px; position: relative; touch-action: none; }
-#liveStrength .liveGroove { position: absolute; top: 10px; left: 0; right: 0; height: 4px;
+#liveStrength .liveGroove, #strength .liveGroove { position: absolute; top: 10px; left: 0; right: 0; height: 4px;
   background-color: #494949; border: 1px solid #303030; border-radius: 2px; }
-#liveFill { height: 100%; background-color: #76a1b9; }
+#liveFill, #strengthFill { height: 100%; background-color: #76a1b9; }
 .liveHandleTrack { position: absolute; left: 6px; right: 6px; top: 6px; }
-#liveHandle { position: absolute; margin-left: -6px; width: 12px; height: 12px; box-sizing: border-box;
+#liveHandle, #strengthHandle { position: absolute; margin-left: -6px; width: 12px; height: 12px; box-sizing: border-box;
   border: 1px solid #303030; border-radius: 3px; background-color: #585858; }
-#liveStrength:focus #liveHandle { border-color: #7ea8c2; }
+#liveStrength:focus #liveHandle, #strength:focus #strengthHandle { border-color: #7ea8c2; }
 #livePromptRow { align-items:flex-start; }
 #prompts { flex:1; min-width:0; }
 #liveLayerActions, #liveDisplay { flex-direction:column; }
 #liveImage { object-fit:contain; object-position:top left; width:100%; max-height:70vh; }
 #liveProgress { align-self:flex-end; }
+
+body[data-workspace=generation] { padding: 2px 2px 0 0; }
+body[data-workspace=generation] #toolbar { height: 26px; margin: 0 0 7px; }
+body[data-workspace=generation] #toolbar > #workspace { width: 38px; min-height: 23px; height: 23px; margin: 1px 6px 0 0; align-self: flex-start; }
+body[data-workspace=generation] #style { height: 26px; }
+body[data-workspace=generation] #stylePicker { margin-right: 6px; }
+body[data-workspace=generation] #settingsToggle { width: 24px; height: 24px; }
+body[data-workspace=generation] #livePromptRow { margin: 0 1px; }
+body[data-workspace=generation] #strengthRow { margin: 9px 0 6px; height: 27px; }
+#strength { position: relative; touch-action: none; height: 15px; min-width: 0; margin: 0 6px 0 0; }
+#strength .liveGroove { top: 5px; height: 4px; box-sizing: border-box; }
+#strength .liveHandleTrack { top: 1px; }
+#strengthValue { flex: 0 0 98px; height: 27px; margin: 0 6px 0 0; }
+#strengthNumber { width: 23px; }
+#strengthValue label { margin-right: 2px; white-space: nowrap; }
+#strengthRow > button { width: 28px; min-height: 23px; height: 23px; border: 0; background: transparent; }
+#strengthRow > #addControl { margin: 0 6px 0 0; }
+#strengthRow > #addRegion { margin: 0; }
+body[data-workspace=generation] #generateRow { height: 35px; margin: 0 0 6px; }
+body[data-workspace=generation] #generate { height: 35px; margin: 0; }
+body[data-workspace=generation] #generateIcon { width: 24px; height: 24px; margin-right: 4px; }
+body[data-workspace=generation] #mode { width: 24px; height: 32px; margin: 1px 0 0; align-self: flex-start; align-items: center; justify-content: center; }
+body[data-workspace=generation] #queueToggle { width: 62px; height: 28px; align-self: flex-start; margin: 3px 0 0 6px; background: transparent; border: 0; }
+.queueArrow { margin-left: auto; padding-right: 3px; }
+body[data-workspace=generation] #workspace, body[data-workspace=generation] #settingsToggle { background: transparent; border: 0; }
+body[data-workspace=generation] #progress { box-sizing: border-box; border: 1px solid #303030; border-radius: 3px; }
+body[data-workspace=generation] #style, body[data-workspace=generation] #generate,
+body[data-workspace=generation] #mode { border: 1px solid #303030; border-radius: 3px;
+  background-color: #575757; background-image: linear-gradient(#606060, #515151); }
+body[data-workspace=generation] #style:hover, body[data-workspace=generation] #generate:hover,
+body[data-workspace=generation] #mode:hover { background-color: #626262; background-image: none; }
