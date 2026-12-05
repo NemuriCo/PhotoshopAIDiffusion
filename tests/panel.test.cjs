@@ -28,7 +28,7 @@ function mountPanel(host,fetch,overrides={}) {
   const queue = {};
   runInNewContext(readFileSync("dist/plugin/queue.js", "utf8"), {document, exports: queue});
   const generation = {};
-  const modules = {"./generation.js":generation,"./queue.js": queue,
+  const modules = {"./region-thumbnails.js":require("../dist/plugin/region-thumbnails.js"),"./generation.js":generation,"./queue.js": queue,
     "photoshop": host, "uxp": {host: {version: "24.7", uiLocale: "en_US"}},
     "./zh-cn.json": {translations: {}}, "./host.js": require("../dist/plugin/host.js"),
     "./png-host.js": {chooseExchange: () => assert.fail("PNG access requested during connection")},
@@ -483,10 +483,52 @@ test("PSD bindings retain scoped controls and reject invalid or ambiguous region
   }
 });
 
+test("regional thumbnails use the parent offset, preserve alpha and discard stale reads",async()=>{
+  let next=0, disposed=0, resume, signal;
+  const revoked=[], blobs=new Map(), sizes=[];
+  class ImageBlob {
+    constructor(raw,meta){this.raw=raw;this.meta=meta;}
+  }
+  const api={createObjectURL(blob){const id="blob:"+(++next);blobs.set(id,blob);return id;},
+    revokeObjectURL(id){revoked.push(id);}};
+  const doc={id:1,width:2048,height:1536};
+  const host={app:{activeDocument:doc},imaging:{createImageDataFromBuffer(){},putPixels(){},
+    async getPixels(opts){
+      sizes.push(opts.targetSize);
+      const {width,height}=opts.targetSize;
+      if(signal){signal();await new Promise(ok=>resume=ok);}
+      const raw=new Uint8Array(width*height*4);
+      for(let i=0;i<raw.length;i+=4)raw.set([20,100,230,96],i);
+      return {imageData:{componentSize:8,components:4,width,height,getData:async()=>raw,dispose(){disposed++;}}};
+    }}};
+  const exports={};
+  runInNewContext(readFileSync("dist/plugin/region-thumbnails.js","utf8"),{exports,ImageBlob,URL:api,require:id=>require("../dist/plugin/"+id)});
+  const cache=new exports.RegionThumbnails(host);
+  const source={layer:{id:10,bounds:{left:420,top:380,right:440,bottom:400}},
+    parent:{bounds:{left:400,top:300,right:600,bottom:500}},image:new Element()};
+  cache.update(1,1,[source]);
+  await wait(0);
+  const first=source.image.src, blob=blobs.get(first);
+  assert.deepEqual([blob.meta.width,blob.meta.height],[33,33]);
+  assert.deepEqual([sizes[0].width,sizes[0].height],[4,4]);
+  assert.deepEqual([...blob.raw.slice((13*33+3)*4,(13*33+3)*4+4)],[20,100,230,96]);
+  assert.equal(blob.raw[3],0);
+  const other={...source,image:new Element()};
+  cache.update(1,1,[other]);await wait(0);
+  assert.equal(other.image.src,first);
+  assert.equal(sizes.length,1);
+  const reading=new Promise(ok=>signal=ok);
+  cache.update(1,2,[other]);await reading;
+  cache.update(undefined,undefined,[]);resume();await wait(0);
+  assert.deepEqual(revoked,[first,"blob:2"]);
+  assert.equal(disposed,2);
+  assert.equal(other.image.src,first);
+});
+
 test("region capture keeps document bindings, layer offsets, alpha and stacking order", async () => {
   const ids = Object.fromEntries(["conditioning","addControl","addRegion","newRegionLayer","regionalPositive","regionAbove","prompts","positive","positiveField","negativeField","showNegative","promptGrip"].map(id=>[id,new Element()]));
   const document = {getElementById: id => ids[id], createElement: () => new Element()};
-  const modules = {"./host.js": require("../dist/plugin/host.js"), "./png-host.js": {}}, exports = {};
+  const modules = {"./host.js": require("../dist/plugin/host.js"), "./png-host.js": {}, "./region-thumbnails.js":require("../dist/plugin/region-thumbnails.js")}, exports = {};
   runInNewContext(readFileSync("dist/plugin/conditioning.js","utf8"), {document,exports,require: id => modules[id]});
   const box = {left:4,top:3,right:8,bottom:5};
   const layers = [7,11].map(id => ({id, name:"layer " + id, kind:"pixel",bounds:box}));
@@ -518,7 +560,7 @@ test("preprocessing binds the returned layer and respects a newer layer choice",
   const ids = Object.fromEntries(["conditioning","addControl","addRegion","newRegionLayer","regionalPositive","regionAbove","prompts","positive","positiveField","negativeField","showNegative","promptGrip"].map(id=>[id,new Element()]));
   const document = {getElementById: id => ids[id], createElement: () => new Element()};
   const exports = {};
-  runInNewContext(readFileSync("dist/plugin/conditioning.js","utf8"), {document,exports,require: () => ({})});
+  runInNewContext(readFileSync("dist/plugin/conditioning.js","utf8"), {document,exports,require: id => require("../dist/plugin/"+id)});
   const doc = {id:91, layers:[{id:2,name:"Sketch"},{id:4,name:"Ink"}]};
   doc.activeLayers = [doc.layers[0]];
   const requests = [];

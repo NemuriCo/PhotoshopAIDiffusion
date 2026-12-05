@@ -45,7 +45,7 @@ def publish(directory, archive, scene):
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     if not data["passed"] or digest != data["archive"]:
         raise ValueError("Host report does not match the current archive")
-    switching=scene in ("region-switch","region-common")
+    switching=scene in ("region-switch","region-common","region-repaint")
     region_scene=scene in ("regions","regions-wide","control-values","control-values-wide")
     filename=scene+".png" if switching else "control-values.png" if scene.startswith("control-values") else "regions-360.png" if region_scene else "history-menu.png" if scene=="history-menu" else f"{scene}-360.png"
     original = QImage(str(ROOT / ".runtime/ui-review/krita-1.53.0" / filename))
@@ -68,6 +68,34 @@ def publish(directory, archive, scene):
                 raise ValueError(f"区域 {key} 的高度不符")
         if [r[3] for r in native["previews"]]!=[r[3] for r in original_geometry["previews"]]:
             raise ValueError("非活动区域摘要的高度不符")
+        samples={}
+        fixture=json.loads((ROOT/".runtime/ui-review/krita-1.53.0/region-thumbnail-fixture.json").read_bytes())
+        for name,rect in native["thumbnails"].items():
+            qt_rect=next(box for tip,box in original_geometry["thumbnails"].items() if tip.endswith(" "+name))
+            if rect[2:]!=qt_rect[2:]:
+                raise ValueError(f"{name} 缩略图尺寸不符")
+            x,y,w,h=fixture[name]["area"]
+            color=fixture[name]["repaint" if scene=="region-repaint" and name=="石桥" else "color"]
+            samples[name]={}
+            for label,fx,fy,expected in [("外部",0,0,[56]*3),("实色",.10,.50,color),
+                                          ("孔洞",.375,.50,[56]*3),("半透明",.80,.50,[(v+56+1)//2 for v in color])]:
+                dx,dy=(0,0) if label=="外部" else (int((x+w*fx)*rect[2]/512),int((y+h*fy)*rect[3]/512))
+                colors=[im.pixelColor(int((box[0]+dx+.5)*factor),int((box[1]+dy+.5)*factor))
+                        for im,box,factor in [(original,qt_rect,1),(raw,rect,scale)]]
+                if any(max(abs(a-b) for a,b in zip(c.getRgb()[:3],expected))>2 for c in colors):
+                    raise ValueError(f"{name} {label} 像素不符：{[c.name() for c in colors]} / {expected}")
+                samples[name][label]=[c.name() for c in colors]
+            error=0
+            for dy in range(rect[3]):
+                for dx in range(rect[2]):
+                    expected=original.pixelColor(qt_rect[0]+dx,qt_rect[1]+dy).getRgb()[:3]
+                    actual=raw.pixelColor(int((rect[0]+dx+.5)*scale),int((rect[1]+dy+.5)*scale)).getRgb()[:3]
+                    error+=sum(abs(a-b) for a,b in zip(expected,actual))
+            mae=error/(rect[2]*rect[3]*3)
+            if mae>4:
+                raise ValueError(f"{name} 整张缩略图的平均通道误差 {mae:.2f}")
+            samples[name]["meanAbsoluteChannelError"]=round(mae,3)
+        data["thumbnailSamples"]=samples
     if region_scene:
         icons = data["regionUI"]["icons"]
         expected = {"more-dark.png", "remove-dark.png"}
@@ -152,10 +180,12 @@ def main(scene):
         # A standalone PSJS does not inherit the installed CCX's network permissions.
         config["catalogResponses"] = {}
         config["regionScene"]=scene in ("regions","regions-wide","control-values","control-values-wide")
-        config["switchScene"]=scene in ("region-switch","region-common")
+        config["switchScene"]=scene in ("region-switch","region-common","region-repaint")
         config["regionScene"] |= config["switchScene"]
         reference_name = scene+".png" if config["switchScene"] else "control-values.png" if scene.startswith("control-values") else "regions-360.png"
         config["panelWidth"]=QImage(str(ROOT/".runtime/ui-review/krita-1.53.0"/reference_name)).width() if config["switchScene"] or scene.endswith("-wide") else 360
+        if config["regionScene"]:
+            config["thumbnailFixture"]=json.loads((ROOT/".runtime/ui-review/krita-1.53.0/region-thumbnail-fixture.json").read_bytes())
         if scene=="generation":
             config["testFolder"]="file:/"+directory.as_posix()
         if scene.startswith("history"):
@@ -228,5 +258,5 @@ def main(scene):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--scene", choices=["generation","regions","regions-wide","region-switch","region-common","control-values","control-values-wide","animation","frame","graph","history","history-menu"], default="generation")
+    parser.add_argument("--scene", choices=["generation","regions","regions-wide","region-switch","region-common","region-repaint","control-values","control-values-wide","animation","frame","graph","history","history-menu"], default="generation")
     main(parser.parse_args().scene)

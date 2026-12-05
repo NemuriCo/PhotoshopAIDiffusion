@@ -296,7 +296,30 @@ def main(widths):
             qt.processEvents()
             QCoreApplication.sendPostedEvents(None,QEvent.DeferredDelete)
             qt.processEvents()
+        # The design host returns an uninitialized QImage from Node.thumbnail. Supply
+        # the host pixels here and keep RegionThumbnailWidget's geometry and painting intact.
+        from PyQt5.QtCore import QRect
+        from PyQt5.QtGui import QImage, QPainter
+        fixture = {"流水":{"area":[224,288,224,160],"color":[48,166,214]},
+                   "石桥":{"area":[48,64,192,144],"color":[220,136,69],"repaint":[100,205,110]}}
+        (PREVIEW/"region-thumbnail-fixture.json").write_text(json.dumps(fixture,ensure_ascii=False),"utf-8")
+        doc.rootNode().bounds = lambda: QRect(0,0,512,512)
+        def paint_region(layer,repaint=False):
+            sample=fixture[layer.name]
+            x,y,w,h=sample["area"]
+            image=QImage(w,h,QImage.Format_ARGB32)
+            color=sample["repaint" if repaint else "color"]
+            image.fill(QColor(*color))
+            painter=QPainter(image)
+            painter.setCompositionMode(QPainter.CompositionMode_Source)
+            painter.fillRect(w//2,0,w//2,h,QColor(*color,128))
+            painter.fillRect(w//4,h//4,w//4,h//2,Qt.transparent)
+            painter.end()
+            layer.node.setPixelData(QByteArray(image.constBits().asstring(image.byteCount())),x,y,w,h)
+            layer.node.thumbnail=lambda width,height: image.scaled(width,height,Qt.KeepAspectRatio,Qt.SmoothTransformation)
+
         layer = model.layers.create("流水")
+        paint_region(layer)
         model.layers.active = layer
         region = model.regions.create_region(group=False)
         region.positive = "流水"
@@ -330,10 +353,13 @@ def main(widths):
         editor.expand_button.click()
         model.regions.positive = "雨后的河岸"
         stone = model.layers.create("石桥")
+        paint_region(stone)
         model.layers.active = stone
         other = model.regions.create_region(group=False)
         other.positive = "石拱桥"
-        for scene, active in (("region-switch",other),("region-common",model.regions)):
+        for scene, active in (("region-switch",other),("region-common",model.regions),("region-repaint",other)):
+            if scene=="region-repaint":
+                paint_region(stone,repaint=True)
             model.regions.active = active
             settle_regions()
             widget.resize(360,420)
@@ -345,6 +371,11 @@ def main(widths):
             geometry = {"header":measure(panel._prompt._header), "editor":measure(panel._prompt.positive),
                         "previews":[measure(row) for row in panel._inactive_regions],
                         "generate":measure(widget.generate_button)}
+            from ai_diffusion.ui.region import RegionThumbnailWidget
+            geometry["thumbnails"]={}
+            for thumb in panel.findChildren(RegionThumbnailWidget):
+                if thumb.isVisible():
+                    geometry["thumbnails"][thumb.toolTip()]=measure(thumb)
             (PREVIEW/(scene+".json")).write_text(json.dumps(geometry),"utf-8")
             if not widget.grab().save(str(PREVIEW/(scene+".png"))):
                 raise OSError("无法保存区域切换的原版截图")

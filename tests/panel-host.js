@@ -65,6 +65,21 @@ try {
     if(r._obj==="error")throw Error(String(r.message));
   };
   if(config.switchScene){stone=await doc.createLayer({name:"石桥"});await chooseLayer(river);}
+  const paintThumbnail=async(layer,repaint=false)=>{
+    const imaging=ps.imaging || ps.imaging_beta;
+    const sample=config.thumbnailFixture[layer.name];
+    const {area:[left,top,width,height]}=sample,color=repaint?sample.repaint:sample.color;
+    const raw=new Uint8Array(width*height*4);
+    for(let y=0;y<height;y++)for(let x=0;x<width;x++){
+      const i=(y*width+x)*4;
+      raw.set(color,i);
+      raw[i+3]=x>=width/4 && x<width/2 && y>=height/4 && y<height*3/4 ? 0 : x>=width/2 ? 128 : 255;
+    }
+    const data=await imaging.createImageDataFromBuffer(raw,{width,height,components:4,chunky:true,colorSpace:"RGB",colorProfile:"sRGB IEC61966-2.1"});
+    try{await imaging.putPixels({documentID:doc.id,layerID:layer.id,imageData:data,replace:true,targetBounds:{left,top}});}
+    finally{data.dispose();}
+  };
+  if(config.regionScene)for(const layer of [river,stone].filter(Boolean))await paintThumbnail(layer);
   if (config.scene==="frame") doc.activeLayers[0].name="Background";
   css=document.createElement("style");
   css.textContent=config.css;
@@ -152,7 +167,16 @@ try {
     const area=el("prompts"), root=el("positive"), shown=area.getAttribute("data-region-active")==="true";
     const choices=Array.from(area.querySelectorAll(".regionChoice")).map(b=>b.getAttribute("aria-label"));
     const expected=shown?["流水","雨后的河岸"]:["流水","石拱桥"];
-    if(shown!==(config.scene==="region-switch") || expected.some(s=>!choices.includes(s)) ||
+    if(config.scene==="region-repaint"){
+      const thumb=()=>area.querySelector('[data-thumbnail-layer="'+stone.id+'"]');
+      const before=thumb().getAttribute("src"),oldState=doc.activeHistoryState.id;
+      await paintThumbnail(stone,true);
+      for(let i=0;i<40 && thumb().getAttribute("src")===before;i++)await sleep(100);
+      if(thumb().getAttribute("src")===before || doc.activeLayers[0].id!==stone.id || edit.value!=="石拱桥")
+        throw Error("改色后缩略图未更新或编辑区域已切换 "+oldState+"/"+doc.activeHistoryState.id);
+      result.repaint={layer:stone.id,previousHistory:oldState,currentHistory:doc.activeHistoryState.id};
+    }
+    if(shown!==(config.scene!=="region-common") || expected.some(s=>!choices.includes(s)) ||
        el("conditioning").querySelector(".controlBar") || !area.querySelector(".regionControlIcon"))
       throw Error("活动区域与非活动摘要不符："+JSON.stringify(choices));
     const rect=e=>{const b=e.getBoundingClientRect();return [b.x,b.y,b.width,b.height].map(Math.round);};
@@ -160,7 +184,11 @@ try {
     const previews=Array.from(area.querySelectorAll(".regionPreview")).map(rect);
     if(header[3]!==33 || editor[3]!==44 || previews.length!==2 || previews.some(r=>r[3]!==35))
       throw Error("区域编辑器或摘要行高度与原版不符："+JSON.stringify({header,editor,previews}));
-    result.regionEditor={header,editor,previews,active:shown?edit.value:root.value,choices,selectedLayer:doc.activeLayers[0].id,scopedControls:true};
+    const thumbs=Array.from(area.querySelectorAll("[data-thumbnail-layer]"));
+    if(thumbs.length!==2 || thumbs.some(img=>img.className!=="regionThumbnail"))
+      throw Error("图层缩略图缺失："+JSON.stringify(thumbs.map(img=>[img.getAttribute("src"),img.title])));
+    const thumbnails=Object.fromEntries(thumbs.map(img=>[Number(img.getAttribute("data-thumbnail-layer"))===river.id?"流水":"石桥",rect(img)]));
+    result.regionEditor={thumbnails,header,editor,previews,active:shown?edit.value:root.value,choices,selectedLayer:doc.activeLayers[0].id,scopedControls:true};
   }
   if(historyScene){
     const history=el("history"),fixture=config.historyFixture;

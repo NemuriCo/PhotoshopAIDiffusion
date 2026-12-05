@@ -1,6 +1,7 @@
 import { Bounds, Capture, imagingAPI, Layer, unpackPixels } from "./host.js";
 import { PngHost, readLayerPng } from "./png-host.js";
 
+import {RegionThumbnails} from "./region-thumbnails.js";
 import type {DocumentSettings} from "./graph-document.js";
 
 type Translate = (zh: string, en: string) => string;
@@ -167,6 +168,14 @@ export class ConditioningLayers {
   private generationView = false;
   private active = new WeakMap<Bindings,{layer?:number; region?:Region}>();
   private regionOptions?: Region;
+  private thumbnails=new RegionThumbnails(this.host);
+  private thumbnailSources:{layer:Layer;parent?:Layer;image:HTMLImageElement}[]=[];
+  private thumbnailHistory?:number;
+  private refreshThumbnails(){
+    const history=this.thumbnailSources.length ? this.host.app.activeDocument.activeHistoryState?.id : undefined;
+    this.thumbnailHistory=history;
+    this.thumbnails.update(this.id,history,this.thumbnailSources);
+  }
   private layerTimer?: ReturnType<typeof setInterval>;
   private lastControlMode = new WeakMap<Bindings|Region,string>();
   private get activeDocuments() { return this.editing ? this.editDocuments : this.documents; }
@@ -314,7 +323,10 @@ export class ConditioningLayers {
     const narrow = width ? width < 420 : this.narrow;
     const current=this.bindings();
     const sameLayer=!current || !generationView || this.active.get(current)?.layer===layer;
-    if (id === this.id && signature === this.signature && this.editing === editing && this.narrow === narrow && sameLayer) return;
+    if (id === this.id && signature === this.signature && this.editing === editing && this.narrow === narrow && sameLayer) {
+      if(this.thumbnailSources.length)this.refreshThumbnails();
+      return;
+    }
     this.narrow = narrow;
     this.generationView=generationView;
     this.editing = editing;
@@ -351,6 +363,7 @@ export class ConditioningLayers {
           }
           const current=this.host.app.activeDocument.activeLayers[0]?.id;
           if(current!==this.active.get(this.bindings()!)?.layer)this.setDocument(this.id);
+          else if(this.thumbnailSources.length && this.host.app.activeDocument.activeHistoryState?.id!==this.thumbnailHistory)this.refreshThumbnails();
         }catch(error){
           clearInterval(this.layerTimer);this.layerTimer=undefined;this.report(String(error));
         }
@@ -367,7 +380,8 @@ export class ConditioningLayers {
     const grip=this.el("promptGrip"), gripParent=this.el(negative?"negativeField":"positiveField");
     if(grip.parentElement!==gripParent)gripParent.appendChild(grip);
     if(active && regional.value!==active.prompt)regional.value=active.prompt;
-    if (!bound) return;
+    this.thumbnailSources=[];
+    if (!bound) {this.refreshThumbnails();return;}
     const row = (parent: HTMLElement) => {
       const line = document.createElement("div"); line.className = "row condition-row"; parent.appendChild(line); return line;
     };
@@ -445,6 +459,16 @@ export class ConditioningLayers {
     };
     if(this.generationView && bound.regions.length){
       const name=(region:Region)=>this.regionName(region);
+      const thumbnail=(image:HTMLImageElement,region?:Region)=>{
+        image.title=region ? tr("Text prompt for region","Text prompt for region")+" "+name(region)
+          : tr("Text which is common to all regions","Text which is common to all regions");
+        if(!region)return;
+        const entry=links(region).map(id=>this.entries.find(e=>e.layer.id===id)).find(Boolean);
+        if(!entry)return;
+        const parent=this.entries.find(e=>e.path.length===entry.path.length-1 && e.path.every((n,i)=>n===entry.path[i]));
+        image.setAttribute("data-thumbnail-layer",String(entry.layer.id));
+        this.thumbnailSources.push({layer:entry.layer,parent:parent?.layer,image});
+      };
       const preview=(parent:HTMLElement,region?:Region)=>{
         const content=(region?region.prompt:rootPrompt.value).replace(/\s*\n\s*/g," ");
         const caption=content || (region?name(region)+" - click to add regional text":tr("Common text prompt - click to add content","Common text prompt - click to add content"));
@@ -456,6 +480,7 @@ export class ConditioningLayers {
         button.setAttribute("aria-label",caption);
         if(!content)face.setAttribute("data-empty","true");
         const art=face.children[1] as HTMLElement;
+        thumbnail(art.children[0] as HTMLImageElement,region);
         for(const c of bound.controls.filter(c=>c.region===region && this.modes[c.mode])){
           const img=document.createElement("img");img.className="regionControlIcon";
           img.setAttribute("src","assets/control-"+c.mode+"-dark.png");img.setAttribute("alt",this.modes[c.mode]!.label);
@@ -477,7 +502,7 @@ export class ConditioningLayers {
       }
       const header=row(above);header.className="row regionHeader";
       const icon=document.createElement("img");icon.setAttribute("src","assets/"+(active?"region-prompt":"root")+"-dark.png");
-      icon.setAttribute("alt","");header.appendChild(icon);
+      icon.setAttribute("alt","");header.appendChild(icon);thumbnail(icon,active);
       const label=document.createElement("span");label.className="regionTitle";
       label.textContent=active?name(active)+" - "+tr("Regional text prompt","Regional text prompt"):tr("Text prompt common to all regions","Text prompt common to all regions");
       header.appendChild(label);
@@ -520,6 +545,7 @@ export class ConditioningLayers {
         preview(box);
       }
     }
+    this.refreshThumbnails();
     for (const control of bound.controls) {
       if(this.generationView && control.region!==active)continue;
       const line = row(box);

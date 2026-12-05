@@ -203,7 +203,11 @@ async def run(mode,prepare_only=False):
             finished=await json_get(BRIDGE+"/jobs/"+own)
             if finished["state"]!="done":raise ValueError(str(finished))
             record=(await json_get(COMFY+"/history/"+own))[own]
-            log["nodes"]=[node["class_type"] for node in record["prompt"][2].values()]
+            executed_graph=record["prompt"][2]
+            cached={str(node_id) for event,details in record["status"]["messages"]
+                    if event=="execution_cached" for node_id in details["nodes"]}
+            log["cachedNodeTypes"]=[node["class_type"] for key,node in executed_graph.items() if key in cached]
+            log["nodes"]=[node["class_type"] for node in executed_graph.values()]
             keys={"batch_size","seed","noise_seed","steps","sampler_name","scheduler","width","height","ckpt_name","model_name"}
             log["execution"]=[{"node":n["class_type"],"parameters":{k:v for k,v in n["inputs"].items() if k in keys}}
                               for n in record["prompt"][2].values() if keys.intersection(n["inputs"])]
@@ -219,10 +223,6 @@ async def run(mode,prepare_only=False):
                 return
             if actual.isNull() or expected.size()!=actual.size() or actual.width()!=512 or actual.height()!=512:raise ValueError("输出尺寸不符")
             if graph_job:
-                executed_graph=record["prompt"][2]
-                cached={str(node_id) for event,details in record["status"]["messages"]
-                        if event=="execution_cached" for node_id in details["nodes"]}
-                log["cachedNodeTypes"]=[node["class_type"] for key,node in executed_graph.items() if key in cached]
                 if finished["workflow"]["name"]!=GRAPH_ID or log["nodes"].count("ETN_KritaOutput")!=1:
                     raise ValueError("工作流输出名称或节点数量不符")
                 if "ImageInvert" not in log["nodes"] or any("Loader" in node for node in log["nodes"]):

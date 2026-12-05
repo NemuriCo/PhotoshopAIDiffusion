@@ -307,6 +307,7 @@ body[data-workspace=generation] #result, body[data-workspace=custom] #result { d
 #regionAbove .regionBinding { margin-bottom: 2px; }
 #regionAbove .regionHeader { height: 33px; min-height: 33px; margin-bottom: 0; }
 .regionPreview .commandArt > img:first-child, .regionHeader > img { margin-left: 6px; margin-right: 10px; }
+.regionHeader > img.regionThumbnail, .regionPreview .commandArt > img.regionThumbnail { flex-shrink: 0; margin: 0 5px 0 0; }
 .regionPreview .commandArt > .regionControlIcon { width: 20px; height: 20px; }
 #regionalPositive { width: 100%; min-height: 0; margin: 0; border: 0; background-color: #383838; color: #eee; }
 #prompts[data-region-active=true] #negativeField { display:none !important; }
