@@ -1,4 +1,4 @@
-import type {Host} from "./host.js";
+import {backgroundWrite, type Host} from "./host.js";
 
 export type GraphRef = {id:string; source:"remote"|"local"|"document"};
 export type GraphValues = Record<string,string|boolean|number>;
@@ -43,13 +43,13 @@ export class DocumentSettings<T> {
     const previous=this.pending.get(id);
     const write=async()=>{
       if(this.written.get(id)===json || this.latest.get(id)!==json)return;
-      await this.host.core.executeAsModal(async()=>{
+      await backgroundWrite(this.host,this.commandName,async()=>{
         if(this.latest.get(id)!==json)return;
         const [reply]=await this.host.action.batchPlay([{_obj:"set",_target:target(id),property:this.property,
           to:{_obj:"null",json}}],{});
         if(!reply || reply._obj==="error")throw Error(String(reply?.message || "无法保存文档设置"));
         this.written.set(id,json);
-      },{commandName:this.commandName});
+      });
     };
     const job=previous ? previous.then(write,write) : write();
     this.pending.set(id,job);

@@ -4,24 +4,33 @@ const { apply, unpackPixels, imagingAPI, openUpscaledPixels } = require("../dist
 
 test("background replacement inverts feathered coverage in canvas coordinates", async () => {
   const {capture, inverseBounds} = require("../dist/plugin/host.js");
+  let modal = false;
+  const commands = [];
+  const core = {async executeAsModal(fn,{commandName}) {
+    assert.equal(modal,false); modal=true; commands.push(commandName);
+    try { return await fn(); } finally { modal=false; }
+  }};
   const whole = {left:0,top:0,right:4,bottom:2};
   const selection = {left:0,top:0,right:2,bottom:2};
   const reading = (bounds, components, pixels) => ({sourceBounds:bounds,imageData:{
     width:bounds.right-bounds.left,height:bounds.bottom-bounds.top,componentSize:8,components,
-    getData:async()=>pixels,dispose() {}
+    getData:async()=>{assert.equal(modal,true); return pixels;},dispose() {assert.equal(modal,true);}
   }});
   const host = {app:{documents:[{}],activeDocument:{id:3,width:4,height:2}},
-    action:{batchPlay:async()=>[{selection}]}, imaging:{
-      getSelection:async()=>reading(selection,1,Uint8Array.of(255,127,255,255)),
-      getPixels:async opts=>{assert.deepEqual(opts.sourceBounds,whole); return reading(whole,3,new Uint8Array(24));},
+    core, action:{batchPlay:async()=>[{selection}]}, imaging:{
+      getSelection:async()=>{assert.equal(modal,true); return reading(selection,1,Uint8Array.of(255,127,255,255));},
+      getPixels:async opts=>{assert.equal(modal,true); assert.deepEqual(opts.sourceBounds,whole); return reading(whole,3,new Uint8Array(24));},
       putPixels() {},createImageDataFromBuffer() {}
     }};
   const frame = await capture(host,false,false,async original=>{
+    assert.equal(modal,false);
     assert.deepEqual(inverseBounds(original),[1,0,3,2]);
     return {target:whole,context:whole,invert:true};
   });
   assert.deepEqual(frame.selectionSize,[2,2]);
   assert.deepEqual([...frame.mask],[0,128,255,255,0,0,255,255]);
+  assert.equal(commands.length,2);
+  assert.equal(modal,false);
 });
 
 test("large Photoshop documents budget the actual native crop before reading any image", async () => {
@@ -39,7 +48,7 @@ test("large Photoshop documents budget the actual native crop before reading any
     return {sourceBounds:bounds,imageData:{width:16,height:32,componentSize:8,components,
       getData:async()=>new Uint8Array(16*32*components).fill(127),dispose(){}}};
   }
-  const host={app:{documents:[doc],activeDocument:doc},action:{batchPlay:async()=>[{selection}]},
+  const host={app:{documents:[doc],activeDocument:doc},core:{executeAsModal:fn=>fn()},action:{batchPlay:async()=>[{selection}]},
     imaging:{getPixels:async({sourceBounds})=>read(sourceBounds,4),getSelection:async({sourceBounds})=>read(sourceBounds,1),
       putPixels(){},createImageDataFromBuffer(){}}};
   assert.deepEqual((await frameBounds(host)).frame.area,whole);
@@ -91,6 +100,62 @@ test("capability detection refuses a partial imaging API", () => {
   assert.throws(() => imagingAPI({app: {version:"24.0"}, imaging: {getPixels(){}}}), /24.0/);
 });
 
+test("canvas previews preserve the active layer and are excluded from the next capture", async () => {
+  const { CanvasPreview } = require("../dist/plugin/host.js");
+  const base = {id:1,name:"Original"};
+  let marker, offset;
+  const doc = {id:7,width:10,height:8,layers:[base],activeLayers:[base],async createLayer({name}){
+    const layer = {id:2,name,allLocked:false,
+      move(relative){assert.equal(relative,base);doc.layers=[this,base];},
+      async delete(){assert.equal(this.allLocked,false);doc.layers=doc.layers.filter(l=>l!==this);}
+    };
+    this.layers.push(layer);
+    this.activeLayers=[layer];
+    return layer;
+  }};
+  const host={app:{activeDocument:doc,documents:[doc]},core:{executeAsModal:fn=>fn()},
+    action:{batchPlay:async commands=>Promise.all(commands.map(async command=>{
+      const layer=doc.layers.find(l=>l.id===command._target[0]._id);
+      if(command._obj==="set")marker=command.to.json;
+      if(command._obj==="select")doc.activeLayers=[layer];
+      if(command._obj==="applyLocking")layer.allLocked=false;
+      if(command._obj==="delete")await layer.delete();
+      return {generatorSettings:{photoshopAIDiffusionCanvasPreview:{json:marker}}};
+    }))},
+    imaging:{getPixels(){},async createImageDataFromBuffer(){return {dispose(){}};},
+      async putPixels(options){offset=options.targetBounds;}}
+  };
+  const frame={id:doc.id,docWidth:10,docHeight:8,width:3,height:2,area:{left:2,top:3,right:5,bottom:5}};
+  const preview=new CanvasPreview(host), bytes=()=>new Uint8Array(3*2*4);
+  await preview.show(frame,"[Preview] Clouds",bytes);
+  assert.deepEqual(offset,{left:2,top:3});
+  assert.deepEqual(doc.activeLayers,[base]);
+  assert.equal(doc.layers[0].allLocked,true);
+  await preview.withoutPreview(async()=>assert.deepEqual(doc.layers,[base]));
+  assert.equal(JSON.parse(marker),null);
+
+  await preview.show(frame,"[Preview] Clouds",bytes);
+  const reloaded=new CanvasPreview(host);
+  await reloaded.recover(doc.id);
+  assert.deepEqual(doc.layers,[base]);
+  assert.equal(JSON.parse(marker),null);
+
+  let start, finish;
+  const downloading=new Promise(resolve=>{start=resolve;});
+  const pending=new Promise(resolve=>{finish=resolve;});
+  const slow=preview.show(frame,"[Preview] Stale",()=>{start();return pending;});
+  await downloading;
+  await preview.clear();
+  assert.deepEqual(doc.layers,[base]);
+  await preview.show(frame,"[Preview] Current",bytes);
+  const current=doc.layers[0];
+  finish(bytes());
+  await slow;
+  assert.equal(doc.layers[0],current);
+  assert.equal(current.name,"[Preview] Current");
+  await preview.clear();
+});
+
 test("upscaling writes only to the new document and cleans up a failed write", async () => {
   const frame = {id: 9, docWidth: 3, docHeight: 2};
   let disposed = 0, closed = 0, writes = 0, fail = false;
@@ -111,7 +176,7 @@ test("upscaling writes only to the new document and cleans up a failed write", a
   fail = true; await assert.rejects(run(), /write failed/);
   host.app.activeDocument.id = 10;
   await assert.rejects(run(), /original document/);
-  assert.deepEqual([writes, disposed, closed], [2, 3, 1]);
+  assert.deepEqual([writes, disposed, closed], [2, 2, 1]);
 });
 
 test("PNG import aligns the visible pixels to the crop and rejects a differently sized file", async () => {

@@ -27,6 +27,7 @@ export class HistoryView<T extends HistoryEntry>{
   private lastClick?:{item:T;time:number};
   private entries:T[]=[];
   private groupButtons=new Map<T,HTMLElement>();
+  private renderedUse=new Map<T,boolean>();
   private covered:HTMLElement[]=[];
   constructor(private root:HTMLElement,private menu:HTMLElement,private t:(s:string)=>string,
     private preview:(item?:T)=>void,private apply:(items:T[])=>void,private command:(op:Operation,items:T[],confirm:boolean)=>void,
@@ -41,7 +42,7 @@ export class HistoryView<T extends HistoryEntry>{
   }
   private set(items:T[]){
     this.selected=items;if(items[0])this.previous=items[0];
-    this.preview(items[0]);this.decorate();this.root.focus();
+    this.decorate();this.preview(items[0]);this.root.focus();
   }
   private close(){
     this.menuItem=undefined;this.menu.style.display="none";
@@ -76,22 +77,32 @@ export class HistoryView<T extends HistoryEntry>{
   }
   private decorate(){
     for(const [item,face] of this.groupButtons){
-      const on=this.selected.includes(item);
-      face.className="historyThumb"+(on?" historySelected":"");
-      face.children[0]!.setAttribute("aria-pressed",String(on));
-      (face.children[face.children.length-1] as HTMLElement).style.display=item===this.selected[0]?"flex":"none";
+      const pressed=String(this.selected.includes(item)), hit=face.children[0]!;
+      if(hit.getAttribute("aria-pressed")!==pressed){
+        face.className="historyThumb"+(pressed==="true"?" historySelected":"");
+        hit.setAttribute("aria-pressed",pressed);
+      }
+      const actions=face.children[face.children.length-1] as HTMLElement;
+      const display=item===this.selected[0]?"flex":"none";
+      if(actions.style.display!==display)actions.style.display=display;
     }
   }
   show(entries:T[],active?:T){
-    this.close();this.entries=entries;
+    const unchanged=entries.length===this.entries.length &&
+      entries.every((item,index)=>item===this.entries[index] && !!item.used===this.renderedUse.get(item));
+    this.entries=entries;
     this.selected=this.selected.filter(e=>entries.includes(e));
     if(this.selected[0]!==active)this.selected=active?[active]:[];
+    if(unchanged){this.decorate();return;}
+    this.close();
+    this.renderedUse.clear();
     const bottom=this.root.scrollHeight-this.root.clientHeight-this.root.scrollTop<5;
     const pos=this.root.scrollTop;
     this.root.innerHTML="";this.groupButtons.clear();
     this.root.style.minHeight=entries.length?"126px":"0px";
     let previousKey:string|undefined;
     for(const item of entries){
+      this.renderedUse.set(item,!!item.used);
       const data=item.metadata || {},title=item.title ?? item.name, amount=Number(data.strength ?? 1);
       const group=JSON.stringify([title,data,item.groupKey]);
       if(previousKey!==group){

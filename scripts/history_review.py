@@ -32,11 +32,15 @@ async def render_export(directory, index):
     from bridge.engine import Engine, Job
     from bridge.server import application
     engine=Engine("http://127.0.0.1:8188",workflow_folder=directory/"workflows")
-    if index<=2:engine.jobs["history-1"]=Job(512,512,state="done",image=full_image(1))
+    for i in range(2):
+        engine.jobs[f"history-{i}"] = Job(512,512,state="done",image=full_image(i))
     query=json.loads((directory/f"history-request-{index}.json").read_bytes())
     async with TestClient(TestServer(application(engine,directory)),headers={"X-Photoshop-AI":"1"}) as client:
-        expected="/jobs/history-1/history-image?" if index<=2 else "/history/pixels?"
-        if not query.startswith(expected):raise ValueError("历史验收路径不符")
-        response=await client.post(query,data=(directory/f"canvas-{index}.bin").read_bytes())
+        if query in ("/jobs/history-0/pixels", "/jobs/history-1/pixels"):
+            response = await client.get(query)
+        elif query.startswith(("/jobs/history-1/history-image?", "/history/pixels?")):
+            response = await client.post(query,data=(directory/f"canvas-{index}.bin").read_bytes())
+        else:
+            raise ValueError("历史验收路径不符")
         if response.status!=200:raise ValueError(await response.text())
         (directory/f"history-response-{index}.png").write_bytes(await response.read())

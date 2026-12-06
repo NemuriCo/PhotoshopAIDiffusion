@@ -403,12 +403,12 @@ async def compare(widths, versions):
                                   el('mode').click();
                                 })()""")
                                 expected = json.loads((WORK / "krita-1.53.0/modes.json").read_text("utf-8"))
-                                actual = await dev.evaluate("Array.from(document.querySelectorAll('#modeMenu button'), b => [b.textContent,!b.disabled])")
+                                actual = await dev.evaluate("Array.from(document.querySelectorAll('#modeMenu button'), b => [b.getAttribute('aria-label'),!b.disabled])")
                                 if actual != expected:
                                     raise ValueError(f"Mode menu differs from Krita: {actual!r} / {expected!r}")
                             if scene == "custom":
                                 opened = await dev.evaluate("""(() => {
-                                  document.querySelector('#modeMenu button:last-child').click();
+                                  document.querySelector('#modeMenu .modeOption:last-child button').click();
                                   return document.getElementById('customInpaint').getBoundingClientRect().height > 0;
                                 })()""")
                                 if not opened:

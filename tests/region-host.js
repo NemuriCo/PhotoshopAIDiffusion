@@ -131,7 +131,7 @@ async function reviewRegions(folder) {
   await setLinked(baseId,true);
   await selectLayer(ids[1]);await sleep(350);
   report.activeRegion={common,switchByPreview:true,switchByLayer:true,separateControls:true};
-  const selectMode=async index=>{click(entry("mode"));click(entry("modeMenu").children[index]);await sleep(150);};
+  const selectMode=async index=>{click(entry("mode"));click(entry("modeMenu").querySelectorAll("button")[index]);await sleep(150);};
   await selectMode(1);
   if(isRegional() || choices().length)throw Error("普通区域串入编辑模式");
   click(entry("addRegion"));change(field,"编辑区域","input");

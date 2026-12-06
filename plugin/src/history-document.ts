@@ -1,4 +1,4 @@
-import type {Capture,Host} from "./host.js";
+import {backgroundWrite, type Capture, type Host} from "./host.js";
 import type {HistoryEntry} from "./history.js";
 import type {GraphOutput} from "./graph-host.js";
 import type {GraphMode} from "./graph.js";
@@ -60,12 +60,13 @@ export class HistoryDocuments {
       const old=await this.load(id),slots=edit(old.slots);
       if(slots===old.slots)return;
       const state:Snapshot={version:1,slots};
-      await this.host.core.executeAsModal(async()=>{
+      const json=JSON.stringify(state);
+      await backgroundWrite(this.host,"保存生成历史",async()=>{
         const [reply]=await this.host.action.batchPlay([{_obj:"set",_target:target(id),property,
-          to:{_obj:"null",json:JSON.stringify(state)}}],{});
+          to:{_obj:"null",json}}],{});
         if(!reply || reply._obj==="error")throw Error(String(reply?.message || "无法保存文档生成历史"));
         this.cache.set(id,state);
-      },{commandName:"保存生成历史"});
+      });
     };
     const previous=this.pending.get(id),job=previous?previous.then(write,write):write();
     this.pending.set(id,job);
@@ -77,9 +78,9 @@ export class HistoryDocuments {
     const first=items[0]!;
     const rows:Row[]=items.map(item=>{
       const {frame,id,name,preview,settings,timestamp,seed,metadata,used,title,groupKey,thumbWidth,thumbHeight,graph}=item;
-      const {area,width,height,docWidth,docHeight,components,context,selectionSize}=frame;
+      const {area,width,height,docWidth,docHeight,components,context,selectionSize,inputSize}=frame;
       return {id,name,preview,settings,timestamp,seed,metadata,used,title,groupKey,thumbWidth,thumbHeight,graph,
-        frame:{id:frame.id,area,width,height,docWidth,docHeight,components,context,selectionSize}};
+        frame:{id:frame.id,area,width,height,docWidth,docHeight,components,context,selectionSize,inputSize}};
     });
     return this.change(first.frame.id,old=>{
       const slots=[...old.filter(s=>s.id!==first.id),{id:first.id,images,rows}];

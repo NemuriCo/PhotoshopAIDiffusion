@@ -6,21 +6,30 @@ const { setTimeout: wait } = require("node:timers/promises");
 
 // Event and HTTP contract tests on the built panel. Photoshop rendering is a separate check.
 class Element {
-  constructor() { this.handlers = {}; this.style = {}; this.children = []; this.value = ""; }
+  constructor(tag) { this.tag = tag; this.handlers = {}; this.style = {}; this.children = []; this.value = ""; }
   set innerHTML(value) { assert.equal(value, ""); this.children = []; this.value = ""; }
   appendChild(child) { this.children.push(child); }
   addEventListener(event, fn) { this.handlers[event] = fn; }
   setAttribute(key, value) { this[key] = value; }
   getAttribute(key) { return this[key]; }
   removeAttribute(key) { delete this[key]; }
+  querySelectorAll(selector) {
+    const tags=selector.split(",").map(tag=>tag.trim());
+    return this.children.flatMap(child=>[...(tags.includes(child.tag) ? [child] : []), ...child.querySelectorAll(selector)]);
+  }
   focus() {}
 }
-function mountPanel(host,fetch,overrides={}) {
+function mountPanel(host,fetch,overrides={},storage=new Map()) {
   const html = readFileSync("dist/plugin/index.html", "utf8");
   const elements = Object.fromEntries([...html.matchAll(/id="([^"]+)"/g)].map(m => [m[1], new Element()]));
   const document = Object.assign(new Element(), {
-    body: new Element(), getElementById: id => elements[id], createElement: () => new Element()
+    body: new Element(), getElementById: id => elements[id], createElement: tag => new Element(tag)
   });
+  const settingsDialog = elements.settingsDialog;
+  if (settingsDialog) settingsDialog.uxpShowModal = options => {
+    settingsDialog.options = options;
+    return new Promise(resolve => { settingsDialog.close = resolve; });
+  };
   const styleEditor = {};
   runInNewContext(readFileSync("dist/plugin/style-editor.js", "utf8"), {document, exports: styleEditor});
   const upscale = {};
@@ -29,8 +38,13 @@ function mountPanel(host,fetch,overrides={}) {
   runInNewContext(readFileSync("dist/plugin/queue.js", "utf8"), {document, exports: queue});
   const generation = {};
   const modules = {"./region-thumbnails.js":require("../dist/plugin/region-thumbnails.js"),"./generation.js":generation,"./queue.js": queue,
-    "photoshop": host, "uxp": {host: {version: "24.7", uiLocale: "en_US"}},
-    "./zh-cn.json": {translations: {}}, "./host.js": require("../dist/plugin/host.js"),
+    "photoshop": host, "uxp": {host: {version: "24.7", uiLocale: "en_US"},entrypoints:{setup({panels:{diffusion}}){
+      assert.equal(typeof diffusion.show,"function");
+      assert.equal(typeof diffusion.hide,"function");
+      assert.equal(typeof diffusion.destroy,"function");
+    }}},
+    "./zh-cn.json": {translations: {}}, "./manifest.json": {version:"0.12.29"},
+    "./bridge-launcher.json": {path:"C:\\Project Fixtures\\start-bridge.cmd"}, "./host.js": require("../dist/plugin/host.js"),
     "./png-host.js": {chooseExchange: () => assert.fail("PNG access requested during connection")},
     "./style-editor.js": styleEditor, "./upscale.js": upscale
   };
@@ -56,15 +70,131 @@ function mountPanel(host,fetch,overrides={}) {
   runInNewContext(readFileSync("dist/plugin/conditioning.js", "utf8"), {document, exports: layerTools, require: id => modules[id]});
   modules["./conditioning.js"] = layerTools;
   runInNewContext(readFileSync("dist/plugin/panel.js", "utf8"), {
-    require: id => modules[id], exports: {}, document, fetch, btoa, setTimeout, clearTimeout, console
+    require: id => modules[id], exports: {}, document, fetch, btoa, setTimeout, clearTimeout, console,
+    localStorage: {getItem:key=>storage.get(key),setItem:(key,value)=>storage.set(key,value)}
   });
   return elements;
 }
-const catalog = {recording:true,live:true,generation_modes:true,queue:true,recentStyles:["two"],recentStylesCount:4,initialStyle:{id:"one",name:"One",icon:"sd-version-xl"},
+const catalog = {comfy:"http://127.0.0.1:8188",recording:true,live:true,generation_modes:true,queue:true,recentStyles:["two"],recentStylesCount:4,initialStyle:{id:"one",name:"One",icon:"sd-version-xl"},
     models: ["a", "b"], loras: [], upscalers: ["real-upscaler.pth"], styles: [
     {id: "one", icon:"sd-version-xl", name: "One", sampler: "euler", scheduler: "normal", steps: 10, cfg: 4, controls:{reference:{supported:true}}},
     {id: "two", icon:"sd-version-flux-2", name: "Two", sampler: "dpmpp_2m", scheduler: "karras", steps: 20, cfg: 7, controls:{reference:{supported:true}}}
   ]};
+
+test("Connect launches the configured Bridge on demand and connects after it becomes ready",async()=>{
+  const host={app:{version:"24.7",documents:{length:0}},action:{}};
+  const requests=[], launches=[];
+  let launched=false, blocked=false, rejectLaunch=false, permissionError=false, probes=0;
+  const api=async(url,init)=>{
+    const path=new URL(url).pathname;
+    requests.push(path);
+    if(path==="/health"){
+      if(permissionError)throw Error("Manifest entry not found");
+      if(blocked)return {ok:false,status:403,text:async()=>"Access denied"};
+      if(!launched || ++probes===1)throw Error("Network request failed");
+      return {ok:true,json:async()=>({comfy:catalog.comfy})};
+    }
+    if(path==="/connect"){
+      assert.equal(JSON.parse(init.body).server_url,"127.0.0.1:8188");
+      return {ok:true,json:async()=>catalog};
+    }
+    if(path==="/jobs")return {ok:true,json:async()=>({ids:[]})};
+    assert.fail(path);
+  };
+  const uxp={host:{version:"24.7"},shell:{openPath:async(path,message)=>{
+    launches.push(path);
+    assert.match(message,/中转服务/);
+    if(rejectLaunch)return "User cancelled";
+    launched=true;
+    return "";
+  }}};
+  const el=mountPanel(host,api,{uxp});
+  await wait(0);
+  assert.deepEqual(requests,["/health"]);
+  assert.equal(launches.length,0);
+  blocked=true;
+  await el.connect.handlers.click();
+  assert.match(el.connectionError.textContent,/HTTP 403/);
+  blocked=false;permissionError=true;
+  await el.connect.handlers.click();
+  assert.match(el.connectionError.textContent,/Manifest entry not found/);
+  assert.equal(launches.length,0);
+  permissionError=false;rejectLaunch=true;
+  await el.connect.handlers.click();
+  assert.match(el.connectionError.textContent,/User cancelled/);
+  assert.ok(!requests.includes("/connect"));
+  rejectLaunch=false;
+  const request=el.connect.handlers.click();
+  await wait(0);
+  assert.equal(el.connect.textContent,"正在启动…");
+  await el.connect.handlers.click();
+  await request;
+  assert.deepEqual(requests.slice(-5),["/health","/health","/health","/connect","/jobs"]);
+  assert.deepEqual(launches,["C:\\Project Fixtures\\start-bridge.cmd","C:\\Project Fixtures\\start-bridge.cmd"]);
+  assert.match(el.connection.textContent,/已连接/);
+  await el.connect.handlers.click();
+  assert.equal(launches.length,2);
+});
+
+test("settings OK saves LoRA checkboxes, retries a rejected write and restores the saved state",async()=>{
+  const host={app:{version:"24.7",documents:{length:0}},action:{}};
+  let style={id:"one",revision:"r1",builtin:false,name:"LoRA test",checkpoints:["a"],linked_edit_style:"",
+    loras:[{name:"first.safetensors",strength:.4,enabled:false},{name:"legacy.safetensors",strength:.7}],
+    style_prompt:"unchanged",negative_prompt:"",sampler:"Default",sampler_steps:20,cfg_scale:7,
+    live_sampler:"Default",live_sampler_steps:8,live_cfg_scale:1};
+  const requests=[];
+  let released;
+  const blocked=new Promise(resolve=>{released=resolve;});
+  const ok=data=>({ok:true,json:async()=>data});
+  const fetch=async(url,init)=>{
+    switch(new URL(url).pathname){
+      case "/health": return ok({comfy:catalog.comfy});
+      case "/connect": return ok(catalog);
+      case "/jobs": return ok({ids:[]});
+      case "/styles": {
+        if(init.method!=="POST")return ok({styles:[style],samplers:["Default"],models:["a"],loras:["first.safetensors","legacy.safetensors"],editStyles:[],editModels:[]});
+        const body=JSON.parse(init.body);
+        requests.push(body);
+        if(requests.length===1){
+          await blocked;
+          return {ok:false,status:409,text:async()=>"保存测试被拒绝"};
+        }
+        style={...style,...body.values,revision:"r2"};
+        return ok({style});
+      }
+      default: assert.fail(url);
+    }
+  };
+  const el=mountPanel(host,fetch);
+  const checkbox=()=>el.styleEditor.querySelectorAll("input").find(input=>input.type==="checkbox");
+  await wait(0);
+  el.settingsToggle.handlers.click();
+  el.editStyles.handlers.click();
+  await wait(0);
+  assert.equal(checkbox().checked,false);
+  checkbox().checked=true;
+  el.interfaceTab.handlers.click();
+  const saving=el.settingsOk.handlers.click();
+  await wait(0);
+  assert.equal(el.settingsOk.disabled,true);
+  await el.settingsOk.handlers.click();
+  assert.equal(requests.length,1);
+  released();
+  await saving;
+  assert.equal(el.styleSettings.style.display,"block");
+  assert.equal(el.settingsOk.disabled,false);
+  assert.equal(checkbox().checked,true);
+  assert.match(el.styleEditor.children[0].textContent,/保存测试被拒绝/);
+  await el.settingsOk.handlers.click();
+  assert.deepEqual(requests.map(({action,id,revision,values})=>({action,id,revision,loras:values.loras})),
+    Array.from({length:2},()=>({action:"save",id:"one",revision:"r1",loras:[
+      {name:"first.safetensors",strength:.4,enabled:true},{name:"legacy.safetensors",strength:.7}]})));
+  el.settingsToggle.handlers.click();
+  await wait(0);
+  assert.equal(checkbox().checked,true);
+  await el.settingsOk.handlers.click();
+  assert.equal(requests.length,2);
+});
 
 test("document history retains full images within the upstream disk budget and serializes changes",async()=>{
   const {HistoryDocuments,archivedBody}=require("../dist/plugin/history-document.js");
@@ -97,7 +227,7 @@ test("PSD graph settings serialize concurrent edits by document and keep failed 
   let reject=false,release;
   const gate=new Promise(r=>{release=r;});
   const host={app:{documents:[{id:1,name:"甲.psd"},{id:2,name:"乙.psd"}]},
-    core:{executeAsModal:async cb=>{await gate;await cb();}},
+    core:{executeAsModal:async (cb,options)=>{assert.equal(options.interactive,true);await gate;await cb();}},
     action:{batchPlay:async ([descriptor])=>{
       const id=descriptor._target[1]._id;
       if(descriptor._obj==="get")return [{generatorSettings:storage.get(id) || {}}];
@@ -176,16 +306,38 @@ test("offline startup, reconnect and style changes work without requesting PNG f
   const host = {app: {version: "24.7", documents: {length: 0}}, action: {}};
   const calls = [];
   let offline = true;
-  async function fetch(url) {
-    const path = new URL(url).pathname; calls.push(path);
+  let connectedAddress = catalog.comfy;
+  async function fetch(url, options) {
+    const address = new URL(url);
+    assert.equal(address.origin, "http://localhost:7823");
+    const path = address.pathname; calls.push(path);
+    if (path === "/health") {
+      assert.equal(Object.hasOwn(options, "body"), false);
+      assert.equal(Object.hasOwn(options.headers, "Content-Type"), false);
+    }
     if (offline) throw Error("ECONNREFUSED");
-    const data = {"/health": {exchange: "folder", bridge:"0.5.0"}, "/connect": catalog, "/jobs": {ids: []}}[path];
+    if (path === "/connect" && options.body) connectedAddress = "http://" + JSON.parse(options.body).server_url;
+    const data = {"/health": {exchange: "folder", bridge:"0.5.0", comfy:connectedAddress},
+      "/connect": {...catalog,comfy:connectedAddress,promptLines:3,promptLinesLive:3,
+        performance:{maxPixels:2,tiledVae:true}}, "/jobs": {ids: []}}[path];
     assert.ok(data);
     return { ok: true, json: async () => data };
   }
-  const elements = mountPanel(host,fetch);
+  const storage=new Map();
+  const elements = mountPanel(host,fetch,{},storage);
   await wait(0);
-  assert.match(elements.status.textContent, /ECONNREFUSED/);
+  assert.match(elements.connectionError.textContent, /ECONNREFUSED/);
+  assert.equal(elements.serverUrl.value, "127.0.0.1:8188");
+  assert.equal(elements.serverUrlLabel.textContent, "服务器网址");
+  assert.equal(elements.connectionNotice.style.display, "flex");
+  assert.equal(elements.settingsDialog.options, undefined);
+  elements.settingsToggle.handlers.click();
+  assert.equal(elements.settingsDialog.options.title, "配置图像扩散");
+  assert.equal(elements.connectionSettings.style.display, "block");
+  elements.interfaceTab.handlers.click();
+  assert.equal(elements.connectionSettings.style.display, "none");
+  assert.equal(elements.interfaceSettings.style.display, "block");
+  await elements.settingsOk.handlers.click();
   assert.equal(elements.connect.disabled, false);
   assert.equal(elements.style.disabled, true);
   assert.equal(elements.lang.value,"zh");
@@ -193,9 +345,23 @@ test("offline startup, reconnect and style changes work without requesting PNG f
   elements.lang.handlers.change();
   assert.equal(elements.connect.textContent, "连接");
   offline = false;
+  elements.serverUrl.value = "127.0.0.1:7823";
+  await elements.connect.handlers.click();
+  assert.match(elements.connectionError.textContent, /请输入本机 ComfyUI/);
+  assert.deepEqual(calls, ["/health"]);
+  elements.serverUrl.value = "http://localhost:8190/";
   await elements.connect.handlers.click();
   assert.deepEqual(calls, ["/health", "/health", "/connect", "/jobs"]);
+  assert.equal(elements.connectionError.textContent, "");
   assert.deepEqual(elements.styleMenu.children.map(o => o["data-style-id"] || o.role), ["two","separator","one"]);
+  const [button,art] = elements.styleMenu.children[0].children;
+  assert.equal(button.className, "commandHit");
+  assert.equal(art.children[0].width, "16px");
+  assert.equal(art.children[0].height, "16px");
+  assert.match(elements.connection.textContent, /已连接 · http:\/\/127\.0\.0\.1:8190 · .+/);
+  assert.equal(storage.get("comfyServerAddress"),"127.0.0.1:8190");
+  assert.equal(elements.positive.style.height,"61px");
+  assert.match(elements.performanceProfile.textContent,/2 MP.*分块 VAE 开启/);
   assert.match(elements.sampling.textContent, /euler/);
   elements.style.handlers.click();
   elements.styleMenu.children[0].handlers.click();
@@ -214,6 +380,106 @@ test("offline startup, reconnect and style changes work without requesting PNG f
   elements.refineUpscale.handlers.change();
   assert.equal(elements.tileOptions.style.display, "flex");
   assert.equal(elements.generateLabel.textContent, "放大");
+});
+
+test("Add Content reaches the Bridge after reading the mask and pixels inside separate modal calls",async()=>{
+  const whole={left:0,top:0,right:4,bottom:4}, selection={left:1,top:1,right:3,bottom:3};
+  const doc={id:30,width:4,height:4,activeLayers:[],layers:[],activeHistoryState:{id:1}};
+  let modal=false, packet;
+  const reads=[];
+  const raster=(bounds,components,bytes)=>({sourceBounds:bounds,imageData:{
+    width:bounds.right-bounds.left,height:bounds.bottom-bounds.top,components,componentSize:8,
+    async getData(){assert.equal(modal,true);return bytes;},
+    dispose(){assert.equal(modal,true);}
+  }});
+  const host={app:{activeDocument:doc,documents:[doc],version:"24.7"},
+    action:{batchPlay:async()=>[{selection}]},
+    core:{async executeAsModal(fn){
+      assert.equal(modal,false);modal=true;
+      try{return await fn();}finally{modal=false;}
+    }},
+    imaging:{
+      async getSelection({sourceBounds}){assert.equal(modal,true);reads.push(sourceBounds);return raster(selection,1,Uint8Array.of(255,127,191,255));},
+      async getPixels({sourceBounds}){assert.equal(modal,true);reads.push(sourceBounds);return raster(whole,4,new Uint8Array(64).fill(80));},
+      createImageDataFromBuffer(){},putPixels(){}
+    }
+  };
+  const json=data=>({ok:true,json:async()=>data});
+  const fetch=async(url,init={})=>{
+    assert.equal(modal,false);
+    const path=new URL(url).pathname;
+    if (path==="/health") return json({});
+    if (path==="/connect") return json(catalog);
+    if (path==="/context") {
+      assert.equal(JSON.parse(init.body).mode,"add_object");
+      return json({target:selection,context:whole,invert:false});
+    }
+    if (path==="/jobs" && init.method==="POST") {
+      const body=Buffer.from(init.body), n=body.readUInt32BE();
+      packet={meta:JSON.parse(body.subarray(4,4+n)),pixels:body.subarray(4+n)};
+      return {ok:false,status:409,text:async()=>"Stopped after capture for test"};
+    }
+    if (path==="/jobs") return json({ids:[]});
+    assert.fail(path);
+  };
+  const el=mountPanel(host,fetch);
+  const addContent=()=>el.modeMenu.children.map(row=>row.children[0]).find(b=>b["aria-label"]==="Add Content");
+  for(let i=0;i<100 && (el.generate.disabled || !addContent());i++)await wait(10);
+  const choice=addContent();
+  assert.ok(choice);
+  choice.handlers.click();
+  await wait(0);
+  el.positive.value="保留原画结构。".repeat(160)+"最后一句";
+  await el.generate.handlers.click({ctrlKey:false});
+  assert.deepEqual(reads,[selection,whole],el.status.textContent);
+  assert.equal(packet.meta.prompt,el.positive.value);
+  assert.equal(packet.meta.mode,"add_object");
+  assert.deepEqual(packet.meta.mask,[1,1,2,2]);
+  assert.deepEqual([...packet.pixels.subarray(64)],[255,127,191,255]);
+  assert.match(el.status.textContent,/Stopped after capture for test/);
+});
+
+test("large whole-canvas refine sends a scaled sample while keeping the original output size", async () => {
+  const doc={id:17,width:5658,height:2476,layers:[],activeLayers:[]};
+  const whole={left:0,top:0,right:doc.width,bottom:doc.height};
+  const target={width:2048,height:896};
+  let capture;
+  const host={app:{activeDocument:doc,documents:[doc],version:"24.7"},
+    action:{batchPlay:async()=>[{}]},core:{executeAsModal:fn=>fn()},
+    imaging:{getPixels:async options=>{
+      assert.deepEqual({...options.targetSize},target);
+      assert.deepEqual({...options.sourceBounds},whole);
+      return {level:1,sourceBounds:{left:0,top:0,right:2829,bottom:1238},imageData:{
+        ...target,components:3,componentSize:8,getData:async()=>new Uint8Array(target.width*target.height*3),dispose(){}
+      }};
+    },createImageDataFromBuffer(){},putPixels(){}}};
+  const json=data=>({ok:true,json:async()=>data});
+  const fetch=async(url,init={})=>{
+    const path=new URL(url).pathname;
+    if(path==="/health")return json({});
+    if(path==="/connect")return json({...catalog,large_canvas:true});
+    if(path==="/context"){
+      assert.deepEqual(JSON.parse(init.body),{full_canvas:true,width:doc.width,height:doc.height,
+        strength:.62,style:"one",editing:false,resolution:1});
+      return json(target);
+    }
+    if(path==="/jobs" && init.method==="POST"){
+      const body=Buffer.from(init.body), size=body.readUInt32BE();
+      capture={meta:JSON.parse(body.subarray(4,4+size)),bytes:body.length-4-size};
+      return {ok:false,status:409,text:async()=>"Acceptance stopped before submitting"};
+    }
+    if(path==="/jobs")return json({ids:[]});
+    assert.fail(path);
+  };
+  const el=mountPanel(host,fetch);
+  for(let i=0;i<100 && el.generate.disabled;i++)await wait(10);
+  el.strengthNumber.value="62";
+  el.strengthNumber.handlers.change();
+  await el.generate.handlers.click({ctrlKey:false});
+  assert.match(el.status.textContent,/Acceptance stopped/);
+  assert.deepEqual(capture.meta.canvas,[doc.width,doc.height]);
+  assert.deepEqual([capture.meta.width,capture.meta.height,capture.bytes],[target.width,target.height,target.width*target.height*3]);
+  assert.equal(capture.meta.mask,undefined);
 });
 
 test("built live panel starts on click, revises the canvas, previews and applies only its last result", async () => {
@@ -277,11 +543,68 @@ test("built live panel starts on click, revises the canvas, previews and applies
   assert.equal(packets.length,2);
 });
 
+test("live stop cancels a running job or a submission acknowledged after the click",async()=>{
+  const doc={id:20,width:2,height:2,activeLayers:[],layers:[]};
+  const area={left:0,top:0,right:2,bottom:2};
+  const host={app:{activeDocument:doc,documents:[doc],version:"24.7"},action:{batchPlay:async()=>[{}]},
+    core:{executeAsModal:fn=>fn()},imaging:{getPixels:async()=>({sourceBounds:area,imageData:{width:2,height:2,
+      components:3,componentSize:8,getData:async()=>new Uint8Array(12),dispose(){}}}),createImageDataFromBuffer(){},putPixels(){}}};
+  const json=data=>({ok:true,json:async()=>data});
+  const cancelled=[],released=[];
+  let posts=0, reads=0, acknowledge;
+  const fetch=async(url,init={})=>{
+    const path=new URL(url).pathname;
+    if(path==="/health")return json({});
+    if(path==="/connect")return json(catalog);
+    if(path==="/jobs" && init.method==="POST"){
+      if(++posts===1)return json({id:"first"});
+      return new Promise(resolve=>{acknowledge=()=>resolve(json({id:"second"}));});
+    }
+    if(path==="/jobs")return json({ids:[]});
+    if(path.endsWith("/cancel")){cancelled.push(path);return json({cancelled:true});}
+    if(init.method==="DELETE"){released.push(path);return {ok:true};}
+    if(path==="/jobs/first"){
+      if(++reads===1)return json({state:"queued",progress:0});
+      if(reads===2)return json({state:"running",progress:.37});
+      return new Promise(()=>{});
+    }
+    assert.fail(path);
+  };
+  const el=mountPanel(host,fetch);
+  const until=async(fn)=>{
+    for(let i=0;i<160;i++){if(fn())return;await wait(10);}
+    assert.fail("panel timeout: "+el.status.textContent+" / "+el.liveProgress.textContent);
+  };
+  await until(()=>!el.generate.disabled);
+  el.chooseLive.handlers.click();
+  el.livePlay.handlers.click();
+  try {
+    await until(()=>el.liveProgress.textContent==="正在排队");
+    await until(()=>el.liveProgress.textContent==="正在生成 · 37%");
+    assert.equal(el.liveProgressBar["aria-valuenow"],"37");
+    assert.equal(el.liveProgressFill.style.width,"37%");
+    await until(()=>reads===3);
+    el.livePlay.handlers.click();
+    await until(()=>released.length===1);
+    assert.equal(el.liveStatus.style.display,"none");
+    el.livePlay.handlers.click();
+    await until(()=>!!acknowledge);
+    assert.equal(el.liveProgress.textContent,"正在提交实时预览");
+    el.livePlay.handlers.click();
+    acknowledge();
+    await until(()=>released.length===2);
+    assert.deepEqual(cancelled,["/jobs/first/cancel","/jobs/second/cancel"]);
+    assert.deepEqual(released,["/jobs/first","/jobs/second"]);
+    assert.equal(posts,2);
+  } finally { if(el.livePlay["aria-pressed"]==="true")el.livePlay.handlers.click(); }
+});
+
 test("recording starts playback and drains the last frame before importing; a failed import can be retried", async()=>{
   const area={left:0,top:0,right:2,bottom:2};
   const layer={id:4,name:"画稿",bounds:area,kind:"pixel"};
   const doc={id:5,path:"C:/art/work.psd",width:2,height:2,activeLayers:[layer],layers:[layer],activeHistoryState:{id:1}};
   const host={app:{activeDocument:doc,documents:[doc],version:"24.7"},action:{batchPlay:async()=>[{}]},
+    core:{executeAsModal:fn=>fn()},
     imaging:{getPixels:async()=>({sourceBounds:area,imageData:{width:2,height:2,components:4,componentSize:8,
       getData:async()=>new Uint8Array(16),dispose(){}}}),createImageDataFromBuffer(){},putPixels(){}}};
   const json=data=>({ok:true,json:async()=>data});
@@ -366,11 +689,11 @@ test("live capture coalesces edits, ignores unchanged pixels and drains work on 
   const scheduler=new LiveScheduler(()=>String(revision),async()=>{
     captures++;
     return {body:Uint8Array.of(pixels),location:"doc1"};
-  }, async(packet,current)=>{
+  }, async(packet,frame)=>{
     assert.equal(++concurrent,1);
     starts.push(time); inputs.push(packet.body[0]);
     if (inputs.length===1) { time+=2000; revision++; }
-    else { scheduler.stop(); assert.equal(current(),false); }
+    else { scheduler.stop(); await frame.stopped; assert.equal(frame.current(),false); }
     concurrent--;
   },()=>{},assert.fail,async ms=>{
     time+=ms;
@@ -390,14 +713,14 @@ test("stopping during live capture prevents submission after an asynchronous hos
   let finish;
   const capture=new Promise(resolve=>{finish=resolve;});
   const scheduler=new LiveScheduler(()=>"one",()=>capture,async()=>assert.fail("stale input was sent"),()=>{},assert.fail);
-  scheduler.start(); scheduler.stop();
+  scheduler.start(); await Promise.resolve(); scheduler.stop();
   finish({body:Uint8Array.of(1),location:"doc"});
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(scheduler.active,false);
 });
 
 test("styles follow the active document and recent stars follow accepted work", () => {
-  const nodes = Object.fromEntries(["style","stylePicker","styleMenu","styleIcon","styleLabel"].map(id=>[id,new Element()]));
+  const nodes = Object.fromEntries(["style","stylePicker","styleMenu","styleIcon","styleLabel","styleRow"].map(id=>[id,new Element()]));
   const document = Object.assign(new Element(),{getElementById:id=>nodes[id],createElement:()=>new Element()});
   const values = new Map(), exports = {};
   const localStorage = {getItem:key=>values.get(key) ?? null,setItem:(key,value)=>values.set(key,value)};
@@ -420,6 +743,30 @@ test("styles follow the active document and recent stars follow accepted work", 
   assert.equal(nodes.styleLabel.textContent,"three ★");
   assert.deepEqual(JSON.parse(values.get("krita.recentStyles")),["three","two"]);
   assert.deepEqual(nodes.styleMenu.children.map(row=>row["data-style-id"] || row.role),["three","two","separator","one"]);
+});
+
+test("strength renders every drag value and saves only when the gesture ends", () => {
+  const slider=new Element(), handle=new Element(), fill=new Element();
+  slider.getBoundingClientRect=()=>({left:0,width:112});
+  handle.getBoundingClientRect=()=>({left:50,right:62,width:12});
+  const doc=Object.assign(new Element(),{getElementById:id=>({slider,handle,fill})[id]});
+  const exports={};
+  runInNewContext(readFileSync("dist/plugin/live.js","utf8"),{document:doc,exports});
+  let strength=51;
+  const saved=[];
+  const draw=exports.bindStrengthSlider("slider","handle","fill",()=>strength,value=>{strength=value;},()=>saved.push(strength));
+  slider.handlers.pointerdown({button:0,pointerId:1,clientX:56,preventDefault(){}});
+  for(const x of [60,64,66,71]){
+    doc.handlers.pointermove({pointerId:1,clientX:x});
+    draw(strength);
+    assert.deepEqual(saved,[]);
+    assert.equal(slider["aria-valuenow"],String(strength));
+  }
+  doc.handlers.pointerup({pointerId:1});
+  slider.handlers.lostpointercapture({pointerId:1});
+  assert.deepEqual(saved,[65]);
+  slider.handlers.keydown({key:"End",preventDefault(){}});
+  assert.deepEqual(saved,[65,100]);
 });
 
 test("prompt resize retains text, uses the last visible editor and honors Shift+Enter", () => {
@@ -532,9 +879,9 @@ test("region capture keeps document bindings, layer offsets, alpha and stacking 
   runInNewContext(readFileSync("dist/plugin/conditioning.js","utf8"), {document,exports,require: id => modules[id]});
   const box = {left:4,top:3,right:8,bottom:5};
   const layers = [7,11].map(id => ({id, name:"layer " + id, kind:"pixel",bounds:box}));
-  const doc = {id:50,layers,activeLayers:[layers[0]]};
+  const doc = {id:50,width:20,height:15,layers,activeLayers:[layers[0]]};
   const reads = [];
-  const host = {app:{activeDocument:doc},imaging:{createImageDataFromBuffer(){},putPixels(){},
+  const host = {app:{activeDocument:doc},core:{executeAsModal:fn=>fn()},imaging:{createImageDataFromBuffer(){},putPixels(){},
     async getPixels({documentID,layerID,sourceBounds}) {
       reads.push([documentID,layerID]);
       return {sourceBounds,imageData:{componentSize:8,components:4,width:4,height:2,

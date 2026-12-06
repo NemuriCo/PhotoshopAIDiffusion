@@ -41,3 +41,16 @@ def toolbar_icons(image, rects, read_file, scale=1.0):
         png = read_file(f"assets/{name}-dark.png")
         scores[control] = icon_similarity(image, rects[control], png, size, scale)
     return scores
+
+
+def visible_glyph(image, rect, scale):
+    """Crop the lit glyph within a toolbar button on a dark native screenshot."""
+    x, y, width, height = rect
+    left, top = round(x * scale), round(y * scale)
+    right, bottom = round((x + width) * scale), round((y + height) * scale)
+    points = [(col, row) for row in range(top, bottom) for col in range(left, right)
+              if image.pixelColor(col, row).lightness() > 122]
+    if not points:
+        raise ValueError(f"No visible artwork in toolbar rectangle {rect}")
+    cols, rows = zip(*points)
+    return image.copy(min(cols), min(rows), max(cols) - min(cols) + 1, max(rows) - min(rows) + 1)

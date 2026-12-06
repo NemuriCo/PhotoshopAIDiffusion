@@ -18,9 +18,8 @@ ICONS = {
 
 
 def build():
-    from PyQt5.QtCore import Qt
-    from PyQt5.QtGui import QGuiApplication, QImage, QPainter
-    from PyQt5.QtSvg import QSvgRenderer
+    from PyQt5.QtCore import QSize, Qt
+    from PyQt5.QtGui import QGuiApplication, QIcon, QImage, QPainter
 
     app = QGuiApplication(["build-krita-icons", "-platform", "offscreen"])
     dest = ROOT / "dist/plugin/assets"
@@ -40,16 +39,17 @@ def build():
         if not source.exists() and source.with_suffix(".png").is_file():
             copyfile(source.with_suffix(".png"),output)
             continue
-        renderer = QSvgRenderer(str(source))
-        if not renderer.isValid():
+        # Render with the same aspect-ratio handling that Krita uses for QToolButton.
+        side = 72
+        artwork = QIcon(str(source)).pixmap(QSize(side, side))
+        if artwork.isNull():
             raise ValueError(f"Invalid original artwork: {source}")
-        # The largest control draws a 24-point image. Retain detail at high display scales.
-        image = QImage(72, 72, QImage.Format_ARGB32_Premultiplied)
+        image = QImage(side, side, QImage.Format_ARGB32_Premultiplied)
         image.fill(Qt.transparent)
         painter = QPainter(image)
-        renderer.render(painter)
+        painter.drawPixmap((side - artwork.width()) // 2, (side - artwork.height()) // 2, artwork)
         painter.end()
-        if not any(image.pixelColor(x,y).alpha() for y in range(72) for x in range(72)):
+        if not any(image.pixelColor(x,y).alpha() for y in range(side) for x in range(side)):
             raise ValueError(f"Empty icon: {source}")
         if not image.save(str(output)):
             raise OSError(output)

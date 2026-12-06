@@ -1,4 +1,4 @@
-import { Layer, apply, inverseBounds, MaskPlan, capture, Capture, checkCaptureArea, frameBounds, imagingAPI, openUpscaledPixels, unpackPixels } from "./host.js";
+import { Layer, apply, CanvasPreview, inverseBounds, MaskPlan, CanvasPlan, capture, Capture, checkCaptureArea, frameBounds, imagingAPI, openUpscaledPixels, readHostPixels } from "./host.js";
 import { applyPng, capturePng, chooseExchange, chooseHistoryFolder, writePng, openUpscaledPng, PngHost, readLayerPng } from "./png-host.js";
 import {GraphWorkspace, GraphMode, inGraph} from "./graph.js";
 import {DocumentSettings,GraphDocuments} from "./graph-document.js";
@@ -14,9 +14,13 @@ import { ConditioningLayers, decodeBindings, Modes } from "./conditioning.js";
 import { generationSettings, GenerationModes, ModeStyle } from "./generation.js";
 import { QueueOptions } from "./queue.js";
 import { importRecording, RecordedFrame, Recording, timeline } from "./recording.js";
-import { bindStrengthSlider, LiveScheduler } from "./live.js";
+import { bindStrengthSlider, LiveScheduler, type LiveFrame } from "./live.js";
 declare function require(name: "photoshop"): PngHost;
-declare function require(name: "uxp"): {host: {version: string; uiLocale?: string}};
+declare function require(name: "uxp"): {host: {version: string; uiLocale?: string};
+  shell?: {openPath?(path: string, description: string): Promise<string>};
+  entrypoints?: {setup(config: {panels: {diffusion: {show(): void; hide(): Promise<void>; destroy(): Promise<void>}}}): void}};
+declare function require(name: "./bridge-launcher.json"): {path: string | null};
+declare function require(name: "./manifest.json"): {version:string};
 declare function require(name: "./zh-cn.json"): {translations: Record<string, string>};
 const host = require("photoshop");
 const runtime = require("uxp").host;
@@ -29,15 +33,27 @@ const lang = el<HTMLSelectElement>("lang");
 const strength = el<HTMLElement & { value: number }>("strength");
 strength.value = 100;
 const generate = el<HTMLButtonElement>("generate"), connect = el<HTMLButtonElement>("connect");
+const serverUrl = el<HTMLInputElement>("serverUrl");
+const bridgeOrigin = "http://localhost:7823";
+const defaultComfyAddress = "127.0.0.1:8188";
+const serverUrlKey = "comfyServerAddress";
+let savedServerUrl = "";
+try { savedServerUrl = localStorage.getItem(serverUrlKey) || ""; } catch { /* Host storage is optional. */ }
+serverUrl.value = savedServerUrl || defaultComfyAddress;
 const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 let busy = false;
+let bridgeStarting = false;
 type Sampling = {sampler:string; scheduler:string; steps:number; cfg:number; snap?:(number|null)[]};
 type Preset = ModeStyle & PickerStyle & Sampling & { checkpoint: string; live_sampling:Sampling & {snap?:(number|null)[]}; edit: boolean; unblur: boolean; controls: Modes };
 let presets: Preset[] = [];
 let link: "untried" | "bridge" | "catalog" | "offline" | "comfyError" = "untried";
 let modelCount = 0, loraCount = 0;
+let connectionCheckedAt = "";
 let exchange = "";
+let defaultPromptLines:number|undefined, defaultLivePromptLines:number|undefined;
+let performanceProfile:{maxPixels:number; tiledVae:boolean}|undefined;
 const historyDocuments=new HistoryDocuments(host);
+const canvasPreview=new CanvasPreview(host);
 let storageLimit=20*1024**2;
 let pending: ResultItem | undefined;
 let history: ResultItem[] = [];
@@ -51,7 +67,7 @@ const say = (s: string) => { el("status").textContent = s; };
 const tr = (zh: string, en: string) => lang.value === "en" ? en : translations[en] || zh;
 const inLive = () => el<HTMLButtonElement>("workspace").value === "live";
 const animation = new AnimationWorkspace(host,api,tr,controls,say,pngUrl);
-let canGenerateRegion=false,canUseRegionLinks=false, canAnimate=false, canGraph=false, comfyUrl="";
+let canLargeCanvas=false,canGenerateRegion=false,canUseRegionLinks=false, canAnimate=false, canGraph=false, comfyUrl="";
 const graphResults=new Map<number,ResultItem>();
 let graphLiveDoc:number|undefined;
 async function confirmGraph(title:string,message:string) {
@@ -66,19 +82,22 @@ async function confirmGraph(title:string,message:string) {
 }
 const graph=new GraphWorkspace(api,tr,controls,say,()=>{if(!generate.disabled)void run(primary);},confirmGraph,new GraphDocuments(host));
 const graphLive=new LiveScheduler(()=>inGraph() && graph.mode==="live" && graph.valid && documentId===graphLiveDoc && link==="catalog" ?
-  JSON.stringify([documentId,graph.request,host.app.activeDocument.activeHistoryState?.id,documentRevision,
+  JSON.stringify([documentId,graph.request,host.app.activeDocument.activeHistoryState?.id,inputRevision,
     style.value,el<HTMLTextAreaElement>("positive").value,el<HTMLTextAreaElement>("negative").value]):undefined,
-  buildGraphPacket,async(packet,current)=>{if(current())await sendGraph(packet,current);},controls,say);
+  buildGraphPacket,async(packet,frame)=>{if(frame.current())await sendGraph(packet,frame);},controls,say);
 const liveStrengths = new Map<number,number>();
 const liveResults = new Map<number,{id:string; frame:Capture; preview:string}>();
 let liveDocument:number|undefined;
-let liveProgress = "";
 let recording:Recording|undefined;
 const pendingRecordings = new Map<number,Recording>();
 const importing = new Set<number>();
 let startingRecord = false, canRecord = false;
-const live = new LiveScheduler(liveSignature,()=>buildPacket(undefined,false,true),generateLive,()=>{
+const live = new LiveScheduler(liveSignature,()=>{
+  if (!liveResults.has(liveDocument!)) showLiveProgress(tr("正在读取画布", "Reading canvas"));
+  return buildPacket(undefined,false,true);
+},generateLive,()=>{
   if (!live.active && recording) stopRecording();
+  if (!live.active) showLiveProgress();
   controls();
 },say);
 const generation = new GenerationModes(tr,controls,generationSettings(host),say);
@@ -98,7 +117,8 @@ const conditioning = new ConditioningLayers(host, tr, (docId, mode, bind, fromRe
     if (host.app.activeDocument.id !== docId) throw new Error(tr("请切回原文档", "Return to the source document"));
     await submitJob({mode, bind, fromRegions});
   });
-}, say, inLive, new DocumentSettings(host,"photoshopAIDiffusionBindings","保存区域与控制层设置",decodeBindings),(present,linked)=>generation.setRegions(present,linked));
+}, say, inLive, new DocumentSettings(host,"photoshopAIDiffusionBindings","保存区域与控制层设置",decodeBindings),(present,linked)=>generation.setRegions(present,linked),closeSettings,
+  (docId,layerId)=>canvasPreview.owns(docId,layerId));
 
 function option(menu: HTMLSelectElement, value: string, label: string) {
   const e = document.createElement("option");
@@ -122,7 +142,7 @@ function showLive(preset:Preset|undefined) {
   source.style.display = visible ? "none" : "block";
   el("history").style.display = visible ? "none" : "flex";
   el("progress").style.display = visible ? "none" : "block";
-  if (!visible) { liveProgress=""; return; }
+  if (!visible) return;
   for (const name of ["strengthRow","customInpaint","modeMenu","queueOptions","preview","result"])
     el(name).style.display="none";
   const play=el<HTMLButtonElement>("livePlay");
@@ -154,47 +174,83 @@ function showLive(preset:Preset|undefined) {
   const img=el<HTMLImageElement>("liveImage");
   if (result && img.getAttribute("data-job")!==result.id) { img.src=result.preview; img.setAttribute("data-job",result.id); }
   img.style.display=result?"block":"none";
-  el("liveProgress").textContent=live.active ? liveProgress : "";
 }
 
 function liveSignature() {
   if (!inLive() || !liveDocument || documentId!==liveDocument || !host.app.documents.length) return undefined;
   const doc=host.app.activeDocument;
   if (doc.id!==liveDocument || !presets.some(s=>s.id===style.value)) return undefined;
-  return JSON.stringify([doc.id,doc.width,doc.height,doc.activeHistoryState?.id ?? Math.floor(Date.now()/1000),
-    doc.activeLayers[0]?.id,documentRevision,style.value,liveStrengths.get(doc.id) ?? 30,queue.liveSeed(doc.id),
+  return JSON.stringify([doc.id,doc.width,doc.height,doc.activeHistoryState?.id,
+    doc.activeLayers[0]?.id,inputRevision,style.value,liveStrengths.get(doc.id) ?? 30,queue.liveSeed(doc.id),
     generation.editing(presets.find(p=>p.id===style.value)),el<HTMLTextAreaElement>("positive").value,
     el<HTMLTextAreaElement>("negative").value,conditioning.liveState()]);
 }
 
-async function generateLive(packet:Awaited<ReturnType<typeof buildPacket>>,current:()=>boolean) {
-  const valid=()=>current() && host.app.documents.length>0 && host.app.activeDocument.id===packet.frame.id && inLive();
-  if (!valid()) return;
-  const reply=await (await api("/jobs","POST",packet.body.buffer)).json();
-  style.used(packet.styleId);
-  const path="/jobs/"+reply.id;
-  let retained=false, finished=false;
-  try {
-    for (;;) {
-      const state=await (await api(path)).json();
-      if (state.state==="error" || state.state==="cancelled") {
-        finished=true; throw new Error(state.error || tr("任务已取消","Job cancelled"));
-      }
-      if (state.state==="done") { finished=true; break; }
-      if (valid()) {
-        liveProgress=Math.round(state.progress*100)+"%";
-        el("liveProgress").textContent=liveProgress;
-      }
-      await delay(100);
+function showLiveProgress(message="", progress?:number) {
+  el("liveStatus").style.display=message ? "flex" : "none";
+  el("liveProgress").textContent=message;
+  el("liveProgressBar").style.display=progress===undefined ? "none" : "block";
+  el("liveProgressBar").setAttribute("aria-valuenow",String(progress ?? 0));
+  el("liveProgressFill").style.width=(progress ?? 0)+"%";
+}
+
+type JobState = {state:string;progress:number;error?:string;workflow?:GraphOutput;metadata?:JobMetadata;timestamp?:number};
+
+async function waitLiveJob(id:string, frame:LiveFrame, update:(status:JobState)=>void) {
+  const path="/jobs/"+id;
+  const poll=async()=>{
+    while (frame.current()) {
+      const status:JobState=await (await api(path)).json();
+      if (["done","error","cancelled"].includes(status.state)) return status;
+      if (frame.current()) update(status);
+      await delay(250);
     }
+  };
+  let terminal:JobState|void=undefined;
+  try {
+    terminal=await Promise.race([poll(),frame.stopped]);
+    if (terminal && terminal.state!=="done") throw new Error(terminal.error || tr("任务已取消","Job cancelled"));
+    return terminal;
+  } finally {
+    if (!terminal) {
+      try {
+        const reply=await (await api(path+"/cancel","POST")).json();
+        if (!reply.cancelled) {
+          const state:JobState=await (await api(path)).json();
+          if (!["done","error","cancelled"].includes(state.state)) throw new Error(tr("ComfyUI 未确认取消当前帧","ComfyUI did not confirm cancellation of this frame"));
+        }
+      } catch (error) {
+        say(tr("停止实时任务失败","Failed to stop live job")+" · "+String(error));
+        throw error;
+      }
+    }
+    if (terminal?.state!=="done") await releaseLive(id);
+  }
+}
+
+async function generateLive(packet:Awaited<ReturnType<typeof buildPacket>>,frame:LiveFrame) {
+  const valid=()=>frame.current() && host.app.documents.length>0 && host.app.activeDocument.id===packet.frame.id && inLive();
+  if (!valid()) return;
+  showLiveProgress(tr("正在提交实时预览", "Submitting live preview"));
+  const reply=await (await api("/jobs","POST",packet.body.buffer)).json();
+  const path="/jobs/"+reply.id;
+  let retained=false;
+  const terminal=await waitLiveJob(reply.id,frame,state=>{
     if (!valid()) return;
-    const data=new Uint8Array(await (await api(path+"/live-preview")).arrayBuffer());
-    let binary="";
-    for (let i=0;i<data.length;i+=8192) binary+=String.fromCharCode(...data.subarray(i,i+8192));
+    const progress=Math.round(state.progress*100);
+    if (state.state==="running") showLiveProgress(tr("正在生成", "Generating")+" · "+progress+"%",progress);
+    else showLiveProgress(tr("正在排队", "Queued"));
+  });
+  if (!terminal) return;
+  try {
+    if (!valid()) return;
+    style.used(packet.styleId);
+    showLiveProgress(tr("正在载入预览", "Loading preview"),100);
+    const preview=pngUrl(await (await api(path+"/live-preview")).arrayBuffer());
     if (!valid()) return;
     const previous=liveResults.get(packet.frame.id);
-    liveResults.set(packet.frame.id,{id:reply.id,frame:packet.frame,preview:"data:image/png;base64,"+btoa(binary)});
-    retained=true; liveProgress=""; controls();
+    liveResults.set(packet.frame.id,{id:reply.id,frame:packet.frame,preview});
+    retained=true; showLiveProgress(); controls();
     try {
       if (recording && recording.document===packet.frame.id) {
         const take = recording, f = packet.frame;
@@ -210,11 +266,11 @@ async function generateLive(packet:Awaited<ReturnType<typeof buildPacket>>,curre
       }
     } finally { if (previous) await releaseLive(previous.id); }
   } finally {
-    if (finished && !retained) await releaseLive(reply.id);
+    if (!retained) await releaseLive(reply.id);
   }
 }
 async function releaseLive(id:string) {
-  const response=await fetch("http://127.0.0.1:7823/jobs/"+id,{method:"DELETE",headers:{"X-Photoshop-AI":"1"}});
+  const response=await fetch(bridgeOrigin+"/jobs/"+id,{method:"DELETE",headers:{"X-Photoshop-AI":"1"}});
   if (!response.ok && response.status!==404) throw new Error(await response.text());
 }
 async function applyLive(newLayer:boolean) {
@@ -273,14 +329,14 @@ el("liveRecord").addEventListener("click",async()=>{
     if (!host.app.documents.length || host.app.activeDocument.id!==doc.id || doc.path!==path || !inLive() || generate.disabled) return;
     recording={document:doc.id,path,width:doc.width,height:doc.height,exchange:root,
       prompt:el<HTMLTextAreaElement>("positive").value,frames:[]};
-    liveDocument=doc.id; liveProgress=""; say(""); live.start();
+    liveDocument=doc.id; say(""); live.start();
   } catch (error) { say(String(error)); }
   finally { startingRecord=false; controls(); }
 });
 el("livePlay").addEventListener("click",()=>{
   if (live.active) { live.stop(); return; }
   if (!documentId || generate.disabled || !inLive()) return;
-  liveDocument=documentId; liveProgress=""; say(""); live.start();
+  liveDocument=documentId; say(""); live.start();
 });
 el("liveEdit").addEventListener("click",()=>generation.toggleEdit());
 el("liveApply").addEventListener("click",()=>run(()=>applyLive(false)));
@@ -294,14 +350,16 @@ const drawLiveSlider=bindStrengthSlider("liveStrength","liveHandle","liveFill",(
   if (documentId) liveStrengths.set(documentId,snapStrength(value)||value);
   controls();
 });
-function setStrength(value:number){
+function setStrength(value:number,persist=true){
   strength.value=value;
-  generation.setSampling({strength:value});
+  generation.setSampling({strength:value},persist);
 }
 const drawStrength=bindStrengthSlider("strength","strengthHandle","strengthFill",()=>Number(strength.value),value=>{
-  setStrength(snapStrength(value,false)||value);
+  const next=snapStrength(value,false)||value;
+  if(next===strength.value)return;
+  setStrength(next,false);
   controls();
-});
+},()=>generation.save());
 for (const [field,up,down] of [["livePercent","strengthUp","strengthDown"],["liveSeed","seedUp","seedDown"],
     ["strengthNumber","generateStrengthUp","generateStrengthDown"]] as const) {
   const input=el<HTMLInputElement>(field), percent=field!=="liveSeed", normal=field==="strengthNumber";
@@ -333,19 +391,27 @@ for (const [field,up,down] of [["livePercent","strengthUp","strengthDown"],["liv
   });
 }
 el("liveRandom").addEventListener("click",()=>{ if (documentId) { queue.liveSeed(documentId,Math.floor(Math.random()*2**32)); controls(); } });
+function resultControls() {
+  const item=pending?.frame.id===documentId?pending:undefined;
+  el("result").style.display=item?"flex":"none";
+  el<HTMLButtonElement>("apply").disabled=busy || item?.state!=="done";
+  el<HTMLButtonElement>("discard").disabled=busy;
+  el<HTMLButtonElement>("apply").textContent=item?.upscale?tr("打开为新文档","Open as New Document"):tr("应用","Apply");
+  el("discard").textContent=tr("丢弃图像","Discard Image");
+}
 function controls() {
-  document.body.setAttribute("data-workspace",el<HTMLButtonElement>("workspace").value || "generation");
+  const workspace=el<HTMLButtonElement>("workspace").value || "generation";
+  if (workspace!=="generation" && document.body.getAttribute("data-workspace")==="generation")
+    void hideCanvasPreview();
+  document.body.setAttribute("data-workspace",workspace);
   const preset = presets.find(s => s.id === style.value);
   const upscale = inUpscale();
   const canUpscale = updateUpscale(preset, tr, documentWidth, documentHeight);
   queue.refresh(documentId,lang.value,!upscale && !inAnimation(),[...outstanding.values()]);
   generate.disabled = busy || link !== "catalog" || (upscale ? !canUpscale : !preset) || !documentId || !!documentError;
   connect.disabled = busy;
-  el("result").style.display = pending?.frame.id === documentId && pending ? "flex" : "none";
-  el<HTMLButtonElement>("apply").disabled = busy || pending?.state !== "done";
-  el<HTMLButtonElement>("discard").disabled = busy;
-  el<HTMLButtonElement>("apply").textContent = pending?.upscale ? tr("打开为新文档", "Open as New Document") : tr("应用", "Apply");
-  el("discard").textContent = tr("丢弃图像", "Discard Image");
+  serverUrl.disabled = busy;
+  resultControls();
   generation.refresh(documentId,preset,presets,selectionMode,Number(strength.value)<100,upscale,conditioning.contextLayers(),lang.value);
   conditioning.setDocument(documentId,!upscale && generation.editing(preset));
   const effective = !upscale && generation.editing(preset) ? presets.find(p=>p.id===preset?.edit_style) || preset : preset;
@@ -358,13 +424,17 @@ function controls() {
   animation.refresh(documentId,animationRevision,readTargetPreview);
   const sampling=inLive() || (inAnimation() && animation.fast) ? effective?.live_sampling : effective;
   el("sampling").textContent = sampling ? [sampling.sampler, sampling.scheduler, sampling.steps + tr(" 步", " steps"), "CFG " + sampling.cfg].join(" · ") : "";
-  const unknown = tr("待检查", "unchecked");
-  const available = tr("已连接", "connected");
-  const offline = tr("不可用", "unavailable");
-  const bridgeState = link === "untried" ? unknown : link === "offline" ? offline : available;
-  const comfyState = link === "catalog" ? available : link === "comfyError" ? offline : unknown;
-  el("connection").textContent = "Bridge: " + bridgeState + " · ComfyUI: " + comfyState +
-    (link === "catalog" ? "\n" + modelCount + tr(" 个模型", " models") + " · " + loraCount + " LoRA · " + presets.length + tr(" 个风格", " styles") : "");
+  const connectionLabel = bridgeStarting ? tr("正在启动本地中转服务…", "Starting the local bridge…")
+    : link === "catalog" ? tr("已连接", "Connected")
+    : link === "comfyError" || link === "offline" ? tr("错误", "Error")
+    : busy ? tr("正在连接", "Connecting") : tr("已断开连接", "Disconnected");
+  el("performanceProfile").textContent = performanceProfile ?
+    tr("最大像素数","Maximum Pixels") + " " + performanceProfile.maxPixels + " MP · " +
+    tr("分块 VAE", "Tiled VAE") + " " + (performanceProfile.tiledVae ? tr("开启","Enabled") : tr("关闭","Disabled")) : "";
+  connect.textContent = bridgeStarting ? tr("正在启动…", "Starting…") : tr("连接", "Connect");
+  el("connection").textContent = connectionLabel +
+    (link === "catalog" ? " · " + comfyUrl + (connectionCheckedAt ? " · " + connectionCheckedAt : "") +
+     "\n" + modelCount + tr(" 个模型", " models") + " · " + loraCount + " LoRA · " + presets.length + tr(" 个风格", " styles") : "");
   el("documentState").textContent = documentError || (!documentId ? tr("请打开 Photoshop 文档", "Open a Photoshop document") :
     link === "catalog" && style.value && !preset ? tr("所选风格的模型不可用", "Style checkpoint is unavailable") : "");
   showLive(preset);
@@ -374,7 +444,8 @@ function controls() {
     }
   } else generate.title="";
   graph.update(documentId,link==="catalog" && canGraph,comfyUrl,presets,
-    inGraph() && documentId && host.app.documents.length ? animationLayers(host.app.activeDocument.layers).map(e=>({id:e.layer.id,name:e.layer.name})):[],
+    inGraph() && documentId && host.app.documents.length ? animationLayers(host.app.activeDocument.layers)
+      .filter(e=>!canvasPreview.owns(documentId!,e.layer.id)).map(e=>({id:e.layer.id,name:e.layer.name})):[],
     lang.value,graphLive.active,graphResults.has(documentId!));
   if(graphLive.active && (!inGraph() || graph.mode!=="live" || documentId!==graphLiveDoc || !graph.valid))graphLive.stop();
   if(inGraph()){
@@ -406,9 +477,7 @@ async function readTargetPreview(id:number,layerId:number,path:number[],group:bo
     const bytes=await readLayerPng(host,frame,layerId,path,frame.area);
     return bytes.buffer as ArrayBuffer;
   }
-  const data=await imagingAPI(host).getPixels({documentID:frame.id,layerID:layerId,sourceBounds:frame.area,
-    colorSpace:"RGB",colorProfile:"sRGB IEC61966-2.1",componentSize:8,applyAlpha:false});
-  const {pixels,components}=await unpackPixels(data,frame.area,false);
+  const {pixels,components}=await readHostPixels(host,frame,frame.area,layerId);
   return (await api("/animation/preview?w="+frame.width+"&h="+frame.height+"&c="+components,"POST",
     pixels.buffer.slice(pixels.byteOffset,pixels.byteOffset+pixels.byteLength) as ArrayBuffer)).arrayBuffer();
 }
@@ -430,13 +499,30 @@ function labels() {
   source.innerHTML = "";
   option(source, "canvas", tr("合成画布", "Canvas")); option(source, "layer", tr("当前图层", "Active Layer"));
   source.setAttribute("value", selected || "canvas");
-  el("connect").textContent = tr("连接", "Connect");
+  el("connectionTabText").textContent = tr("连接", "Connection");
+  el("serverConfiguration").textContent = tr("服务器配置", "Server Configuration");
+  el("serverMode").textContent = tr("自建服务", "Custom Server");
+  el("serverUrlLabel").textContent = tr("服务器网址", "Server URL");
+  el("serverUrlHint").textContent = tr("用于连接到正在运行的 ComfyUI 服务器的网址。默认是 127.0.0.1:8188（本地）",
+    "URL used to connect to a running ComfyUI server. Default is 127.0.0.1:8188 (local).");
   el("settingsToggle").title = el("workspaceSettings").textContent = tr("设置","Settings");
   el("settingsToggle").setAttribute("aria-label",el("settingsToggle").title);
   el("queueToggle").setAttribute("aria-label",tr("任务队列","Job Queue"));
   el("addControl").setAttribute("aria-label",tr("添加控制层","Add Control Layer"));
   el("addRegion").setAttribute("aria-label",tr("添加区域","Add Region"));
-  el("editStyles").textContent = tr("风格预设","Style Presets");
+  for (const [id,zh,en] of [
+    ["editStylesText","风格","Styles"], ["diffusionTabText","扩散","Diffusion"], ["interfaceTabText","界面","Interface"],
+    ["performanceTabText","性能","Performance"], ["pluginTabText","插件","Plugin"], ["styleHeading","风格预设","Style Presets"],
+    ["diffusionHeading","扩散设置","Diffusion Settings"], ["interfaceHeading","界面设置","Interface Settings"],
+    ["performanceHeading","性能设置","Performance Settings"], ["pluginHeading","插件","Plugin"],
+    ["sourceLabel","图像来源","Image Source"], ["languageLabel","界面语言","Language"],
+    ["samplingLabel","当前风格的采样参数","Current Style Sampling"],
+    ["settingsRestoreText","恢复默认设置","Restore Defaults"], ["settingsOkText","确定","Ok"],
+    ["showConnectionSettings","设置","Settings"],
+  ]) el(id!).textContent = tr(zh!,en!);
+  for (const id of ["connectionTab","editStyles","diffusionTab","interfaceTab","performanceTab","pluginTab","settingsRestore","settingsOk"])
+    el(id).setAttribute("aria-label",el(id+"Text").textContent || "");
+  el("version").textContent = tr("插件版本","Plugin version") + " " + require("./manifest.json").version;
   el("negativeLabel").textContent = tr("负面提示词","Negative Prompt");
   el<HTMLTextAreaElement>("positive").placeholder = tr("描述你想看到的内容，也可留空。", "Describe the content you want to see, or leave empty.");
   el<HTMLTextAreaElement>("negative").placeholder = tr("描述你想避免的内容。", "Describe content you want to avoid.");
@@ -446,15 +532,21 @@ function labels() {
   }
   controls();
 }
+class BridgeResponseError extends Error {}
+
 async function api(path: string, method = "GET", body?: ArrayBuffer | string) {
-  const r = await fetch("http://127.0.0.1:7823" + path, { method, headers: {
-    "X-Photoshop-AI": "1", "Content-Type": typeof body === "string" ? "application/json" : "application/octet-stream"
-  }, body });
+  const headers:Record<string,string> = {"X-Photoshop-AI":"1"};
+  const init:RequestInit = {method,headers};
+  if (body !== undefined) {
+    headers["Content-Type"] = typeof body === "string" ? "application/json" : "application/octet-stream";
+    init.body = body;
+  }
+  const r = await fetch(bridgeOrigin + path, init);
   if (!r.ok) {
     const text = await r.text();
     let msg = text;
     try { msg = JSON.parse(text).error || text; } catch { /* HTTP text response */ }
-    throw new Error(msg);
+    throw new BridgeResponseError("HTTP " + r.status + (msg ? " · " + msg : ""));
   }
   return r;
 }
@@ -464,15 +556,35 @@ async function run(fn: () => Promise<void>) {
   try { await fn(); } catch (e) { say(e instanceof Error ? e.message : String(e)); }
   finally { busy = false; controls(); }
 }
+function hideCanvasPreview() {
+  return canvasPreview.clear().catch(error=>say(String(error)));
+}
+function showCanvasPreview(item: ResultItem) {
+  if (!nativePixels || item.upscale || item.graph || item.bindControl ||
+      item.frame.id!==documentId || document.body.getAttribute("data-workspace")!=="generation") {
+    void hideCanvasPreview();
+    return;
+  }
+  const name=tr("[预览]", "[Preview]")+" "+(item.title || item.name).slice(0,77);
+  void canvasPreview.show(item.frame,name,async()=>new Uint8Array(await resultBytes(item,"pixels")))
+    .catch(error=>say(String(error)));
+}
+function setResult(item?:ResultItem) {
+  pending = item;
+  const preview = el<HTMLImageElement>("preview");
+  preview.style.display = item ? "block" : "none";
+  if (item) preview.src = item.preview;
+  else preview.removeAttribute("src");
+}
 function clearResult() {
-  pending = undefined;
-  const preview = el<HTMLImageElement>("preview"); preview.style.display = "none"; preview.removeAttribute("src");
+  setResult();
+  void hideCanvasPreview();
 }
 const historyView=new HistoryView<ResultItem>(el("history"),el("historyMenu"),s=>tr(s,s),item=>{
-  if(!item)clearResult();else{
-    pending=item;const image=el<HTMLImageElement>("preview");image.src=item.preview;image.style.display="block";
-  }
-  controls();
+  setResult(item);
+  if (item) showCanvasPreview(item);
+  else void hideCanvasPreview();
+  resultControls();
 },items=>void run(async()=>{try{for(const item of items)await applyHistoryItem(item);}finally{renderHistory();}}),
 (op,items,confirm)=>void run(async()=>{
   const item=items[0];if(!item || item.frame.id!==documentId)return;
@@ -520,7 +632,9 @@ async function saveHistoryImages(items:ResultItem[]){
   const directory=await chooseHistoryFolder(path.slice(0,slash));if(!directory)return;
   if(sourcePath()!==path || host.app.activeDocument.id!==id)throw Error("源文档已切换");
   if(!nativePixels)await chooseExchange(exchange);
-  const frame=nativePixels?await capture(host,true,false,undefined,true):await capturePng(host,true,false,true);
+  const frame=await canvasPreview.withoutPreview(()=>nativePixels
+    ? capture(host,true,false,undefined,true)
+    : capturePng(host,true,false,true));
   if(frame.id!==id || !frame.pixels)throw Error("无法读取当前画布");
   const names=new Set((await directory.getEntries()).map(e=>e.name.toLowerCase()));
   const pad=(n:number)=>String(n).padStart(2,"0");
@@ -542,6 +656,7 @@ function renderHistory() {
   historyView.show(history.filter(item=>item.frame.id===documentId),pending?.frame.id===documentId?pending:undefined);
 }
 let documentRevision = 0;
+let inputRevision = 0;
 let animationRevision="";
 let refreshTimer: ReturnType<typeof setTimeout>;
 function scheduleDocumentRefresh() {
@@ -565,6 +680,7 @@ function scheduleDocumentRefresh() {
     } catch (e) { error = String(e); }
     if (revision !== documentRevision) return;
     const changedDocument=documentId!==id;
+    if (changedDocument && pending && pending.frame.id!==id) clearResult();
     documentId = id; selectionMode = selection; documentError = error;
     animationRevision=timeKey;
     documentWidth = width; documentHeight = height;
@@ -584,6 +700,7 @@ function scheduleDocumentRefresh() {
       renderHistory();
       if(id!==undefined){
         try{
+          if (nativePixels) await canvasPreview.recover(id);
           const restored=await historyDocuments.read(id);
           if(documentId!==id)return;
           for(const row of restored)if(!history.some(item=>item.frame.id===id && item.id===row.id && item.graph?.index===row.graph?.index))history.push(row);
@@ -632,6 +749,15 @@ async function storeResults(items:ResultItem[]){
   for(const item of items)storing.set(item,writing);
   try{await writing;}finally{for(const item of items)storing.delete(item);}
 }
+async function encodeArchive(buffer:ArrayBuffer){
+  // Each piece ends on a base64 triplet. Yield between large chunks so a preview click can run.
+  const chunk=192*1024, parts:string[]=[];
+  for(let offset=0;offset<buffer.byteLength;offset+=chunk){
+    if(offset)await delay(0);
+    parts.push(encodeImage(buffer.slice(offset,offset+chunk)));
+  }
+  return parts.join("");
+}
 async function archiveResults(items:ResultItem[]){
   const item=items[0];
   if(!item || item.upscale || item.bindControl)return;
@@ -639,7 +765,7 @@ async function archiveResults(items:ResultItem[]){
   const count=item.graph?.output.images.length ?? 1;
   for(let i=0;i<count;i++){
     const response=await api("/jobs/"+item.id+"/archive"+(item.graph?"?index="+i:""));
-    images[String(i)]=encodeImage(await response.arrayBuffer());
+    images[String(i)]=await encodeArchive(await response.arrayBuffer());
   }
   await historyDocuments.add(items,images,storageLimit);
 }
@@ -654,13 +780,13 @@ async function resultBytes(item:ResultItem,output:string,query="",canvas?:ArrayB
 }
 async function observe(item:ResultItem) {
   await awaitJob(item);
-  const img = el<HTMLImageElement>("preview");
   item.preview = pngUrl(await (await api("/jobs/"+item.id+"/preview")).arrayBuffer());
   outstanding.delete(item.id);
   history.push(item);
   if (item.frame.id === documentId) {
-    pending = item;
-    img.src = item.preview; img.style.display = "block";
+    setResult(item);
+    showCanvasPreview(item);
+    resultControls();
     say("");
   }
   renderHistory();
@@ -684,7 +810,64 @@ async function syncHistory() {
   renderHistory();
 }
 
-function connectPanel(preferred?: string) { return run(async () => {
+function comfyAddress(value: string) {
+  const match = /^(?:http:\/\/)?(?:127\.0\.0\.1|localhost):([0-9]{1,5})\/?$/i.exec(value.trim());
+  const port = Number(match?.[1]);
+  if (!match || port < 1 || port > 65535 || port === 7823)
+    throw new Error(tr("请输入本机 ComfyUI 的网址，例如 127.0.0.1:8188", "Enter a local ComfyUI URL, e.g. 127.0.0.1:8188"));
+  return "127.0.0.1:" + port;
+}
+
+function missingBridge(error: unknown) {
+  return !(error instanceof BridgeResponseError) && !/Manifest entry not found|Permission denied/i.test(String(error));
+}
+
+async function probeBridge() {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([api("/health"), new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(tr("中转服务请求超时", "Bridge request timed out"))), 2500);
+    })]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+async function readyBridge(manual: boolean) {
+  try { return await probeBridge(); }
+  catch (error) {
+    const shell = require("uxp").shell;
+    if (!manual || !missingBridge(error) || !shell?.openPath) throw error;
+    const launcher = require("./bridge-launcher.json").path;
+    if (!launcher) throw error;
+    bridgeStarting = true;
+    connectionNotice("");
+    controls();
+    say(tr("正在启动本地中转服务…", "Starting the local bridge…"));
+    try {
+      const detail = await shell.openPath(launcher, tr("启动本项目的本地中转服务，启动后继续连接 ComfyUI。",
+        "Start this project's local bridge and continue connecting to ComfyUI."));
+      if (detail) throw new Error(tr("中转服务未能启动", "Could not launch the bridge") + " · " + detail);
+      const deadline = Date.now() + 25000;
+      do {
+        await delay(350);
+        try { return await probeBridge(); }
+        catch (probeError) { if (!missingBridge(probeError)) throw probeError; }
+      } while (Date.now() < deadline);
+      throw new Error(tr("中转服务未在 25 秒内就绪，请查看启动窗口。", "The bridge did not become ready within 25 seconds. Check the launcher window."));
+    } finally { bridgeStarting = false; }
+  }
+}
+
+function connectPanel(preferred?: string, manual = false) { return run(async () => {
+  const error = el("connectionError");
+  error.textContent = "";
+  let requested = savedServerUrl;
+  if (manual) {
+    try { requested = comfyAddress(serverUrl.value); }
+    catch (e) { error.textContent = (e as Error).message; return; }
+  }
+  connectionCheckedAt = "";
   const origin = documentId;
   const old = preferred || style.value;
   presets = [];
@@ -692,53 +875,165 @@ function connectPanel(preferred?: string) { return run(async () => {
   labels();
   say(tr("正在连接本地 Bridge…", "Connecting to local Bridge…"));
   try {
-    const health = await (await api("/health")).json();
+    const health = await (await readyBridge(manual)).json();
     exchange = health.exchange;
+    if (!manual && !savedServerUrl && health.comfy) serverUrl.value = health.comfy.replace(/^http:\/\//, "");
     if(Number.isFinite(health.history_storage) && health.history_storage>=0)storageLimit=health.history_storage*1024**2;
   } catch (e) {
     link = "offline";
-    el("preferences").style.display = "block";
-    throw new Error(tr("无法连接 Bridge。请在项目目录启动 .venv\\Scripts\\python.exe -m bridge.server。", "Bridge unavailable. Start .venv\\Scripts\\python.exe -m bridge.server in the project directory.") + " " + String(e));
+    const reason = (e as Error).message || String(e);
+    const hint = reason.includes("Manifest entry not found")
+      ? tr("Photoshop 拒绝了插件访问本地中转服务。请确认当前安装包的网络权限。", "Photoshop denied access to the local bridge. Check the installed plugin's network permissions.")
+      : tr("无法访问本地中转服务。", "The local bridge is unavailable.");
+    error.textContent = hint + "\n" + reason;
+    connectionNotice(hint);
+    say("");
+    return;
   }
   link = "bridge"; controls();
   say(tr("正在检查 ComfyUI 节点、模型和风格…", "Checking ComfyUI nodes, models and styles…"));
   let data: {styles: Preset[]; models: string[]; loras: string[]; upscalers: string[];
-    recording?:boolean; animation_sampling?:boolean; custom_workflows?:boolean; multi_layer_regions?:boolean; generation_region?:boolean; comfy:string; recentStyles:string[]; recentStylesCount:number; initialStyle:PickerStyle};
+    promptLines?:number; promptLinesLive?:number; defaultUpscaler?:string;
+    performance?:{maxPixels:number; tiledVae:boolean};
+    recording?:boolean; large_canvas?:boolean; animation_sampling?:boolean; custom_workflows?:boolean; multi_layer_regions?:boolean; generation_region?:boolean; comfy:string; recentStyles:string[]; recentStylesCount:number; initialStyle:PickerStyle};
   try {
-    data = await (await api("/connect", "POST")).json();
+    data = await (await api("/connect", "POST",
+      requested ? JSON.stringify({server_url: requested}) : undefined)).json();
+    if (requested && data.comfy !== "http://" + requested)
+      throw new Error(tr("中转服务未使用填写的网址。请启动项目的新版中转服务。", "The bridge did not use this URL. Start the updated project bridge."));
     if (!("live" in data) || !("generation_modes" in data) || !data.initialStyle?.id || !Array.isArray(data.recentStyles) || !Array.isArray(data.upscalers)
         || !data.styles.every(s => s.controls?.reference && s.icon))
       throw new Error(tr("请重启项目的新版 Bridge", "Restart the updated project Bridge"));
   } catch (e) {
     link = "comfyError";
-    el("preferences").style.display = "block";
-    throw e;
+    error.textContent = (requested || serverUrl.value) + "\n" + ((e as Error).message || String(e));
+    connectionNotice(tr("连接失败","Connection failed"));
+    say("");
+    return;
   }
+  if (manual) {
+    connectionCheckedAt = new Date().toLocaleTimeString();
+    serverUrl.value = savedServerUrl = requested;
+    try { localStorage.setItem(serverUrlKey, savedServerUrl); } catch { /* Keep the address for this session. */ }
+  }
+  connectionNotice("");
+  canLargeCanvas=data.large_canvas===true;
   canGenerateRegion=data.generation_region===true;
   canUseRegionLinks=data.multi_layer_regions===true;
   canGraph=data.custom_workflows===true;comfyUrl=data.comfy;
   canRecord = data.recording === true;
   canAnimate = data.animation_sampling === true;
   link = "catalog"; presets = data.styles; modelCount = data.models.length; loraCount = data.loras.length;
-  loadUpscalers(data.upscalers, tr);
+  performanceProfile=data.performance;
+  defaultPromptLines=data.promptLines;
+  defaultLivePromptLines=data.promptLinesLive;
+  refreshPromptLines();
+  loadUpscalers(data.upscalers, tr, data.defaultUpscaler);
   style.load(presets,data.recentStyles,data.recentStylesCount,data.initialStyle,origin === documentId ? old : undefined);
   labels();
   await syncHistory();
   for (const item of outstanding.values()) watch(item);
   say(presets.length ? "" : tr("当前模型没有匹配的风格", "No style matches the installed models"));
 }); }
-connect.addEventListener("click", () => connectPanel());
+connect.addEventListener("click", () => connectPanel(undefined, true));
+serverUrl.addEventListener("keydown", event => {
+  if (event.key === "Enter") void connectPanel(undefined, true);
+});
+function connectionNotice(message:string) {
+  el("connectionNoticeText").textContent = message;
+  el("connectionNotice").style.display = message ? "flex" : "none";
+}
+
+const settings = el<HTMLDialogElement & {uxpShowModal?(options:object):Promise<string>}>("settingsDialog");
+const pages = [
+  ["connectionTab","connectionSettings"], ["editStyles","styleSettings"], ["diffusionTab","diffusionSettings"],
+  ["interfaceTab","interfaceSettings"], ["performanceTab","performanceSettings"], ["pluginTab","pluginSettings"],
+] as const;
+const styleSettings = bindStyleEditor(el("styleEditor"), api, tr, () => style.value, connectPanel);
+let settingsSession:Promise<unknown>|undefined;
+let styleSettingsLoaded = false;
+let confirmingSettings = false;
+type SettingsPage = typeof pages[number][1];
+let activeSettingsPage:SettingsPage = "connectionSettings";
+
+function showSettingsPage(page:SettingsPage) {
+  activeSettingsPage = page;
+  for (const [button,id] of pages) {
+    el(id).style.display = id === page ? "block" : "none";
+    el(button).setAttribute("aria-current",String(id === page));
+  }
+  el("settingsScroll").scrollTop = 0;
+  if (page === "styleSettings" && !styleSettingsLoaded) {
+    styleSettingsLoaded = true;
+    void styleSettings.load().then(loaded=>{ if (!loaded) styleSettingsLoaded = false; });
+  }
+}
+
+function openSettings(page:SettingsPage = activeSettingsPage) {
+  if (settingsSession) return;
+  if (settings.parentElement !== document.body) document.body.appendChild(settings);
+  styleSettingsLoaded = false;
+  showSettingsPage(page);
+  if (settings.uxpShowModal) {
+    settingsSession = settings.uxpShowModal({
+      title:tr("配置图像扩散","Configure Image Diffusion"), resize:"both", size:{width:1050,height:660},
+      minSize:{width:720,height:450}
+    }).catch(error => {
+      if (error?.code !== "cancel") console.warn("Settings dialog",error);
+    }).finally(() => { settingsSession = undefined; });
+  } else if (settings.showModal) {
+    settingsSession = new Promise<void>(resolve => settings.addEventListener("close",() => resolve(),{once:true}))
+      .finally(() => { settingsSession = undefined; });
+    settings.showModal();
+  }
+}
+
+async function closeSettings() {
+  if (!settingsSession) return;
+  settings.close();
+  await settingsSession;
+}
+
+for (const [button,page] of pages) el(button).addEventListener("click",()=>showSettingsPage(page));
+for (const id of ["settingsToggle","graphSettings"]) el(id).addEventListener("click",()=>openSettings());
+el("showConnectionSettings").addEventListener("click",()=>openSettings("connectionSettings"));
 el("workspaceSettings").addEventListener("click", () => {
-  el("workspaceMenu").style.display = "none"; el("preferences").style.display = "block";
+  el("workspaceMenu").style.display = "none";
+  openSettings();
 });
-el("settingsToggle").addEventListener("click", () => {
-  const p = el("preferences"); p.style.display = p.style.display === "block" ? "none" : "block";
+el<HTMLButtonElement>("settingsOk").addEventListener("click",async()=>{
+  const session=settingsSession;
+  if (!session || confirmingSettings) return;
+  confirmingSettings=true;
+  const ok=el<HTMLButtonElement>("settingsOk");
+  ok.disabled=true;
+  try {
+    const saved=!styleSettingsLoaded || await styleSettings.save();
+    if (settingsSession!==session) return;
+    if (saved) await closeSettings();
+    else showSettingsPage("styleSettings");
+  } finally {
+    ok.disabled=false;
+    confirmingSettings=false;
+  }
 });
-bindPrompt(() => { if (!inLive() && !inUpscale() && !generate.disabled) void run(primary); },()=>generation.save());
-bindStyleEditor(el("editStyles"), el("styleEditor"), api, tr, () => style.value, connectPanel);
-bindUpscale(controls);
+el("settingsRestore").addEventListener("click",()=> {
+  serverUrl.value = defaultComfyAddress;
+  source.setAttribute("value","canvas");
+  lang.value = "zh";
+  saveInterfaceLanguage();
+  labels();
+});
+const applyDefaultPromptLines = bindPrompt(() => { if (!inLive() && !inUpscale() && !generate.disabled) void run(primary); },()=>generation.save());
+function refreshPromptLines() {
+  applyDefaultPromptLines(inLive() ? defaultLivePromptLines : defaultPromptLines);
+}
+bindUpscale(()=>{refreshPromptLines(); controls();});
 type Preprocessor = {mode:string; bind:(id:number)=>void; fromRegions?:boolean};
-async function buildPacket(preprocessor?:Preprocessor, replace = false, liveJob = false, anim?:FrameRequest) {
+function buildPacket(preprocessor?:Preprocessor, replace = false, liveJob = false, anim?:FrameRequest) {
+  return canvasPreview.withoutPreview(()=>capturePacket(preprocessor,replace,liveJob,anim));
+}
+async function capturePacket(preprocessor:Preprocessor|undefined, replace: boolean, liveJob: boolean, anim?:FrameRequest) {
   const upscale = !preprocessor && inUpscale() ? upscaleSettings() : undefined;
   const origin = documentId!;
   const queueSettings = queue.settings(origin, !upscale && !preprocessor, [...outstanding.values()]);
@@ -780,6 +1075,12 @@ async function buildPacket(preprocessor?:Preprocessor, replace = false, liveJob 
     return (await api("/context","POST",JSON.stringify({width:f.docWidth,height:f.docHeight,strength:amount,plan:true,
       mode:liveJob?"fill":"add_object",live:!!liveJob,sd15,region:true,mask:[left,top,w,h]}))).json() as Promise<Capture["area"]>;
   } : undefined;
+  const canvasPlan:CanvasPlan|undefined=normal?async f=>{
+    if (!canLargeCanvas) throw Error(tr("请重启项目的新版 Bridge","Restart the updated project Bridge"));
+    const request={full_canvas:true,width:f.docWidth,height:f.docHeight,strength:amount,style:styleId,editing,
+      resolution:queueSettings.resolution};
+    return (await api("/context","POST",JSON.stringify(request))).json();
+  }:undefined;
   const frame = nativePixels ? await capture(host, read && !isolated, layerOnly, async f => {
     const mode=options.mode==="automatic" ? (f.width>=f.docWidth || f.height>=f.docHeight?"expand":"fill") : options.mode;
     const layer=options.layer;
@@ -790,7 +1091,7 @@ async function buildPacket(preprocessor?:Preprocessor, replace = false, liveJob 
       inverse_bounds:mode==="replace_background" && amount===1?inverseBounds(f):undefined,
       mask:[f.area.left,f.area.top,f.width,f.height],strength:amount}));
     return await result.json() as MaskPlan;
-  }, wholeCanvas,regionContext) : await capturePng(host, read && !isolated, layerOnly, wholeCanvas,regionContext);
+  }, wholeCanvas,regionContext,canvasPlan) : await capturePng(host, read && !isolated, layerOnly, wholeCanvas,regionContext,canvasPlan);
   if (frame.id !== origin) throw new Error(tr("源文档已改变", "Source document changed"));
   if (isolated && anim?.source) {
     frame.pixels=await readLayerPng(host,frame,anim.source.id,anim.source.path,frame.area);
@@ -809,7 +1110,8 @@ async function buildPacket(preprocessor?:Preprocessor, replace = false, liveJob 
     throw Error(tr("请重启项目的新版 Bridge","Restart the updated project Bridge"));
   const attachments = useLayers ? await conditioning.capture(frame, nativePixels, fromRegions, wholeCanvas && !anim ? undefined : prompt,scope) : [];
   const mask = frame.mask ? [frame.area.left-context.left, frame.area.top-context.top, frame.width, frame.height] : undefined;
-  const metadata = { width: context.right-context.left, height: context.bottom-context.top,
+  const metadata = { width: frame.inputSize?.width ?? context.right-context.left,
+    height: frame.inputSize?.height ?? context.bottom-context.top,canvas:frame.inputSize?[frame.width,frame.height]:undefined,
     components: frame.components, encoding: frame.encoding, mask, mode, editing, animation_quality:anim?.quality, live:liveJob || undefined, live_region:liveRegion, generation_region:scope || undefined, custom:mode==='custom'?options.custom:undefined, selection_size:frame.selectionSize, style: styleId, prompt, upscale, ...queueSettings,
     preprocessor: fromRegions ? undefined : preprocessor?.mode, selection,
     negative, strength: amount, layers: attachments.map(a => a.meta) };
@@ -883,12 +1185,12 @@ async function buildGraphPacket() {
   if(spec.mode==="live")Object.assign(prefs,{seed:queue.liveSeed(id),batches:1,replace:[]});
   const prompt=el<HTMLTextAreaElement>("positive").value, negative=el<HTMLTextAreaElement>("negative").value;
   const settings={...prefs,style:style.value || "",strength:Number(strength.value)/100,prompt,negative};
-  const packet=await captureGraph(host,nativePixels,()=>chooseExchange(exchange),api,spec,def.parameters,!!def.selection,settings,
-    spec.source==="document"?def.graph:undefined);
+  const packet=await canvasPreview.withoutPreview(()=>captureGraph(host,nativePixels,()=>chooseExchange(exchange),
+    api,spec,def.parameters,!!def.selection,settings,spec.source==="document"?def.graph:undefined));
   if(!inGraph() || documentId!==id || JSON.stringify(graph.request)!==JSON.stringify(spec))throw Error("读取期间工作流或文档已改变");
   return {...packet,spec};
 }
-async function sendGraph(packet:Awaited<ReturnType<typeof buildGraphPacket>>,current?:()=>boolean) {
+async function sendGraph(packet:Awaited<ReturnType<typeof buildGraphPacket>>,liveFrame?:LiveFrame) {
   const receipt=await (await api("/jobs","POST",packet.body.buffer)).json() as {jobs:{id:string;seed:number|null}[]};
   const observeGraph=async(id:string,seed:number|null)=>{
     const {frame,spec}=packet, path="/jobs/"+id;
@@ -896,23 +1198,30 @@ async function sendGraph(packet:Awaited<ReturnType<typeof buildGraphPacket>>,cur
       tr("种子","Seed")+" "+seed].join(" · ")};
     observing.add(id);outstanding.set(id,item);
     try {
-      const output=(await awaitJob(item)).workflow;
+      const status=liveFrame ? await waitLiveJob(id,liveFrame,state=>{
+        item.state=state.state;
+        el("progress").setAttribute("value",String(Math.round(state.progress*100)));
+        say(state.state==="running" ? tr("正在生成", "Generating") : tr("正在排队", "Queued"));
+      }) : await awaitJob(item);
+      if (!status) return;
+      const output=status.workflow;
       if(!output)throw Error("服务未返回工作流结果");
-      if(current && !current()){await releaseLive(id);return;}
+      if(liveFrame && !liveFrame.current()){await releaseLive(id);return;}
       graph.output(frame.id,output.text);
       const result:ResultItem[]=[];
       for(const [index] of output.images.entries()){
         const preview=pngUrl(await (await api(path+"/preview?index="+index)).arrayBuffer());
         const [w,h]=output.images[index]!;
         result.push({...item,preview,name:output.name,title:output.name,thumbWidth:w,thumbHeight:h,graph:{output,index,mode:spec.mode}});
-        if(current || output.batch_mode==="layers")break;
+        if(liveFrame || output.batch_mode==="layers")break;
       }
-      if(current){
-        if(!current()){await releaseLive(id);return;}
+      if(liveFrame){
+        if(!liveFrame.current()){await releaseLive(id);return;}
         const previous=graphResults.get(frame.id);
         if(result[0])graphResults.set(frame.id,result[0]);else graphResults.delete(frame.id);
         if(previous)await releaseLive(previous.id);
         if(!result.length)await releaseLive(id);
+        say("");
       }else{
         history.push(...result);
         if(result[0] && documentId===frame.id){
@@ -925,7 +1234,7 @@ async function sendGraph(packet:Awaited<ReturnType<typeof buildGraphPacket>>,cur
     }finally{outstanding.delete(id);observing.delete(id);controls();}
   };
   const pendingJobs=receipt.jobs.map(j=>observeGraph(j.id,j.seed));
-  if(current)await Promise.all(pendingJobs);
+  if(liveFrame)await Promise.all(pendingJobs);
   else {for(const job of pendingJobs)void job.catch(e=>say(String(e)));say(tr("已加入队列","Queued")+" · "+receipt.jobs.length);}
 }
 async function applyGraphItem(item:ResultItem) {
@@ -951,6 +1260,7 @@ generate.addEventListener("click", event => run(() => primary(event.ctrlKey)));
 async function applyHistoryItem(selected?:ResultItem) {
   if (selected?.state !== "done" || selected.frame.id !== documentId) return;
   await storing.get(selected);
+  await canvasPreview.clear();
   if(selected.graph){await applyGraphItem(selected);selected.used=true;await historyDocuments.update(selected,false);return;}
   const target = selected.upscale;
   if (nativePixels) {
@@ -965,6 +1275,7 @@ async function applyHistoryItem(selected?:ResultItem) {
   }
   selected.used=true;
   await historyDocuments.update(selected,false);
+  if (pending===selected) clearResult();
   say(target ? tr("已打开放大文档", "Opened upscaled document") : tr("已写入新图层", "Applied to a new layer"));
 }
 el("apply").addEventListener("click",()=>run(async()=>{await applyHistoryItem(pending);renderHistory();}));
@@ -972,26 +1283,42 @@ async function discardHistoryItem(selected?:ResultItem){
   if (!selected || selected.frame.id !== documentId) return;
   await storing.get(selected);
   if (!selected.fromDocument && !history.some(item=>item!==selected && item.frame.id===selected.frame.id && item.id===selected.id)) {
-    const r = await fetch("http://127.0.0.1:7823/jobs/" + selected.id, {
+    const r = await fetch(bridgeOrigin + "/jobs/" + selected.id, {
       method: "DELETE", headers: { "X-Photoshop-AI": "1" }
     });
     if (!r.ok && r.status !== 404) throw new Error(await r.text());
   }
   await historyDocuments.update(selected,true);
   history = history.filter(item => item !== selected);
-  if (pending === selected) clearResult();
+  if (pending === selected) {
+    await canvasPreview.clear();
+    setResult();
+  }
   say("");
 }
 el("discard").addEventListener("click",()=>run(async()=>{await discardHistoryItem(pending);renderHistory();}));
-lang.setAttribute("value", "zh");
-lang.value = "zh";
-lang.addEventListener("change", labels);
-el("version").textContent = "Photoshop " + runtime.version + (nativePixels ? " · Imaging" : " · PNG");
+const languageKey = "krita.interfaceLanguage";
+function saveInterfaceLanguage() {
+  try { localStorage.setItem(languageKey,lang.value); } catch { /* Keep the language for this session. */ }
+}
+let language = "zh";
+try { if (localStorage.getItem(languageKey) === "en") language = "en"; } catch { /* Use the default. */ }
+lang.setAttribute("value", language);
+lang.value = language;
+lang.addEventListener("change", ()=>{saveInterfaceLanguage(); labels();});
+el("hostVersion").textContent = "Photoshop " + runtime.version + (nativePixels ? " · Imaging" : " · PNG");
 labels();
 scheduleDocumentRefresh();
 document.addEventListener("pointerenter", scheduleDocumentRefresh);
 if (host.action.addNotificationListener) {
-  Promise.resolve().then(() => host.action.addNotificationListener!(["select", "set", "make", "open", "close", "delete", "historyStateChanged"], scheduleDocumentRefresh))
+  Promise.resolve().then(() => host.action.addNotificationListener!(["select", "set", "make", "open", "close", "delete", "historyStateChanged"], ()=>{
+    inputRevision++;
+    scheduleDocumentRefresh();
+  }))
     .catch(error => console.warn("Photoshop AI Diffusion: document notifications", error));
 }
+async function hidePanel() {
+  await Promise.all([live.stop(),graphLive.stop(),hideCanvasPreview()]);
+}
+require("uxp").entrypoints?.setup({panels:{diffusion:{show:scheduleDocumentRefresh,hide:hidePanel,destroy:hidePanel}}});
 void connectPanel();

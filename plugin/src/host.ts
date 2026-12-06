@@ -1,3 +1,4 @@
+export type Size = { width: number; height: number };
 export type Bounds = { left: number; top: number; right: number; bottom: number };
 type PixelData = {
   width: number; height: number; components: number; componentSize: number;
@@ -13,6 +14,7 @@ type Imaging = {
 };
 export type Layer = { id: number; name: string; kind: string; bounds: Bounds; visible: boolean;
   move(relative:Layer, placement:string):void;
+  allLocked?: boolean;
   translate(horizontal:number, vertical:number):Promise<void>;
   layers?: Layer[]; delete(): Promise<void> };
 export type ModalContext = { isCancelled: boolean; hostControl: {
@@ -26,21 +28,56 @@ type Document = {
   createLayer(options: { name: string }): Promise<Layer>;
 };
 export type Host = {
-  app: { version: string; activeDocument: Document; documents: ArrayLike<{id:number}>;
+  app: { version: string; activeDocument: Document; documents: ArrayLike<Document>;
     createDocument(options: Options): Promise<Document & {closeWithoutSaving(): Promise<void>}> };
   constants: { DocumentFill: {TRANSPARENT: string}; NewDocumentMode: {RGB: string} };
   imaging?: Imaging; imaging_beta?: Imaging;
-  core: { executeAsModal<T>(fn: (context:ModalContext) => Promise<T>, options: { commandName: string }): Promise<T> };
+  core: { executeAsModal<T>(fn: (context:ModalContext) => Promise<T>, options: { commandName: string; interactive?: boolean }): Promise<T> };
   action: { batchPlay(actions: Options[], options: Options): Promise<Options[]>;
     addNotificationListener?(events: string[], handler: () => void): Promise<void> };
 };
+const backgroundWrites=new WeakMap<Host,Promise<unknown>>();
+
+export function backgroundWrite<T>(host:Host, commandName:string, write:(context:ModalContext)=>Promise<T>) {
+  const run=()=>host.core.executeAsModal(write,{commandName,interactive:true});
+  const previous=backgroundWrites.get(host);
+  const job=previous?previous.then(run,run):run();
+  backgroundWrites.set(host,job);
+  const done=()=>{if(backgroundWrites.get(host)===job)backgroundWrites.delete(host);};
+  job.then(done,done);
+  return job;
+}
+
 export type Capture = {
   id: number; docWidth: number; docHeight: number; area: Bounds;
   width: number; height: number; components: number; pixels?: Uint8Array; mask?: Uint8Array;
   context?: Bounds; encoding?: "png"; selectionSize?: [number, number];
+  inputSize?: Size;
 };
 const profile = "sRGB IEC61966-2.1";
 const maxPixels = 8 * 1024 * 1024;
+export type CanvasPlan = (frame: Capture) => Promise<Size>;
+
+function checkedSize({width, height}: Size) {
+  if (![width,height].every(Number.isSafeInteger) || Math.min(width,height)<1 || width*height>maxPixels)
+    throw Error("整图输入尺寸无效");
+}
+
+export function needsCanvasPlan(frame: Capture, plan?:CanvasPlan) {
+  return !!plan && frame.width===frame.docWidth && frame.height===frame.docHeight && frame.width*frame.height>maxPixels;
+}
+
+export async function planCanvas(frame: Capture, plan:CanvasPlan) {
+  const size=await plan(frame);
+  checkedSize(size);
+  frame.inputSize=size;
+}
+
+export function inputBounds(frame: Capture, area: Bounds) {
+  if (!frame.inputSize) return area;
+  const x=frame.inputSize.width/frame.docWidth, y=frame.inputSize.height/frame.docHeight;
+  return {left:Math.round(area.left*x),top:Math.round(area.top*y),right:Math.round(area.right*x),bottom:Math.round(area.bottom*y)};
+}
 
 export function imagingAPI(host: Host): Imaging {
   for (const key of ["imaging", "imaging_beta"] as const) {
@@ -88,11 +125,20 @@ function coordinate(value: unknown) {
   return n;
 }
 
-export function checkCaptureArea(frame: Capture, area = frame.area) {
+function checkBounds(frame: Capture, area: Bounds) {
   const {left,top,right,bottom} = area;
   if (![left,top,right,bottom].every(Number.isSafeInteger) || left < 0 || top < 0 || right > frame.docWidth || bottom > frame.docHeight || right <= left || bottom <= top)
     throw new Error("读取区域超出文档范围");
-  if ((right-left)*(bottom-top) > maxPixels) throw new Error("读取区域超过 8 Mi 像素，请选择较小区域");
+}
+
+export function checkCaptureArea(frame: Capture, area = frame.area) {
+  checkBounds(frame,area);
+  if ((area.right-area.left)*(area.bottom-area.top) > maxPixels) throw new Error("读取区域超过 8 Mi 像素，请选择较小区域");
+}
+
+export function checkResultArea(frame: Capture) {
+  checkBounds(frame,frame.area);
+  if (frame.width*frame.height>32*1024*1024) throw Error("结果图像超过回写像素上限");
 }
 
 export async function frameBounds(host: Host, wholeCanvas = false) {
@@ -149,16 +195,69 @@ function alignMask(frame: Capture, plan: MaskPlan) {
   Object.assign(frame,{area:b,width,height,mask,context:plan.context});
 }
 
+function captureDocument(host: Host, frame: Capture, revision?: number) {
+  const doc = host.app.activeDocument;
+  if (!doc || doc.id !== frame.id || doc.width !== frame.docWidth || doc.height !== frame.docHeight ||
+      (revision !== undefined && doc.activeHistoryState?.id !== revision)) {
+    throw new Error("读取像素时 Photoshop 文档已改变");
+  }
+}
+
+export function readHostPixels(host: Host, frame: Capture, area: Bounds, layerID?: number, revision?: number, target?: Size) {
+  const api=imagingAPI(host);
+  if (target) { checkBounds(frame,area); checkedSize(target); }
+  else checkCaptureArea(frame,area);
+  return host.core.executeAsModal(async () => {
+    captureDocument(host,frame,revision);
+    const options={documentID:frame.id,sourceBounds:area,colorSpace:"RGB",colorProfile:profile,componentSize:8,
+      applyAlpha:false,...(layerID===undefined?{}:{layerID})};
+    let result=await api.getPixels(target?{...options,targetSize:target}:options);
+    if (!target) return unpackPixels(result,area,false);
+    const output={left:0,top:0,right:target.width,bottom:target.height};
+    let placed=output;
+    if (layerID!==undefined) {
+      // Photoshop scales trimmed layer pixels to targetSize. Keep their position in the scaled canvas.
+      const step=2**(result.level ?? 0), source=result.sourceBounds;
+      const x=(p:number)=>Math.round(Math.max(0,Math.min(1,(p*step-area.left)/(area.right-area.left)))*target.width);
+      const y=(p:number)=>Math.round(Math.max(0,Math.min(1,(p*step-area.top)/(area.bottom-area.top)))*target.height);
+      placed={left:x(source.left),top:y(source.top),right:x(source.right),bottom:y(source.bottom)};
+      const width=placed.right-placed.left, height=placed.bottom-placed.top;
+      if (width!==target.width || height!==target.height) {
+        result.imageData.dispose();
+        if (!width || !height) return {pixels:new Uint8Array(target.width*target.height*4),components:4};
+        result=await api.getPixels({...options,targetSize:{width,height}});
+      }
+    }
+    if (result.imageData.width!==placed.right-placed.left || result.imageData.height!==placed.bottom-placed.top) {
+      result.imageData.dispose();
+      throw Error("Photoshop 返回的整图输入尺寸无效");
+    }
+    return unpackPixels({...result,level:0,sourceBounds:placed},output,false);
+  }, {commandName: "读取 Photoshop 像素"});
+}
+
 export async function capture(host: Host, readPixels: boolean, layerOnly = false,
   selectionContext?: (frame: Capture) => Promise<Bounds | MaskPlan>, wholeCanvas = false,
-  regionContext?: (frame:Capture)=>Promise<Bounds|undefined>): Promise<Capture> {
+  regionContext?: (frame:Capture)=>Promise<Bounds|undefined>, canvasPlan?:CanvasPlan): Promise<Capture> {
   const api = imagingAPI(host);
   const { frame, selected, doc } = await frameBounds(host, wholeCanvas);
-  const area = frame.area;
-  if (selected) {
+  const area = frame.area, revision = doc.activeHistoryState?.id;
+  const layer = layerOnly ? doc.activeLayers[0] : undefined;
+  const largeCanvas=needsCanvasPlan(frame,canvasPlan);
+  const readSelection=(bounds:Bounds)=>host.core.executeAsModal(async () => {
+    captureDocument(host,frame,revision);
+    if (!api.getSelection) throw new Error("此 Photoshop 版本无法读取选区蒙版");
+    return (await unpackPixels(await api.getSelection({documentID:frame.id,sourceBounds:bounds}),bounds,true)).pixels;
+  }, {commandName: "读取 Photoshop 选区"});
+  if (selected && largeCanvas) {
+    const rows=Math.max(1,Math.floor((1024*1024)/frame.width));
+    for (let top=0;top<frame.height;top+=rows) {
+      const part=await readSelection({...area,top,bottom:Math.min(frame.height,top+rows)});
+      if (!part.every(value=>value===255)) throw Error("重绘选区超过 8 Mi 像素，请选择较小区域");
+    }
+  } else if (selected) {
     checkCaptureArea(frame);
-    if (!api.getSelection) throw new Error("This Photoshop build cannot read a selection mask");
-    frame.mask = (await unpackPixels(await api.getSelection({ documentID: doc.id, sourceBounds: area }), area, true)).pixels;
+    frame.mask=await readSelection(area);
     if (frame.width === frame.docWidth && frame.height === frame.docHeight && frame.mask.every(value => value === 255)) {
       delete frame.mask;
     } else if (selectionContext) {
@@ -174,22 +273,51 @@ export async function capture(host: Host, readPixels: boolean, layerOnly = false
     const target=await regionContext(frame);
     if (target) Object.assign(frame,{context:target,area:target,width:target.right-target.left,height:target.bottom-target.top});
   }
-  checkCaptureArea(frame);
+  if (largeCanvas && canvasPlan && !frame.mask && !frame.context) await planCanvas(frame,canvasPlan);
+  else checkCaptureArea(frame);
   if (readPixels || frame.context) {
     const bounds = frame.context || area;
-    if (bounds !== frame.area) checkCaptureArea(frame, bounds);
-    const options: Options = { documentID: doc.id, sourceBounds: bounds, colorSpace: "RGB",
-      colorProfile: profile, componentSize: 8, applyAlpha: false };
-    if (layerOnly) {
-      if (!doc.activeLayers.length) throw new Error("Select a layer");
-      options.layerID = doc.activeLayers[0]!.id;
-    }
-    Object.assign(frame, await unpackPixels(await api.getPixels(options), bounds, false));
+    if (layerOnly && !layer) throw new Error("请选择一个图层");
+    Object.assign(frame, await readHostPixels(host, frame, bounds, layer?.id, revision, frame.inputSize));
   }
   return frame;
 }
 
-export async function apply(host: Host, frame: Capture, pixels: Uint8Array, name: string, targetLayer?:number) {
+type PreviewMarker = {id: number; name: string};
+const previewProperty = "photoshopAIDiffusionCanvasPreview";
+const previewTarget = (id:number) => [{_property:"generatorSettings"}, {_ref:"document",_id:id}];
+
+async function writePreviewMarker(host:Host, document:number, marker:PreviewMarker|null) {
+  const [result] = await host.action.batchPlay([{_obj:"set",_target:previewTarget(document),property:previewProperty,
+    to:{_obj:"null",json:JSON.stringify(marker)}}],{});
+  if (!result || result._obj==="error") throw Error(String(result?.message || "无法保存画布预览状态"));
+}
+
+async function restoreLayerSelection(host:Host, layers:Layer[]) {
+  if (!layers.length) return;
+  const replies = await host.action.batchPlay(layers.map((layer,index)=>({
+    _obj:"select",_target:[{_ref:"layer",_id:layer.id}],makeVisible:false,
+    ...(index ? {selectionModifier:{_enum:"selectionModifierType",_value:"addToSelection"}} : {})
+  })),{});
+  const failure = replies.find(result=>result._obj==="error");
+  if (failure) throw Error(String(failure.message || "无法恢复原来的图层选择"));
+}
+
+async function deletePreviewLayer(host:Host, document:number, layer:number) {
+  const target = [{_ref:"layer",_id:layer}, {_ref:"document",_id:document}];
+  const replies = await host.action.batchPlay([
+    {_obj:"applyLocking",_target:target,layerLocking:{_obj:"layerLocking",protectNone:true}},
+    {_obj:"delete",_target:target}
+  ],{});
+  const failure = replies.find(result=>result._obj==="error");
+  if (failure) throw Error(String(failure.message || "无法移除画布预览图层"));
+}
+
+export function apply(host:Host, frame:Capture, pixels:Uint8Array, name:string, targetLayer?:number):Promise<number>;
+export function apply(host:Host, frame:Capture, pixels:Uint8Array, name:string, targetLayer:undefined,
+  preview:(id:number)=>void, current:()=>boolean):Promise<number|undefined>;
+export async function apply(host:Host, frame:Capture, pixels:Uint8Array, name:string, targetLayer?:number,
+  preview?:(id:number)=>void, current?:()=>boolean) {
   const api = imagingAPI(host);
   if (pixels.length !== frame.width * frame.height * 4) throw new Error("Invalid result dimensions");
   if (frame.mask && !frame.selectionSize) {
@@ -201,39 +329,138 @@ export async function apply(host: Host, frame: Capture, pixels: Uint8Array, name
         : Math.round(pixels[a]! * frame.mask[i]! / 255);
     }
   }
-  const image = await api.createImageDataFromBuffer(pixels, {
-    width: frame.width, height: frame.height, components: 4, chunky: true,
-    colorSpace: "RGB", colorProfile: profile
-  });
-  try {
-    return await host.core.executeAsModal(async () => {
-      const doc = host.app.activeDocument;
-      if (!doc || doc.id !== frame.id || doc.width !== frame.docWidth || doc.height !== frame.docHeight) {
-        throw new Error("Return to the original document with its original canvas dimensions / 请切回原文档并确认画布尺寸");
-      }
+  const write=async()=>{
+    if (current && !current()) return;
+    const doc = host.app.activeDocument;
+    if (!doc || doc.id !== frame.id || doc.width !== frame.docWidth || doc.height !== frame.docHeight) {
+      throw new Error("Return to the original document with its original canvas dimensions / 请切回原文档并确认画布尺寸");
+    }
+    const image = await api.createImageDataFromBuffer(pixels, {
+      width: frame.width, height: frame.height, components: 4, chunky: true,
+      colorSpace: "RGB", colorProfile: profile
+    });
+    try {
+      if (current && !current()) return;
+      const selected = preview ? Array.from(doc.activeLayers) : [];
       const layer = targetLayer === undefined ? await doc.createLayer({ name }) : doc.activeLayers[0];
       if (!layer || (targetLayer !== undefined && layer.id !== targetLayer)) throw new Error("当前图层已切换");
       try {
-        await api.putPixels({ documentID: doc.id, layerID: layer.id, imageData: image, replace: targetLayer === undefined,
-          targetBounds: { left: frame.area.left, top: frame.area.top } });
-      } catch (error) { if (targetLayer === undefined) await layer.delete(); throw error; }
+        preview?.(layer.id);
+        await api.putPixels({documentID: doc.id, layerID: layer.id, imageData: image, replace: targetLayer === undefined,
+          targetBounds: {left: frame.area.left, top: frame.area.top}});
+        if (preview) {
+          const top = doc.layers[0];
+          if (top && top.id !== layer.id) await layer.move(top, "placeBefore");
+          layer.allLocked = true;
+          await writePreviewMarker(host,doc.id,{id:layer.id,name:layer.name});
+          await restoreLayerSelection(host,selected);
+        }
+      } catch (error) {
+        if (targetLayer === undefined) {
+          if (preview) await deletePreviewLayer(host,doc.id,layer.id);
+          else await layer.delete();
+          await restoreLayerSelection(host,selected);
+        }
+        throw error;
+      }
       return layer.id;
-    }, { commandName: name });
-  } finally { image.dispose(); }
+    } finally { image.dispose(); }
+  };
+  return preview?backgroundWrite(host,name,write):host.core.executeAsModal(write,{commandName:name});
+}
+
+export class CanvasPreview {
+  private layer?: PreviewMarker & {document: number};
+  private queue: Promise<unknown> = Promise.resolve();
+  private revision = 0;
+  constructor(private host: Host) {}
+
+  private schedule<T>(action: () => Promise<T>) {
+    const result = this.queue.then(action, action);
+    this.queue = result;
+    return result;
+  }
+
+  async show(frame: Capture, name: string, read: () => Promise<Uint8Array>) {
+    const revision=++this.revision;
+    const current=()=>revision===this.revision && this.host.app.activeDocument?.id===frame.id;
+    try {
+      await this.schedule(async()=>{if(current())await this.remove();});
+      if (!current()) return;
+      // A pending download must never hold up hiding or replacing a preview.
+      const pixels=await read();
+      if (!current()) return;
+      await this.schedule(async()=>{
+        if (!current()) return;
+        await apply(this.host,frame,pixels,name,undefined,id=>{
+          this.layer={document:frame.id,id,name};
+        },current);
+      });
+    } catch(error) {
+      if(current())throw error;
+    }
+  }
+
+  owns(document:number,layer:number) {
+    return this.layer?.document===document && this.layer.id===layer;
+  }
+
+  clear() {
+    ++this.revision;
+    return this.schedule(() => this.remove());
+  }
+
+  withoutPreview<T>(read: () => Promise<T>) {
+    ++this.revision;
+    return this.schedule(async () => {
+      await this.remove();
+      return read();
+    });
+  }
+
+  recover(document:number) {
+    return this.schedule(async () => {
+      if (this.layer?.document===document || this.host.app.activeDocument?.id!==document) return;
+      const [reply] = await this.host.action.batchPlay([{_obj:"get",_target:previewTarget(document)}],{});
+      const marker = (reply?.generatorSettings as Record<string,{json?:string}>|undefined)?.[previewProperty];
+      if (!marker?.json) return;
+      const preview = JSON.parse(marker.json) as PreviewMarker|null;
+      if (!preview || !Number.isInteger(preview.id) || typeof preview.name!=="string") return;
+      await this.removeLayer({...preview,document},true);
+    });
+  }
+
+  private async remove() {
+    const preview = this.layer;
+    if (!preview) return;
+    await this.removeLayer(preview);
+    this.layer = undefined;
+  }
+
+  private removeLayer(preview: PreviewMarker & {document:number}, saved = false) {
+    return backgroundWrite(this.host,"关闭画布预览",async () => {
+      const doc = Array.from(this.host.app.documents).find(d => d.id === preview.document);
+      if (!doc) return;
+      const layer = Array.from(doc.layers).find(l => l.id === preview.id);
+      if (layer && layer.name===preview.name && (!saved || layer.allLocked))
+        await deletePreviewLayer(this.host,preview.document,layer.id);
+      await writePreviewMarker(this.host,preview.document,null);
+    });
+  }
 }
 
 export async function openUpscaledPixels(host: Host, frame: Capture, pixels: Uint8Array,
   width: number, height: number, name: string) {
   if (pixels.length !== width * height * 4) throw new Error("Invalid upscale result dimensions");
   const api = imagingAPI(host);
-  const image = await api.createImageDataFromBuffer(pixels, {
-    width, height, components: 4, chunky: true, colorSpace: "RGB", colorProfile: profile
-  });
-  try {
-    await host.core.executeAsModal(async () => {
-      const source = host.app.activeDocument;
-      if (!source || source.id !== frame.id || source.width !== frame.docWidth || source.height !== frame.docHeight)
-        throw new Error("Return to the original document / 请切回原文档并确认画布尺寸");
+  await host.core.executeAsModal(async () => {
+    const source = host.app.activeDocument;
+    if (!source || source.id !== frame.id || source.width !== frame.docWidth || source.height !== frame.docHeight)
+      throw new Error("Return to the original document / 请切回原文档并确认画布尺寸");
+    const image = await api.createImageDataFromBuffer(pixels, {
+      width, height, components: 4, chunky: true, colorSpace: "RGB", colorProfile: profile
+    });
+    try {
       const result = await host.app.createDocument({name, width, height, resolution: source.resolution,
         mode: host.constants.NewDocumentMode.RGB, depth: 8, profile, fill: host.constants.DocumentFill.TRANSPARENT});
       try {
@@ -242,6 +469,6 @@ export async function openUpscaledPixels(host: Host, frame: Capture, pixels: Uin
         await api.putPixels({documentID: result.id, layerID: layer.id, imageData: image, replace: true,
           targetBounds: {left: 0, top: 0}});
       } catch (e) { await result.closeWithoutSaving(); throw e; }
-    }, {commandName: name});
-  } finally { image.dispose(); }
+    } finally { image.dispose(); }
+  }, {commandName: name});
 }

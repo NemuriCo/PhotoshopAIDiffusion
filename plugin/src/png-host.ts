@@ -1,4 +1,4 @@
-import { Bounds, Capture, checkCaptureArea, frameBounds, Host, Layer } from "./host.js";
+import { Bounds, CanvasPlan, Capture, checkCaptureArea, checkResultArea, frameBounds, Host, Layer, needsCanvasPlan, planCanvas, Size } from "./host.js";
 
 export type Entry = {
   read(options: { format: symbol }): Promise<ArrayBuffer>;
@@ -11,6 +11,7 @@ type Uxp = { storage: { formats: { binary: symbol }; localFileSystem: { getFolde
 declare function require(name: "uxp"): Uxp;
 type PngDoc = Host["app"]["activeDocument"] & {
   resizeCanvas(width:number,height:number,anchor:string):Promise<void>;
+  resizeImage(width:number,height:number):Promise<void>;
   createLayerGroup(options:{name:string; fromLayers:Layer[]}):Promise<Layer>;
   bitsPerChannel: string; colorProfileName: string;
   saveAs: { png(file: Entry, options: object, asCopy: boolean): Promise<void>;
@@ -56,9 +57,9 @@ async function temporary<T>(fn: (file: Entry, binary: symbol) => Promise<T>, dir
 }
 
 export async function capturePng(host: PngHost, read: boolean, layerOnly: boolean, wholeCanvas = false,
-  regionContext?: (frame:Capture)=>Promise<Bounds|undefined>) {
+  regionContext?: (frame:Capture)=>Promise<Bounds|undefined>, canvasPlan?:CanvasPlan) {
   const { frame, selected } = await frameBounds(host, wholeCanvas);
-  checkCaptureArea(frame);
+  if (!canvasPlan) checkCaptureArea(frame);
   if (selected || (read && layerOnly)) throw new Error("PNG mode requires the composite canvas without a selection / PNG 兼容模式需要无选区的合成画布");
   const doc = host.app.activeDocument;
   if (doc.colorProfileName !== "sRGB IEC61966-2.1" || doc.bitsPerChannel !== host.constants.BitsPerChannelType.EIGHT) {
@@ -67,13 +68,19 @@ export async function capturePng(host: PngHost, read: boolean, layerOnly: boolea
   const area=regionContext ? await regionContext(frame) : undefined;
   if (area) checkCaptureArea(frame, area);
   if (area) Object.assign(frame,{context:area,area,width:area.right-area.left,height:area.bottom-area.top});
+  if (!area && canvasPlan && needsCanvasPlan(frame,canvasPlan)) await planCanvas(frame,canvasPlan);
+  else if (canvasPlan) checkCaptureArea(frame);
   if (read || area) {
     frame.pixels = await temporary(async (file, binary) => {
       await host.core.executeAsModal(async () => {
         if (host.app.activeDocument.id !== frame.id) throw new Error("Document changed");
-        if (area) {
+        if (area || frame.inputSize) {
           const copy=await doc.duplicate("AI preview");
-          try { await copy.crop(area); await copy.saveAs.png(file,{},true); }
+          try {
+            if (area) await copy.crop(area);
+            if (frame.inputSize) await copy.resizeImage(frame.inputSize.width,frame.inputSize.height);
+            await copy.saveAs.png(file,{},true);
+          }
           finally { await copy.closeWithoutSaving(); }
         } else await doc.saveAs.png(file, {}, true);
       }, {commandName: "Export Canvas Copy"});
@@ -84,8 +91,8 @@ export async function capturePng(host: PngHost, read: boolean, layerOnly: boolea
   return frame;
 }
 
-export async function readLayerPng(host: PngHost, frame: Capture, layerId: number, indices: number[], area: Bounds) {
-  checkCaptureArea(frame, {left:0,top:0,right:frame.docWidth,bottom:frame.docHeight});
+export async function readLayerPng(host: PngHost, frame: Capture, layerId: number, indices: number[], area: Bounds, target?:Size) {
+  if (!target) checkCaptureArea(frame, {left:0,top:0,right:frame.docWidth,bottom:frame.docHeight});
   return temporary(async (file, binary) => {
     await host.core.executeAsModal(async () => {
       const doc = host.app.activeDocument;
@@ -107,6 +114,7 @@ export async function readLayerPng(host: PngHost, frame: Capture, layerId: numbe
           siblings = chosen.kind === "group" ? chosen.layers || [] : [];
         }
         if (area.left || area.top || area.right !== copy.width || area.bottom !== copy.height) await copy.crop(area);
+        if (target) await copy.resizeImage(target.width,target.height);
         await copy.saveAs.png(file, {}, true);
       } finally { await copy.closeWithoutSaving(); }
     }, {commandName: "Read Photoshop conditioning layer"});
@@ -187,7 +195,8 @@ export async function applyPng(host: PngHost, frame: Capture, data: ArrayBuffer,
       const history=await context.hostControl.suspendHistory({documentID:target.id,name});
       let commit=false;
       try {
-        checkCaptureArea(frame);
+        if (frame.inputSize) checkResultArea(frame);
+        else checkCaptureArea(frame);
         const layer=await pngLayerImporter(host,target)(file,frame.area);
         layer.name=name;
         commit=true;

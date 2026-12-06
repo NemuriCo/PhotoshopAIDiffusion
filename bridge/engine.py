@@ -1,6 +1,6 @@
 import asyncio
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from time import monotonic, time
 
@@ -11,7 +11,7 @@ from ai_diffusion.backend.resources import ControlMode, UpscalerName
 from ai_diffusion.backend.client import (ClientEvent, JobInfoOutput, MissingResources, SharedWorkflow, TextOutput,
                                          loras_to_upload, resolve_arch)
 from ai_diffusion.backend.comfy_client import ComfyClient, _extract_job_info_output, _extract_text_output
-from ai_diffusion.backend import workflow
+from ai_diffusion.backend import resolution as sizing, workflow
 from ai_diffusion.files import File, FileCollection, FileFormat, FileLibrary
 from ai_diffusion.image import Bounds, Extent, Image, Mask
 from ai_diffusion.settings import PerformanceSettings, settings
@@ -24,6 +24,11 @@ from .custom_workflows import WorkflowLibrary, import_graph, prepare_graph, stre
 
 MAX_PIXELS = 8 * 1024 * 1024
 MAX_UPSCALED_PIXELS = 32 * 1024 * 1024
+
+
+def performance_settings(resolution):
+    return PerformanceSettings(batch_size=1, resolution_multiplier=resolution,
+                               max_pixel_count=settings.max_pixel_count, tiled_vae=settings.tiled_vae)
 
 
 def checkpoint_icon(arch):
@@ -44,6 +49,29 @@ def available_upscalers(models):
                   key=lambda m: (preferred.index(m) if m in preferred else len(preferred), m))
 
 
+def generation_style(style, models, editing):
+    if editing and style and not resolve_arch(style, models).supports_edit:
+        style = Styles.list().find(style.linked_edit_style) if style.linked_edit_style else None
+        if style is None or not resolve_arch(style, models).supports_edit:
+            raise ValueError("所选风格没有可用的关联编辑风格")
+    return style
+
+
+def full_canvas_plan(canvas, style, models, resolution, refine):
+    """Use Krita's sampling and target sizes while bounding the Photoshop pixel transfer."""
+    arch = resolve_arch(style, models)
+    refine = refine or arch.is_edit
+    perf = performance_settings(resolution)
+    scaled, _, batch = sizing.prepare_diffusion_input(canvas, None, arch, style, perf, downscale=not refine)
+    if max(scaled.initial.pixel_count, scaled.desired.pixel_count) > MAX_PIXELS:
+        perf = replace(perf, max_pixel_count=7)
+        scaled, _, batch = sizing.prepare_diffusion_input(canvas, None, arch, style, perf, downscale=not refine)
+    transfer = scaled.input if refine else scaled.desired
+    if max(scaled.initial.pixel_count, scaled.desired.pixel_count, transfer.pixel_count) > MAX_PIXELS or min(transfer) < 1:
+        raise ValueError("画布比例或采样尺寸超出整图优化的处理范围")
+    return transfer, scaled, batch, perf
+
+
 def prepare_upscale(options, image, models, files, style, prompt, negative, strength, conditioning=None,
                     seed=None, resolution=1.0):
     factor, model = options["factor"], options["model"]
@@ -61,7 +89,7 @@ def prepare_upscale(options, image, models, files, style, prompt, negative, stre
         conditioning.control.append(ControlInput(ControlMode.blur, None, guidance))
     return workflow.prepare(WorkflowKind.upscale_tiled, image, conditioning, style,
                             workflow.generate_seed() if seed is None else seed,
-                            models, files, PerformanceSettings(batch_size=1, resolution_multiplier=resolution),
+                            models, files, performance_settings(resolution),
                             strength=1.0 if arch.is_edit else strength, upscale_factor=factor,
                             upscale=UpscaleInput(model, options["overlap"]))
 
@@ -79,10 +107,31 @@ def result_pixels(image):
     return qimage.constBits().asstring(qimage.byteCount())
 
 
+def encode_live_preview(image, canvas):
+    extent = image.extent
+    if extent.longest_side > 1024:
+        scaled = extent.scale_keep_aspect(Extent(1024, 1024))
+        extent = Extent(max(1, scaled.width), max(1, scaled.height))
+        image = Image.scale(image, extent)
+    if canvas is None:
+        return bytes(image.to_bytes())
+    canvas = Image.scale(canvas, extent) if canvas.extent != extent else Image.copy(canvas)
+    painter = QPainter(canvas._qimage)
+    try:
+        painter.setCompositionMode(QPainter.CompositionMode_Multiply)
+        painter.setBrush(QBrush(QColor(0, 0, 96, 192), Qt.DiagCrossPattern))
+        painter.drawRect(0, 0, canvas.width, canvas.height)
+        painter.setCompositionMode(QPainter.CompositionMode_SourceOver)
+        painter.drawImage(0, 0, image._qimage)
+    finally:
+        painter.end()
+    return bytes(canvas.to_bytes())
+
+
 def prepare_work(style, models, files, width, height, prompt, negative, strength, image=None,
                  mask=None, mode=InpaintMode.automatic, conditioning=None, seed=None, resolution=1.0,
                  *, editing=False, prompt_style=None, custom=None, selection_size=None, references=None,
-                 live=False, region_size=None, animation_quality=None, history_metadata=None):
+                 live=False, region_size=None, animation_quality=None, history_metadata=None, canvas_plan=None):
     seed = workflow.generate_seed() if seed is None else seed
     arch = resolve_arch(style, models)
     if mask and mode is InpaintMode.automatic:
@@ -120,11 +169,26 @@ def prepare_work(style, models, files, width, height, prompt, negative, strength
             inpaint.blend = max(inpaint.feather//2,15)
     if kind is WorkflowKind.refine and image is None:
         raise ValueError("Refine needs canvas pixels")
-    return workflow.prepare(kind, image if image is not None else Extent(width, height),
-                            cond.conditioning, style, seed, models, files,
-                            PerformanceSettings(batch_size=1, resolution_multiplier=resolution),
+    canvas = image if image is not None else Extent(width, height)
+    perf = performance_settings(resolution)
+    if canvas_plan:
+        size, scaled, batch, planned_perf = canvas_plan
+        if (width, height) != size:
+            raise ValueError("整图输入尺寸与当前风格或性能设置不一致，请重新生成")
+        if kind is WorkflowKind.generate:
+            canvas, perf = scaled.target, planned_perf
+        else:
+            # The upload is already at the planned input size. Don't apply the resolution multiplier twice.
+            perf = replace(planned_perf, resolution_multiplier=1, max_pixel_count=0)
+    work = workflow.prepare(kind, canvas, cond.conditioning, style, seed, models, files, perf,
                             strength=strength, loras=cond.loras,
                             mask=mask, inpaint=inpaint, is_live=fast_sampling)
+    if canvas_plan and kind is WorkflowKind.refine:
+        workflow.downscale_all_control_images(work.conditioning, work.images.extent.desired, scaled.desired)
+        work.images.extent = scaled.as_input
+        work.images.initial_image = image
+        work.batch_count = batch
+    return work
 
 
 class PhotoshopComfyClient(ComfyClient):
@@ -221,7 +285,7 @@ class Job:
     image: Image | None = None
     is_live: bool = False
     live_canvas: Image | None = None
-    live_preview: Image | None = None
+    live_preview: bytes | None = None
     recorded_frame: tuple[tuple, dict] | None = None
     graph_info: dict | None = None
     graph_images: list[Image] = field(default_factory=list)
@@ -256,23 +320,30 @@ class Engine:
         self.jobs: dict[str, Job] = {}
         self.workflows = WorkflowLibrary(workflow_folder or Path(__file__).resolve().parents[1] / ".runtime/data/workflows", {})
 
-    async def connect(self):
+    async def connect(self, url=None):
         async with self.lock:
-            if self.client and self.connected.is_set():
+            target = url or self.url
+            changing = target != self.url
+            if changing and any(job.state in ("queued", "running") for job in self.jobs.values()):
+                raise ValueError("请等待队列中的任务结束再切换服务器")
+            if not changing and self.client and self.connected.is_set():
                 return
-            await self.close()
-            self.workflows.published.clear()
-            client = PhotoshopComfyClient(self.url)
-            # Gate by the selected graph's resources. Optional modes have independent needs.
+
+            client = PhotoshopComfyClient(target)
+            # Keep the current connection until the replacement has supplied its model catalog.
             settings.check_server_resources = False
             try:
                 await client.connect()
                 async for _ in client.discover_models(refresh=False):
                     pass
-            except MissingResources as exc:
-                raise ValueError(str(exc.missing)) from exc
-            self.files = FileLibrary(FileCollection(), FileCollection())
-            self.files.loras.extend([File.remote(x, FileFormat.lora) for x in client.models.loras])
+            except BaseException as exc:
+                await client.disconnect()
+                if isinstance(exc, MissingResources):
+                    raise ValueError(str(exc.missing)) from exc
+                raise
+
+            await self.close()
+            self.workflows.published.clear()
             self.client = client
             self.listener = asyncio.create_task(self.listen(client))
             try:
@@ -280,6 +351,9 @@ class Engine:
             except BaseException:
                 await self.close()
                 raise
+            self.files = FileLibrary(FileCollection(), FileCollection())
+            self.files.loras.extend([File.remote(x, FileFormat.lora) for x in client.models.loras])
+            self.url = target
 
     def styles(self):
         if not self.client:
@@ -326,14 +400,14 @@ class Engine:
         upscale = meta.get("upscale")
         spec = meta.get("workflow")
         editing = meta.get("editing", False)
-        if editing and style and not resolve_arch(style, client.models).supports_edit:
-            style = Styles.list().find(style.linked_edit_style) if style.linked_edit_style else None
-            if style is None or not resolve_arch(style, client.models).supports_edit:
-                raise ValueError("所选风格没有可用的关联编辑风格")
+        style = generation_style(style, client.models, editing)
         if not spec and not meta.get("preprocessor") and (not upscale or upscale["refine"]) and (
                 not style or style.preferred_checkpoint(client.models.checkpoints) == "not-found"):
             raise ValueError("Style checkpoint is unavailable")
         w, h, c = meta["width"], meta["height"], meta["components"]
+        canvas = meta.get("canvas")
+        canvas_plan = (full_canvas_plan(Extent(*canvas), style, client.models, resolution,
+                                        meta["strength"] < 1 or editing) if canvas else None)
         data, layers = split_layers(meta, data)
         if layers and upscale and not (upscale["refine"] and upscale["use_prompt"]):
             raise ValueError("Layer conditioning requires tiled refinement with prompts")
@@ -397,7 +471,7 @@ class Engine:
                 if selection.extent != extent:
                     bounds = Bounds.clamp(Bounds.pad(selection, int(.25 * selection.extent.diagonal), multiple=64), extent)
             work = workflow.prepare_create_control_image(image, ControlMode[meta["preprocessor"]],
-                                                         PerformanceSettings(batch_size=1, resolution_multiplier=resolution), bounds)
+                                                         performance_settings(resolution), bounds)
             works.append(work)
         elif upscale:
             work = prepare_upscale(upscale, image, client.models, self.files, style, meta["prompt"],
@@ -413,8 +487,9 @@ class Engine:
                                           seed + offset, resolution, editing=editing, prompt_style=prompt_style,
                                           custom=meta.get("custom"), selection_size=meta.get("selection_size"),
                                           references=references, live=meta.get("live", False), region_size=region_size,
-                                          animation_quality=meta.get("animation_quality"),history_metadata=prompt_history[-1]))
-            extent = mask.bounds.extent if mask else Extent(w, h)
+                                          animation_quality=meta.get("animation_quality"),history_metadata=prompt_history[-1],
+                                          canvas_plan=canvas_plan))
+            extent = mask.bounds.extent if mask else works[0].extent.target
         document = meta.get("document", 0)
         for key in meta.get("replace", []):
             prior = self.jobs.get(key)
@@ -496,17 +571,6 @@ class Engine:
                             job.fail("ComfyUI returned an unexpected image size")
                         else:
                             job.state, job.progress, job.image = "done", 1, msg.images[0]
-                            if job.live_canvas is not None:
-                                canvas = Image.copy(job.live_canvas)
-                                painter = QPainter(canvas._qimage)
-                                painter.setCompositionMode(QPainter.CompositionMode_Multiply)
-                                painter.setBrush(QBrush(QColor(0, 0, 96, 192), Qt.DiagCrossPattern))
-                                painter.drawRect(0, 0, canvas.width, canvas.height)
-                                painter.setCompositionMode(QPainter.CompositionMode_SourceOver)
-                                painter.drawImage(0, 0, job.image._qimage)
-                                painter.end()
-                                job.live_preview = canvas
-                                job.live_canvas = None
                     job.touched = monotonic()
         finally:
             self.connected.clear()
@@ -522,7 +586,7 @@ class Engine:
         for key, job in reversed(list(self.jobs.items())):
             if job.image is not None:
                 size = (sum(i.size for i in job.graph_images) if job.graph_images else job.image.size)
-                size += job.live_preview.size if job.live_preview else 0
+                size += len(job.live_preview) if job.live_preview else job.live_canvas.size if job.live_canvas else 0
                 if total and total + size > settings.history_size * 1024**2:
                     del self.jobs[key]
                 else:

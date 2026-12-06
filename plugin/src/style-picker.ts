@@ -17,24 +17,46 @@ export class StylePicker {
   get value() { return this.current; }
 
   constructor(private changed:()=>void) {
+    const picker = element("stylePicker");
     this.button.addEventListener("click", () => this.toggle(this.menu.style.display !== "flex"));
     document.addEventListener("pointerdown", event => {
-      if (this.menu.style.display === "flex" && !element("stylePicker").contains(event.target as Node)) this.toggle(false);
+      const target = event.target as Node;
+      if (this.menu.style.display === "flex" && !picker.contains(target) && !this.menu.contains(target)) this.toggle(false);
     });
-    element("stylePicker").addEventListener("keydown", event => {
-      const items = Array.from(this.menu.querySelectorAll("button"));
-      if (event.key === "Escape") { this.toggle(false); this.button.focus(); }
-      else if ((event.key === "ArrowDown" || event.key === "ArrowUp") && items.length) {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && this.menu.style.display === "flex") {
+        event.preventDefault();
+        this.toggle(false);
+        this.button.focus();
+      } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        const items = Array.from(this.menu.querySelectorAll<HTMLButtonElement>("button"));
+        if (!items.length || this.button.disabled) return;
         event.preventDefault();
         const index = items.indexOf(event.target as HTMLButtonElement);
         this.toggle(true);
-        const next = index < 0 ? items.find(item => item.getAttribute("data-style-id") === this.value) :
+        const next = index < 0 ? items.find(item => item.parentElement?.getAttribute("data-style-id") === this.value) :
           items[(index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length];
         (next || items[0])?.focus();
       }
-    });
+    };
+    picker.addEventListener("keydown", onKey);
+    this.menu.addEventListener("keydown", onKey);
   }
   private toggle(open:boolean) {
+    const showing = this.menu.style.display === "flex";
+    if (open && !showing) {
+      const row = element("styleRow");
+      const slot = row.parentElement;
+      const anchor = slot?.id === "mainStyleSlot" ? slot.parentElement : row;
+      const parent = anchor?.parentElement;
+      if (anchor && parent) {
+        if (anchor.nextSibling !== this.menu) parent.insertBefore(this.menu, anchor.nextSibling);
+        const face = element("styleFace").getBoundingClientRect();
+        const bounds = parent.getBoundingClientRect();
+        this.menu.style.marginLeft = Math.max(0,face.left-bounds.left) + "px";
+        this.menu.style.marginRight = Math.max(0,bounds.right-face.right) + "px";
+      }
+    }
     this.menu.style.display = open ? "flex" : "none";
     this.button.setAttribute("aria-expanded",String(open));
   }
@@ -97,12 +119,22 @@ export class StylePicker {
       if (recent.length && s === remaining[0]) {
         const separator = document.createElement("div"); separator.setAttribute("role","separator"); this.menu.appendChild(separator);
       }
-      const item = document.createElement("button");
+      const item = document.createElement("div");
+      item.className = "commandFace styleOption";
       item.setAttribute("role","option"); item.setAttribute("data-style-id",s.id);
       item.setAttribute("aria-selected",String(s.id === selected.id));
-      const img = document.createElement("img"); img.setAttribute("src",icon(s)); img.setAttribute("alt","");
+      const hit = document.createElement("button");
+      hit.className = "commandHit";
+      hit.setAttribute("aria-label", label(s));
+      const art = document.createElement("div");
+      art.className = "commandArt";
+      art.setAttribute("aria-hidden","true");
+      const img = document.createElement("img");
+      img.setAttribute("src",icon(s)); img.setAttribute("alt","");
+      img.setAttribute("width","16px"); img.setAttribute("height","16px");
       const text = document.createElement("span"); text.textContent = label(s);
-      item.appendChild(img); item.appendChild(text);
+      art.appendChild(img); art.appendChild(text);
+      item.appendChild(hit); item.appendChild(art);
       item.addEventListener("click",() => {
         this.select(s.id); this.toggle(false); this.button.focus(); this.changed();
       });

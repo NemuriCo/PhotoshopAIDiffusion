@@ -108,7 +108,6 @@ export class GraphWorkspace {
         if (next) {await this.reload(next,true); break;}
       }
     });
-    button("graphSettings").addEventListener("click",()=>{el("preferences").style.display="block";});
     el("mode").addEventListener("click",()=>{if(inGraph()){this.menu=!this.menu;this.changed();}});
     const split=el("graphSplitter");
     let drag:{y:number;height:number}|undefined;
@@ -339,9 +338,11 @@ export class GraphWorkspace {
         const box=document.createElement("div");box.className="graphNumber";box.appendChild(control);
         const stepper=document.createElement("div");stepper.className="stepButtons";
         for(const direction of [1,-1]){
-          const face=document.createElement("div");face.className="commandFace";
+          const face=document.createElement("div");face.className="commandFace stepFace";
           const arrow=document.createElement("button");arrow.className="commandHit";
-          const art=document.createElement("span");art.className="commandArt";art.setAttribute("aria-hidden","true");art.textContent=direction===1?"▴":"▾";
+          const art=document.createElement("div");art.className="commandArt";art.setAttribute("aria-hidden","true");
+          const glyph=document.createElement("span");glyph.className="stepGlyph";
+          glyph.textContent=direction===1?"▴":"▾";art.appendChild(glyph);
           arrow.setAttribute("aria-label",p.label+(direction===1?" +":" −"));
           arrow.addEventListener("click",()=>{
             const input=control as HTMLInputElement;

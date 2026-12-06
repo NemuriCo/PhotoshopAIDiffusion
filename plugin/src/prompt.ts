@@ -4,10 +4,13 @@ export function bindPrompt(activate:()=>void, cleared?:()=>void) {
   const grip = field("promptGrip"), showNegative = document.getElementById("showNegative") as HTMLInputElement;
   const lineHeight = 17, maxLines = 40;
   let lines = 2;
+  let customLines = false;
   let drag: {id:number; y:number; lines:number} | undefined;
   try {
     const saved = typeof localStorage === "undefined" ? null : localStorage.getItem("krita.promptLineCount");
-    if (saved && Number.isInteger(Number(saved)) && Number(saved) >= 1 && Number(saved) <= maxLines) lines = Number(saved);
+    if (saved && Number.isInteger(Number(saved)) && Number(saved) >= 1 && Number(saved) <= maxLines) {
+      lines = Number(saved); customLines = true;
+    }
   } catch (error) { console.warn("Prompt Line Count",error); }
   function resize(count:number) {
     lines = Math.max(1,Math.min(maxLines,count));
@@ -16,6 +19,7 @@ export function bindPrompt(activate:()=>void, cleared?:()=>void) {
     grip.setAttribute("aria-valuenow",String(lines));
   }
   function save() {
+    customLines = true;
     try { if (typeof localStorage !== "undefined") localStorage.setItem("krita.promptLineCount",String(lines)); }
     catch (error) { console.warn("Prompt Line Count",error); }
   }
@@ -55,4 +59,8 @@ export function bindPrompt(activate:()=>void, cleared?:()=>void) {
     input.addEventListener("blur",() => { input.scrollTop = 0; });
   }
   resize(lines); placeGrip();
+  return (preferred?:number) => {
+    if (!customLines && preferred !== undefined && Number.isInteger(preferred) && preferred >= 1 && preferred <= maxLines && preferred !== lines)
+      resize(preferred);
+  };
 }

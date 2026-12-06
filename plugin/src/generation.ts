@@ -115,8 +115,9 @@ export class GenerationModes {
       edit:this.prompts.get(id+"/true") || ["",""]}).catch(error=>this.report(String(error)));
   }
   settingsFor(id?:number){return id===undefined?undefined:this.docs.get(id);}
-  setSampling(settings:{style?:string;strength?:number}){
-    Object.assign(this.state,settings);this.save();
+  setSampling(settings:{style?:string;strength?:number}, persist=true){
+    Object.assign(this.state,settings);
+    if(persist)this.save();
   }
   editing(base?:ModeStyle) { return !!base && (base.edit || (!!base.edit_style && this.state.editing)); }
   toggleEdit() { this.state.editing = !this.state.editing; this.save(); this.changed(); }
@@ -156,16 +157,29 @@ export class GenerationModes {
       const menu=field("modeMenu"); menu.innerHTML="";
       const choices=modeChoices(!!selection,refine,!!base?.edit,!!base?.edit_style,regionView && !!this.state.regionOnly);
       for (const item of choices) {
+        const row=document.createElement("div"), art=document.createElement("div");
+        row.className="commandFace modeOption";
+        art.className="commandArt";
+        art.setAttribute("aria-hidden","true");
         const button=document.createElement("button"), icon=document.createElement("img");
-        icon.setAttribute("src","assets/"+item.icon+"-dark.png"); icon.setAttribute("width","16"); icon.setAttribute("height","16");
-        const label=document.createElement("span"); label.textContent=this.tr(item.key,item.key);
-        button.appendChild(icon); button.appendChild(label); button.disabled=!!item.disabled;
+        button.className="commandHit";
+        const label=document.createElement("span");
+        label.textContent=this.tr(item.key,item.key);
+        button.setAttribute("aria-label",label.textContent);
+        icon.setAttribute("src","assets/"+item.icon+"-dark.png");
+        icon.setAttribute("alt","");
+        icon.setAttribute("width","16px"); icon.setAttribute("height","16px");
+        art.appendChild(icon); art.appendChild(label);
+        button.disabled=!!item.disabled;
+        const selected=item.mode===this.state.mode && (item.editing===undefined || item.editing===editing);
+        row.setAttribute("data-selected",String(selected));
+        row.appendChild(button); row.appendChild(art);
         button.addEventListener("click",()=>{
           this.state.mode=item.mode;
           if (item.editing!==undefined) this.state.editing=item.editing;
           this.open=false; this.save(); this.changed();
         });
-        menu.appendChild(button);
+        menu.appendChild(row);
       }
       this.setMenu("fillMethod", [["none","None"],["neutral","Neutral"],["blur","Blur"],["border","Border"],["inpaint","Inpaint"]],this.state.fill);
       const contexts:string[][]=[["automatic","Automatic Context"],["mask_bounds","Selection Bounds"],["entire_image","Entire Image"]];

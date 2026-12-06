@@ -6,9 +6,25 @@
 
 在工程根目录双击 `install-ccx.cmd`。它校验与工程版本匹配的 CCX，调用本机已有的 Adobe Unified Plugin Installer Agent（UPIA）安装或更新，再查询 Photoshop 2023 的注册列表。双击运行会保留窗口，按键后关闭。仅查询注册情况可在 PowerShell 执行 `.\install-ccx.cmd --verify-only`。[Adobe 命令行安装说明](https://helpx.adobe.com/creative-cloud/apps/integration-with-other-apps/manage-plugins/install-plugins-using-upia-tool.html)
 
-本轮交付前，Adobe 安装器列出的已启用版本为 0.4.0。当前测试包位于 `dist/packages/PhotoshopAIDiffusion-0.12.10.ccx`。可沿用安装 0.1.0 时成功的方式更新。若 UPIA 返回 `-631`，安装器缺少登录会话。[Adobe 错误码说明](https://helpx.adobe.com/uk/creative-cloud/apps/troubleshoot/plugin-installation-issues/plugin-installation-errors-using-exman-or-upia.html)
+当前包为 0.12.18，修复了 Photoshop 24.x 读取选区和画布时的模态范围报错。若更新时 Photoshop 已打开，保存文档后重新启动 Photoshop，以便宿主重新加载插件。当前安装包位于 `dist/packages/PhotoshopAIDiffusion-0.12.18.ccx`。可沿用安装 0.1.0 时成功的方式更新。若 UPIA 返回 `-631`，安装器缺少登录会话。[Adobe 错误码说明](https://helpx.adobe.com/uk/creative-cloud/apps/troubleshoot/plugin-installation-issues/plugin-installation-errors-using-exman-or-upia.html)
 
 更新后重新打开 Photoshop 2023，在「增效工具／插件」菜单选择 **Photoshop AI Diffusion → AI 图像生成**（英文标签 **AI Image Generation**）。
+
+0.12.18 在 Photoshop 的模态范围内读取选区和画布，并在退出范围后发送 Bridge 请求。实机测试从「添加内容」读取 256 × 256 的选区和周围像素，成功打包请求，在提交前拦截。原生「添加内容」对照
+
+0.12.17 可读取项目用户配置中的默认风格、最近风格、提示词行数、放大模型和性能选项。标准生成、细化和分块放大使用项目的采样像素上限与分块 VAE；自定义工作流沿用工作流本身的参数。用户风格和工作流保存在 `.runtime/data/styles` 与 `.runtime/data/workflows`。
+
+0.12.16 从生成面板的齿轮打开独立的「配置图像扩散」窗口。左栏沿用原版的「连接、风格、扩散、界面、性能、插件」，右栏滚动，底部提供「恢复默认设置」和「确定」。生成面板保留精简的连接失败提示。风格页的内置预设只读，可另存副本。在线服务、托管服务器、模型上传和原版完整的扩散及性能控件尚未移植。六个设置页的原生对照
+
+0.12.15 修复风格列表展开时被提示词盖住、图标过大和底色错误的问题。列表在风格按钮下方展开。Photoshop 24.7 的原生测试窗口用 220 像素高的提示词框复现并核对了修复。本版原生截图
+
+0.12.14 将插件到中转服务的请求和安装包声明统一为 `http://localhost:7823`。需要重新启动项目中转服务，再更新 CCX 并打开 Photoshop。中转服务仍在 IPv4 本机地址监听。用 `curl.exe -H "X-Photoshop-AI: 1" http://localhost:7823/health` 可检查已运行的中转服务是否接受该地址。ComfyUI 地址仍在设置的「服务器网址」中填写，默认 `127.0.0.1:8188`。已确认 Photoshop 正式面板建立到 7823 的连接，Bridge 连到 8188。本版原生截图
+
+0.12.13 的「连接」区提供「自建服务」和「服务器网址」，本机默认填写 `127.0.0.1:8188`。更换端口需要新版项目中转服务，成功连接后会保存所填地址。原生界面对照
+
+0.12.12 为窄面板增加独立滚动区域。连接失败时，设置区在「连接」下方显示请求地址和原始错误。已在 Photoshop 24.7 脚本窗口内按 301 × 349 像素验证，正式停靠面板仍待更新后复测。滚动前 · 滚动后
+
+0.12.11 向 Photoshop 指定停靠面板首选尺寸 400 × 600、浮动面板首选尺寸 480 × 720，可用尺寸范围为 240 × 280 至 4096 × 4096。Photoshop 根据自身工作区安排最终尺寸。手动点击「连接」后，设置区保留服务地址和确认时间。本机连接与图层回写记录 · 本版实际生成图 。窄面板实机布局 · 宽面板实机布局
 
 0.12.10 修复了历史栏多余的水平滚动条、裁切 PNG 结果的图层坐标，以及从 PSD 中读取 PNG 历史图像的问题。本机 Photoshop 24.7 已验证 PNG 兼容模式下的「应用」与单步撤销。区域生成和历史解码需使用工程当前版本的 Bridge。详细实测范围与待验项目见[交付记录](docs/STATUS.md)。历史栏原版与实机对照
 
@@ -39,8 +55,10 @@
 ## 连接本地 Bridge
 
 1. 保持现有 ComfyUI 运行。项目默认连接 `http://127.0.0.1:8188`。
-2. 在项目根目录执行 `.venv\Scripts\python.exe -m bridge.server`。Bridge 在 `127.0.0.1:7823` 监听。若已有 ComfyUI 使用其他端口，可传 `--comfy-port 端口号`。
-3. 0.2.0 面板打开时自动连接，失败后可点击「连接」重试。面板分别显示 Bridge、ComfyUI 状态及模型、LoRA、风格数量。切换风格可查看采样器、调度器、步数和 CFG。齿轮按钮打开风格编辑器。保存的用户风格位于本项目的 `.runtime/data/styles`。使用 PNG 路径的宿主只在需要读写像素时请求选择 `.runtime/exchange`。CCX 仅包含面板，Bridge 从项目独立启动。
+2. 在 Photoshop 的「连接」设置里点「连接」。Bridge 离线时，Windows 版会通过 Adobe 的授权提示打开本项目的 `start-bridge.cmd`。Bridge 就绪后，启动窗口自动关闭，Photoshop 继续连接。安装包记录构建时的项目路径，移动项目后需重新打包并安装。
+3. 手动启动时也可双击 `start-bridge.cmd`。Bridge 在后台监听 `127.0.0.1:7823`，日志位于 `.runtime/logs`。调试时可在项目根目录执行 `.venv\Scripts\python.exe -m bridge.server`，直接查看运行输出。如果 ComfyUI 使用其他端口，可在插件的「服务器网址」里填写。
+
+面板打开时会尝试连接已经在运行的 Bridge。保存的用户风格位于本项目的 `.runtime/data/styles`。使用 PNG 路径的宿主会在需要读写像素时请求选择 `.runtime/exchange`。
 
 **只读核验**可直接执行 `.venv\Scripts\python.exe -m bridge.inspect_models`。它查询真实模型、节点和 WebSocket 连通性，在 CPU 上构建工作流，不向 ComfyUI 提交任务。「连接」同样不会触发生成。
 

@@ -1,15 +1,15 @@
 import json
 import struct
 import unittest
-from bridge.engine import image_from_pixels, prepare_work, prepare_upscale, result_pixels
+from bridge.engine import MAX_PIXELS, full_canvas_plan, image_from_pixels, prepare_work, prepare_upscale, result_pixels
 from bridge.server import unpack
 from ai_diffusion.backend import workflow
-from ai_diffusion.backend.api import InpaintMode
+from ai_diffusion.backend.api import InpaintMode, WorkflowKind
 from ai_diffusion.backend.client import ClientModels, CheckpointInfo
 from ai_diffusion.backend.resources import Arch
 from ai_diffusion.files import FileCollection, FileLibrary
 from ai_diffusion.style import Styles
-from ai_diffusion.image import Bounds, Mask
+from ai_diffusion.image import Bounds, Extent, Mask
 from PyQt5.QtCore import QByteArray
 
 
@@ -19,6 +19,36 @@ def packet(meta, pixels=b""):
 
 
 class ContractTests(unittest.TestCase):
+    def test_style_lora_flags_survive_disk_reload_and_filter_model_inputs(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from ai_diffusion.style import Style
+        from bridge import style_editor
+
+        with TemporaryDirectory(dir=Path.cwd() / ".runtime") as directory:
+            folder = Path(directory)
+            sample = folder / "fixture.json"
+            saved = Style(sample)
+            saved.checkpoints = ["test.safetensors"]
+            saved.loras = [dict(name="enable.safetensors", strength=.4, enabled=False),
+                           dict(name="disable.safetensors", strength=.7, enabled=True),
+                           dict(name="legacy.safetensors", strength=1)]
+            saved.save()
+            styles = Styles(folder / "no-builtins", folder)
+            models = ClientModels()
+            models.loras.extend(lora["name"] for lora in saved.loras)
+            updated = [dict(saved.loras[0], enabled=True), dict(saved.loras[1], enabled=False), saved.loras[2]]
+            with patch.object(Styles, "list", return_value=styles), patch.object(style_editor, "USER_FOLDER", folder):
+                revision = style_editor.describe(styles.find(sample.name))["revision"]
+                result = style_editor.update_style(dict(id=sample.name, revision=revision, action="save",
+                                                         values={"loras": updated}), models)
+            self.assertEqual(result["loras"], updated)
+            restored = Style.load(sample)
+            self.assertEqual(restored.loras, updated)
+            self.assertEqual([lora.name for lora in restored.get_models(saved.checkpoints).loras],
+                             ["enable.safetensors", "legacy.safetensors"])
+
     def test_full_strength_edit_and_custom_fill(self):
         style = Styles.list().find("built-in/digital-artwork-xl.json")
         models = ClientModels()
@@ -44,6 +74,44 @@ class ContractTests(unittest.TestCase):
         self.assertFalse(work.inpaint.use_inpaint_model)
         self.assertGreater(work.inpaint.feather, 0)
         self.assertTrue(workflow.create(work, models).node_count)
+
+    def test_full_canvas_uses_krita_sampling_and_preserves_the_result_extent(self):
+        from ai_diffusion.backend.resolution import prepare_diffusion_input
+        from ai_diffusion.settings import PerformanceSettings
+        from unittest.mock import patch
+        style = Styles.list().find("built-in/digital-artwork-xl.json")
+        models = ClientModels()
+        cp = style.checkpoints[0]
+        models.checkpoints[cp] = CheckpointInfo(cp, Arch.sdxl)
+        files = FileLibrary(FileCollection(), FileCollection())
+        canvas = Extent(5658, 2476)
+        def performance(resolution):
+            return PerformanceSettings(batch_size=1, resolution_multiplier=resolution, max_pixel_count=2)
+
+        with patch("bridge.engine.performance_settings", performance):
+            for strength in (.62, 1):
+                with self.subTest(strength=strength):
+                    refine = strength < 1
+                    plan = full_canvas_plan(canvas, style, models, .8, refine)
+                    transfer, _, _, perf = plan
+                    expected, _, _ = prepare_diffusion_input(canvas, None, Arch.sdxl, style, perf, not refine)
+                    self.assertLess(transfer.pixel_count, MAX_PIXELS)
+                    meta = dict(width=transfer.width, height=transfer.height, canvas=list(canvas),
+                                components=3 if refine else 0, style=style.filename, prompt="x",
+                                negative="", strength=strength, resolution=.8)
+                    data = bytes(transfer.pixel_count*3) if refine else b""
+                    unpack(packet(meta, data))
+                    image = image_from_pixels(data, *transfer, 3) if refine else None
+                    work = prepare_work(style, models, files, *transfer, "x", "", strength, image,
+                                        resolution=.8, canvas_plan=plan)
+                    self.assertEqual(work.extent, expected.as_input)
+                    self.assertIs(work.kind, WorkflowKind.refine if refine else WorkflowKind.generate)
+                    if refine:
+                        self.assertIs(work.images.initial_image, image)
+                    with self.assertRaisesRegex(ValueError, "普通整图"):
+                        unpack(packet(meta | {"mode":"add_object"}, data))
+                    with self.assertRaises(ValueError):
+                        unpack(packet(meta | {"canvas":[9000, 9000]}, data))
 
     def test_simple_and_tiled_upscale(self):
         opts = dict(model="upscale.pth", factor=1.5, refine=False, overlap=48, guidance=0.0, use_prompt=True)

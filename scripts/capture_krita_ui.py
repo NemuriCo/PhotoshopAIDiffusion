@@ -15,7 +15,7 @@ REF = ROOT / "reference/krita-ai-diffusion"
 PREVIEW = ROOT / ".runtime/ui-review/krita-1.53.0"
 
 
-def main(widths):
+def main(widths, project_profile=False):
     if PREVIEW.resolve() != PREVIEW:
         raise ValueError("Unexpected linked preview directory")
     # Upstream's design host places .appdata beside ai_diffusion. Give it a private copy.
@@ -47,6 +47,21 @@ def main(widths):
     from ai_diffusion.ui.custom_workflow import CustomWorkflowWidget
     import krita
 
+    if project_profile:
+        data = ROOT / ".runtime/data"
+        sandbox = PREVIEW / ".appdata"
+        if (sandbox.resolve() != sandbox or Styles.default_user_folder != sandbox / "styles"
+                or Styles.default_user_folder.resolve() != Styles.default_user_folder
+                or (sandbox / "settings.json").resolve() != sandbox / "settings.json"):
+            raise ValueError("Unexpected isolated Krita profile")
+        Styles.default_user_folder.mkdir(exist_ok=True)
+        for preset in (data / "styles").glob("*.json"):
+            target = Styles.default_user_folder / preset.name
+            if target.resolve() != target:
+                raise ValueError("Unexpected linked preview preset")
+            shutil.copyfile(preset,target)
+        shutil.copyfile(data / "settings.json", sandbox / "settings.json")
+        settings.load()
     settings.auto_update = False
     settings.server_mode = ServerMode.external
     settings.check_server_resources = False
@@ -65,6 +80,25 @@ def main(widths):
     if not root.connection.client_if_connected:
         raise RuntimeError(root.connection.error)
     try:
+        from ai_diffusion.ui.settings import SettingsDialog
+        settings.server_url = "127.0.0.1:8188"
+        dialog = SettingsDialog(root.server)
+        dialog.resize(1050,660)
+        dialog.show()
+        qt.processEvents()
+        if not dialog.grab().save(str(PREVIEW / "settings-full.png")):
+            raise OSError("Writing original settings screenshot failed")
+        for i, name in enumerate(("connection", "style-settings", "diffusion-settings",
+                                  "interface-settings", "performance-settings", "plugin-settings")):
+            dialog._list.setCurrentRow(i)
+            if name == "style-settings":
+                dialog.styles.current_style = Styles.list().find("built-in/digital-artwork-xl.json")
+            qt.processEvents()
+            if not dialog.grab().save(str(PREVIEW / f"{name}-window.png")):
+                raise OSError(f"Writing original {name} dialog failed")
+            if not dialog._stack.currentWidget().grab().save(str(PREVIEW / f"{name}.png")):
+                raise OSError(f"Writing original settings screenshot failed: {name}")
+        dialog.hide()
         widget = GenerationWidget()
         upscale = UpscaleWidget()
         live = LiveWidget()
@@ -212,6 +246,7 @@ def main(widths):
                 raise OSError("Writing original style picker screenshot failed")
             combo.hidePopup()
         prompt = widget.region_prompt._prompt
+        initial_prompt_lines = settings.prompt_line_count
         spacing = QFontMetrics(prompt.positive.document().defaultFont()).lineSpacing()
         prompt.positive.handle_dragged.emit(4 * spacing + 5)
         settings.show_negative_prompt = True
@@ -227,7 +262,7 @@ def main(widths):
             if not widget.grab().save(str(PREVIEW / f"prompts-{width}.png")):
                 raise OSError("Writing original prompt screenshot failed")
         settings.show_negative_prompt = False
-        settings.prompt_line_count = 2
+        settings.prompt_line_count = initial_prompt_lines
         widget.hide()
         for name, panel, height in [("generation",widget,240),("queue",widget.queue_button._popup,0),
                                     ("upscale",upscale,360)]:
@@ -271,6 +306,15 @@ def main(widths):
             menu.resize(width, menu.sizeHint().height())
             if not menu.grab().save(str(PREVIEW / f"modes-{width}.png")):
                 raise OSError("Writing Qt menu screenshot failed")
+        from ai_diffusion.backend.api import InpaintMode
+        model.inpaint.mode = InpaintMode.add_object
+        widget.update_generate_options()
+        widget.show()
+        for width in widths:
+            widget.resize(width,240)
+            qt.processEvents()
+            if not widget.grab().save(str(PREVIEW / f"inpaint-capture-{width}.png")):
+                raise OSError("Writing original Add Content screenshot failed")
         menu.actions()[-1].trigger()
         widget.show()
         if not widget.custom_inpaint.isVisible():
@@ -286,7 +330,6 @@ def main(widths):
             if not widget.grab().save(str(PREVIEW / f"custom-{width}.png")):
                 raise OSError("Writing custom inpaint screenshot failed")
         capture_history(qt,widths,model.style.filename)
-        from ai_diffusion.backend.api import InpaintMode
         from ai_diffusion.backend.resources import ControlMode
         doc.setSelection(None)
         model.document._poll()
@@ -433,4 +476,5 @@ def capture_history(qt,widths,style):
 
 
 if __name__ == "__main__":
-    main([int(arg) for arg in sys.argv[1:]])
+    main([int(arg) for arg in sys.argv[1:] if arg != "--project-profile"],
+         project_profile="--project-profile" in sys.argv[1:])

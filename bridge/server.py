@@ -3,6 +3,7 @@ import asyncio
 import json
 import logging
 import math
+import re
 import struct
 from contextlib import suppress
 from pathlib import Path
@@ -10,7 +11,10 @@ from pathlib import Path
 from aiohttp import web
 from PyQt5.QtCore import QCoreApplication
 
-from .engine import Engine, MAX_PIXELS, MAX_UPSCALED_PIXELS, available_upscalers, checkpoint_icon, image_from_pixels, result_pixels
+from .engine import (
+    Engine, MAX_PIXELS, MAX_UPSCALED_PIXELS, available_upscalers, checkpoint_icon,
+    encode_live_preview, full_canvas_plan, generation_style, image_from_pixels, result_pixels,
+)
 from .recording import save_frame
 from .animation import keyframes
 from . import custom_workflows, history
@@ -36,6 +40,43 @@ def selection_bounds(value, width, height):
     if min(x, y) < 0 or min(w, h) < 1 or x+w > width or y+h > height:
         raise ValueError("Selection outside the image")
     return Bounds(x, y, w, h)
+
+
+def fit_capture_bounds(required: Bounds, preferred: Bounds):
+    """Keep every required pixel and reduce the surrounding margins to fit the transfer budget."""
+    if required.extent.pixel_count > MAX_PIXELS:
+        raise ValueError(f"重绘范围 {required.width} × {required.height} 超过像素上限，请缩小重绘范围")
+    preferred = Bounds.expand(preferred, required)
+    if preferred.extent.pixel_count <= MAX_PIXELS:
+        return preferred
+
+    left = required.x - preferred.x
+    top = required.y - preferred.y
+    right = preferred.x + preferred.width - required.x - required.width
+    bottom = preferred.y + preferred.height - required.y - required.height
+    steps = max(left, top, right, bottom)
+
+    def with_margins(step):
+        l, t, r, b = (margin * step // steps for margin in (left, top, right, bottom))
+        return Bounds(required.x - l, required.y - t, required.width + l + r, required.height + t + b)
+
+    low, high = 0, steps
+    while low + 1 < high:
+        mid = (low + high) // 2
+        if with_margins(mid).extent.pixel_count <= MAX_PIXELS:
+            low = mid
+        else:
+            high = mid
+    return with_margins(low)
+
+
+def full_canvas_extent(size):
+    if not isinstance(size, list) or len(size) != 2 or any(type(n) is not int or not 1 <= n <= 16383 for n in size):
+        raise ValueError("整图结果的宽高须在 1 到 16383 像素之间")
+    extent = Extent(*size)
+    if not MAX_PIXELS < extent.pixel_count <= MAX_UPSCALED_PIXELS:
+        raise ValueError("整图结果超过像素上限或不需要缩放传输")
+    return extent
 
 
 def unpack(body):
@@ -115,6 +156,11 @@ def unpack(body):
         raise ValueError("Invalid seed")
     if type(resolution) not in (int, float) or not .3 <= resolution <= 1.5:
         raise ValueError("Invalid resolution multiplier")
+    if "canvas" in meta:
+        full_canvas_extent(meta["canvas"])
+        if (live or graph or quality or upscale or preprocessor or region or generation_region or meta.get("mask")
+                or meta.get("mode", "automatic") != "automatic"):
+            raise ValueError("缩放传输只适用于普通整图生成与优化")
     if type(meta.get("document", 0)) is not int or type(meta.get("front", False)) is not bool:
         raise ValueError("Invalid queue settings")
     replace = meta.get("replace", [])
@@ -161,7 +207,8 @@ def unpack(body):
 @web.middleware
 async def local_api(request, handler):
     # Browser forms cannot submit this header. Never opt into cross-origin browser access.
-    if request.headers.get("X-Photoshop-AI") != "1" or request.host.split(":")[0] != "127.0.0.1":
+    local_host = request.host.split(":")[0] == "127.0.0.1" or request.host.lower() == "localhost:7823"
+    if request.headers.get("X-Photoshop-AI") != "1" or not local_host:
         raise web.HTTPForbidden(text="Local plugin requests only")
     try:
         return await handler(request)
@@ -174,9 +221,19 @@ async def local_api(request, handler):
         return web.json_response({"error": str(exc) or type(exc).__name__}, status=502)
 
 
+def local_comfy_url(value):
+    pattern = r"(?:http://)?(?:127\.0\.0\.1|localhost):([0-9]{1,5})/?"
+    match = re.fullmatch(pattern, value.strip(), re.IGNORECASE) if isinstance(value, str) else None
+    port = int(match[1]) if match else 0
+    if not 1 <= port <= 65535 or port == 7823:
+        raise ValueError("请输入本机 ComfyUI 的网址，例如 127.0.0.1:8188")
+    return f"http://127.0.0.1:{port}"
+
+
 def application(engine, exchange=None):
     app = web.Application(middlewares=[local_api], client_max_size=MAX_BODY + 1)
     recording_lock = asyncio.Lock()
+    submission_lock = asyncio.Lock()
     exchange = exchange or Path(__file__).resolve().parents[1] / ".runtime/exchange"
     if exchange.resolve() != exchange:
         raise ValueError("Exchange directory must be inside the project")
@@ -187,12 +244,24 @@ def application(engine, exchange=None):
                                   "connected": engine.connected.is_set(), "exchange": str(exchange)})
 
     async def catalog(request):
-        await engine.connect()
-        initial = Styles.list().default
-        return web.json_response({"styles": engine.styles(), "comfy": engine.url, "queue": True, "generation_modes": True, "multi_layer_regions": True, "generation_region": True, "live":True, "recording":True, "animation_sampling":True, "custom_workflows":True,
+        target = None
+        raw = await request.read()
+        if raw:
+            payload = json.loads(raw)
+            if not isinstance(payload, dict):
+                raise ValueError("需要服务器网址")
+            target = local_comfy_url(payload.get("server_url"))
+        async with submission_lock:
+            await engine.connect(target)
+        styles = Styles.list()
+        initial = styles.find(settings.document_defaults.get("style", "")) or styles.default
+        return web.json_response({"styles": engine.styles(), "comfy": engine.url, "queue": True, "generation_modes": True, "multi_layer_regions": True, "generation_region": True, "live":True, "recording":True, "animation_sampling":True, "custom_workflows":True, "large_canvas":True,
                                   "recentStyles": settings.recent_styles, "recentStylesCount": settings.recent_styles_count,
                                   "initialStyle": {"id":initial.filename, "name":initial.name,
                                                    "icon":checkpoint_icon(resolve_arch(initial, engine.client.models))},
+                                  "promptLines": settings.prompt_line_count, "promptLinesLive": settings.prompt_line_count_live,
+                                  "defaultUpscaler": settings.document_defaults.get("upscale_model", ""),
+                                  "performance": {"maxPixels": settings.max_pixel_count, "tiledVae": settings.tiled_vae},
                                   "models": list(engine.client.models.checkpoints),
                                   "loras": list(engine.client.models.loras),
                                   "upscalers": available_upscalers(engine.client.models)})
@@ -202,10 +271,23 @@ def application(engine, exchange=None):
         width, height = query["width"], query["height"]
         if any(type(n) is not int or not 1 <= n <= 300000 for n in (width, height)):
             raise ValueError("Invalid Photoshop canvas")
-        mask = selection_bounds(query["mask"], width, height)
         strength = query["strength"]
         if type(strength) not in (int, float) or not 0 < strength <= 1:
             raise ValueError("无效的生成强度")
+        if query.get("full_canvas") is True:
+            extent = full_canvas_extent([width, height])
+            resolution, editing, style_id = query.get("resolution", 1.0), query.get("editing", False), query.get("style")
+            if (type(resolution) not in (int, float) or not .3 <= resolution <= 1.5 or
+                    type(editing) is not bool or not isinstance(style_id, str)):
+                raise ValueError("无效的整图采样设置")
+            await engine.connect()
+            models = engine.client.models
+            style = generation_style(Styles.list().find(style_id), models, editing)
+            if not style or style.preferred_checkpoint(models.checkpoints) == "not-found":
+                raise ValueError("所选风格的模型不可用")
+            size, _, _, _ = full_canvas_plan(extent, style, models, resolution, strength < 1 or editing)
+            return web.json_response(dict(width=size.width, height=size.height))
+        mask = selection_bounds(query["mask"], width, height)
         kind = WorkflowKind.inpaint if strength == 1 and not query.get("editing") else WorkflowKind.refine_region
         extent = Extent(width, height)
         original = mask
@@ -227,20 +309,23 @@ def application(engine, exchange=None):
             pad = max(int(mods.feather_rel*factor), mods.feather_min_px) + mods.pad_offset_px + int(mods.pad_rel*factor)
             if mods.invert:
                 mask = selection_bounds(query["inverse_bounds"], width, height)
-            mask = Bounds.clamp(Bounds.pad(mask,pad,min_size=mods.size_min_px,multiple=mods.multiple),extent)
+            preferred = Bounds.clamp(Bounds.pad(mask,pad,min_size=mods.size_min_px,multiple=mods.multiple),extent)
+            mask = fit_capture_bounds(mask, preferred)
         context = mask if query.get("live") else compute_bounds(extent, mask, kind)
-        if query.get("plan") and mode is InpaintMode.custom:
-            choice = query["context"]
+        choice = query["context"] if query.get("plan") and mode is InpaintMode.custom else "automatic"
+        if choice == "automatic":
+            context = fit_capture_bounds(mask, context)
+        else:
             if choice == "mask_bounds":
                 context = mask
             elif choice == "entire_image":
                 context = Bounds.from_extent(extent)
             elif choice == "layer_bounds":
                 context = Bounds.expand(selection_bounds(query["layer_bounds"],width,height),mask)
-            elif choice != "automatic":
+            else:
                 raise ValueError("无效的重绘上下文")
-        if context.area > MAX_PIXELS:
-            raise ValueError("Inpaint context exceeds 8 Mi pixels")
+            if context.extent.pixel_count > MAX_PIXELS:
+                raise ValueError(f"指定的重绘区域 {context.width} × {context.height} 超过像素上限，请改用「自动内容」")
         def rectangle(b):
             return dict(left=b.x, top=b.y, right=b.x+b.width, bottom=b.y+b.height)
         if query.get("plan"):
@@ -263,7 +348,8 @@ def application(engine, exchange=None):
     async def create(request):
         meta, pixels = unpack(await request.read())
         engine.expire()
-        keys = await engine.submit(meta, pixels)
+        async with submission_lock:
+            keys = await engine.submit(meta, pixels)
         jobs = [dict(id=key, width=engine.jobs[key].width, height=engine.jobs[key].height,
                      seed=engine.jobs[key].seed) for key in keys]
         return web.json_response(jobs[0] | {"jobs": jobs}, status=202)
@@ -317,7 +403,10 @@ def application(engine, exchange=None):
                 preview = Image.scale(image, image.extent.scale_keep_aspect(thumb))
                 return web.Response(body=bytes(preview.to_bytes()), content_type="image/png")
             if output == "live-preview":
-                return web.Response(body=bytes((item.live_preview or item.image).to_bytes()), content_type="image/png")
+                if item.live_preview is None:
+                    item.live_preview = await asyncio.to_thread(encode_live_preview, image, item.live_canvas)
+                    item.live_canvas = None
+                return web.Response(body=item.live_preview, content_type="image/png")
             if output == "live-png":
                 width,height = (int(request.query[k]) for k in ("width","height"))
                 if width*height > MAX_PIXELS:
@@ -483,6 +572,8 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.comfy_port <= 65535:
         parser.error("ComfyUI port must be 1..65535")
+    if settings.default_path.is_file() and settings.default_path.resolve() == settings.default_path:
+        settings.load()
     web.run_app(application(Engine(f"http://127.0.0.1:{args.comfy_port}")), host="127.0.0.1", port=7823)
 
 

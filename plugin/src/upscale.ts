@@ -27,10 +27,10 @@ export function upscaleLabels(tr: Translator) {
     ["overlapLabel", "分块重叠", "Tile Overlap"], ["usePromptLabel", "使用提示词", "Use Prompt"]
   ] as const) get(id).textContent = tr(zh, en);
 }
-export function loadUpscalers(names: string[], tr: Translator) {
+export function loadUpscalers(names: string[], tr: Translator, preferred?:string) {
   const labels: Record<string,string> = {"4x_NMKD-Superscale-SP_178000_G.pth":"Default",
     "OmniSR_X4_DIV2K.safetensors":"Fast","HAT_SRx4_ImageNet-pretrain.pth":"Quality","Real_HAT_GAN_sharper.pth":"Sharp"};
-  choices("upscaler", names.length ? names.map(name => [name, labels[name] ? labels[name] + " (" + name.replace(/\.(pth|safetensors)$/, "") + ")" : name]) : [["", tr("无放大模型", "No upscale models")]], names[0] || "");
+  choices("upscaler", names.length ? names.map(name => [name, labels[name] ? labels[name] + " (" + name.replace(/\.(pth|safetensors)$/, "") + ")" : name]) : [["", tr("无放大模型", "No upscale models")]], preferred && names.includes(preferred) ? preferred : names[0] || "");
 }
 export const inUpscale = () => select("workspace").value === "upscale";
 export function upscaleSettings() {

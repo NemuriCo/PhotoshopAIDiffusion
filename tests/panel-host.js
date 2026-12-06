@@ -1,10 +1,16 @@
 // Run the packaged entry point in a Photoshop UXP script dialog using a disposable blank document.
 const ps = require("photoshop");
-const result = {host:require("uxp").host.version,version:config.version,archive:config.archive,requests:[],passed:false};
+const result = {host:require("uxp").host.version,version:config.version,archive:config.archive,panelWidth:config.panelWidth,requests:[],passed:false};
 const sleep = ms => new Promise(ok=>setTimeout(ok,ms));
 const el = id => document.getElementById(id);
 let externalWorkflow=true;
+let simulateOffline=false;
+let bridgeLaunches=0;
+let captureAddContent=false;
+let liveJob;
+let styleFixture;
 const reviewIds=[];
+let holdPreview, releasePreview;
 const historyScene=config.scene==="history" || config.scene==="history-menu";
 let exportsRequested=0;
 async function renderExport(query,body){
@@ -21,13 +27,74 @@ async function renderExport(query,body){
 }
 const readBridge = (url, options={}) => {
   const route = (options.method || "GET") + " " + url;
-  if(historyScene){
-    if(options.method==="POST" && (url.includes("/jobs/history-1/history-image?") || url.includes("/history/pixels?"))){
-      const path=url.slice("http://127.0.0.1:7823".length);
-      result.requests.push("本地像素验收 "+path);
-      return renderExport(path,options.body);
+  if(simulateOffline && url.endsWith("/health"))throw Error("连接测试：服务暂不可用");
+  if(styleFixture && url.endsWith("/styles")){
+    const reply=data=>Promise.resolve({ok:true,json:async()=>data});
+    if(options.method!=="POST"){
+      styleFixture.reads++;
+      return reply({...styleFixture.catalog,styles:[styleFixture.preset]});
     }
-    const sample=reviewHistoryResponse(url.slice("http://127.0.0.1:7823".length),options.method || "GET",config.historyFixture,options.body,reviewIds);
+    const body=JSON.parse(options.body), preset=styleFixture.preset;
+    if(body.id!==preset.id || body.action!=="save" || body.revision!==preset.revision ||
+       body.values.loras.length!==1 || body.values.loras[0].enabled!==true ||
+       body.values.loras[0].name!==preset.loras[0].name || body.values.loras[0].strength!==preset.loras[0].strength)
+      throw Error("保存请求没有保留 LoRA 勾选状态和强度");
+    styleFixture.writes++;
+    styleFixture.preset={...preset,...body.values,revision:"native-saved"};
+    return reply({style:styleFixture.preset});
+  }
+  if(liveJob){
+    const path=url.slice(config.bridgeOrigin.length);
+    const reply=data=>Promise.resolve({ok:true,json:async()=>data});
+    if(options.method==="POST" && path==="/jobs"){
+      const size=new DataView(options.body).getUint32(0);
+      const header=new Uint8Array(options.body,4,size);
+      const meta=JSON.parse(decodeURIComponent(escape(String.fromCharCode(...header))));
+      if(!meta.live || meta.width!==512 || meta.height!==512 || liveJob.submitted)throw Error("实时画布未正确提交");
+      liveJob.submitted=true;
+      return reply({id:"native-live-test"});
+    }
+    if(path==="/jobs/native-live-test" && options.method==="DELETE"){
+      liveJob.released=true;
+      return reply({});
+    }
+    if(path==="/jobs/native-live-test")return reply({state:liveJob.state,progress:liveJob.progress});
+    if(path==="/jobs/native-live-test/cancel" && options.method==="POST"){
+      liveJob.cancelled=true;
+      return reply({cancelled:true});
+    }
+  }
+  if(captureAddContent && route.endsWith("/context")){
+    const request=JSON.parse(options.body);
+    if(request.mode!=="add_object" || request.mask.join()!=="128,128,256,256")
+      throw Error("添加内容没有把真实选区交给 Bridge");
+    const target={left:128,top:128,right:384,bottom:384};
+    const context={left:96,top:96,right:416,bottom:416};
+    return Promise.resolve({ok:true,json:async()=>({target,context,invert:false})});
+  }
+  if(captureAddContent && options.method==="POST" && url.endsWith("/jobs")){
+    const size=new DataView(options.body).getUint32(0);
+    const data=new Uint8Array(options.body);
+    const meta=JSON.parse(decodeURIComponent(escape(String.fromCharCode(...data.subarray(4,4+size)))));
+    const pixelCount=320*320*meta.components, maskCount=256*256;
+    if(meta.mode!=="add_object" || meta.mask.join()!=="32,32,256,256" || ![3,4].includes(meta.components) ||
+       data.length!==4+size+pixelCount+maskCount || data.at(-1)!==255)
+      throw Error("照片和蒙版未按真实选区打包");
+    result.addContent={mode:meta.mode,context:[meta.width,meta.height],mask:meta.mask,components:meta.components,submitted:false};
+    throw Error("验收到达任务提交前，未向 ComfyUI 发送");
+  }
+  if(historyScene){
+    const livePixels=/\/jobs\/history-[01]\/pixels$/.test(url);
+    if(livePixels || options.method==="POST" && (url.includes("/jobs/history-1/history-image?") || url.includes("/history/pixels?"))){
+      const path=url.slice(config.bridgeOrigin.length);
+      result.requests.push("本地像素验收 "+path);
+      if(path==="/jobs/history-0/pixels" && holdPreview){
+        holdPreview=false;
+        return new Promise(resolve=>{releasePreview=()=>resolve(renderExport(path,new ArrayBuffer(0)));});
+      }
+      return renderExport(path,options.body || new ArrayBuffer(0));
+    }
+    const sample=reviewHistoryResponse(url.slice(config.bridgeOrigin.length),options.method || "GET",config.historyFixture,options.body,reviewIds);
     if(sample){result.requests.push("本地样例 "+route);return Promise.resolve(sample);}
   }
   if (!Object.prototype.hasOwnProperty.call(config.catalogResponses,route)) throw Error("Unexpected panel request: "+route);
@@ -42,6 +109,17 @@ const readBridge = (url, options={}) => {
   return Promise.resolve({ok:true,json:async()=>config.catalogResponses[route]});
 };
 function bundled(name) {
+  if(name==="uxp" && config.scene==="connection")return {host:require(name).host,shell:{openPath:async path=>{
+    if(path!==modules["bridge-launcher.json"].path || !path.endsWith("\\start-bridge.cmd") || !simulateOffline)
+      throw Error("启动的不是项目 Bridge 文件");
+    bridgeLaunches++;
+    setTimeout(()=>{simulateOffline=false;},450);
+    return "";
+  }}};
+  if(name==="uxp" && config.scene==="generation"){
+    const uxp=require(name);
+    return {host:uxp.host,storage:uxp.storage};
+  }
   // PSJS owns a separate permission grant. Provide the same project folder a user selects in the CCX.
   if (name==="uxp" && (config.exchangeUrl || historyScene)) {
     const uxp=require(name), fs=uxp.storage.localFileSystem;
@@ -55,9 +133,13 @@ function bundled(name) {
   }
   return modules[key];
 }
-let doc,dialog,opened,css;
+let doc,dialog,opened,css,settings,settingsOpened;
 try {
-  doc=await ps.app.createDocument({width:512,height:512,resolution:72,fill:config.scene==="frame"?"transparent":"white",name:"面板尺寸测试"});
+  for(let attempt=0;attempt<5 && !doc;attempt++){
+    doc=await ps.app.createDocument({width:512,height:512,resolution:72,fill:config.scene==="frame"?"transparent":"white",name:"面板尺寸测试"});
+    if(!doc)await sleep(400);
+  }
+  if(!doc)throw Error("Photoshop 未创建专用测试文档");
   let river,stone;
   if(config.regionScene)river=await doc.createLayer({name:"流水"});
   const chooseLayer=async layer=>{
@@ -85,10 +167,11 @@ try {
   css.textContent=config.css;
   document.body.appendChild(css);
   dialog=document.createElement("dialog");
-  if (config.scene!=="generation") dialog.style.height=config.scene.startsWith("control-values")?"620px":config.regionScene?"520px":"400px";
+  if (config.scene!=="generation") dialog.style.height=config.dialogHeight+"px";
   dialog.innerHTML=config.html;
   document.body.appendChild(dialog);
-  opened=dialog.uxpShowModal({title:config.title,size:{width:(config.panelWidth || 360)+62,height:config.scene.startsWith("control-values")?620:config.regionScene?520:400}});
+  opened=dialog.uxpShowModal({title:config.title,size:{width:config.panelWidth+62,height:config.dialogHeight}});
+  if(config.scene==="prompts")el("showNegative").checked=true;
   bundled("./entry.js");
   const status=el("status"), style=el("style"), action=el("generate");
   for (let i=0;i<60 && (!style.getAttribute("data-selected-style") || action.disabled);i++)
@@ -101,11 +184,14 @@ try {
   if (action.disabled || !result.startStyle) throw Error("面板未就绪："+result.status+" "+el("documentState").textContent);
   if (result.strengthLabel!=="强度: ") throw Error("宿主默认语言错误："+result.strengthLabel);
   const click=async button=>{button.dispatchEvent(new Event("click",{bubbles:true})); await sleep(100);};
+  const modeButtons=()=>Array.from(el("modeMenu").querySelectorAll("button"));
+  const modeButton=name=>Array.from(el("modeMenu").children)
+    .find(row=>row.querySelector("img")?.getAttribute("src")==="assets/"+name+"-dark.png")?.querySelector("button");
   await click(style);
   result.open=style.getAttribute("aria-expanded");
   const item=Array.from(el("styleMenu").children).find(i=>i.getAttribute("data-style-id")==="built-in/digital-artwork-xl.json");
   if (!item) throw Error("原版风格未出现在宿主列表中");
-  await click(item);
+  await click(item.querySelector("button") || item);
   result.selected=style.getAttribute("data-selected-style");
   await click(el("generateStrengthDown"));
   result.strength=Number(el("strengthNumber").value);
@@ -113,6 +199,35 @@ try {
     throw Error("宿主风格或强度点击未生效");
   el("strengthNumber").value="100";
   el("strengthNumber").dispatchEvent(new Event("change",{bubbles:true}));
+  if(config.scene==="generation"){
+    const savedStrength=async()=>{
+      const [reply]=await ps.action.batchPlay([{_obj:"get",_target:[{_property:"generatorSettings"},{_ref:"document",_id:doc.id}]}],{});
+      const data=reply.generatorSettings?.photoshopAIDiffusionGeneration?.json;
+      return data?JSON.parse(data).state.strength:undefined;
+    };
+    for(let n=0;n<30 && await savedStrength()!==100;n++)await sleep(50);
+    if(await savedStrength()!==100)throw Error("强度初值未保存");
+    const slider=el("strength"), handle=el("strengthHandle").getBoundingClientRect(), track=slider.getBoundingClientRect();
+    const pointer=(target,type,clientX)=>{
+      const event=new Event(type,{bubbles:true,cancelable:true});
+      for(const [key,value] of Object.entries({button:0,pointerId:71,clientX}))Object.defineProperty(event,key,{value});
+      target.dispatchEvent(event);
+    };
+    // A synthetic pointer has no native capture. The remaining event flow runs in the real UXP panel.
+    slider.setPointerCapture=()=>{};
+    pointer(slider,"pointerdown",handle.left+handle.width/2);
+    for(const fraction of [.8,.6,.45])pointer(document,"pointermove",track.left+track.width*fraction);
+    await sleep(250);
+    const shown=Number(el("strengthNumber").value);
+    if(shown>=100 || await savedStrength()!==100)throw Error("拖动未更新显示，或在拖动时写入了 PSD");
+    pointer(document,"pointerup",track.left+track.width*.45);
+    for(let n=0;n<30 && await savedStrength()!==shown;n++)await sleep(50);
+    if(await savedStrength()!==shown)throw Error("松开滑块后没有保存最终强度");
+    result.strengthGesture={duringDrag:100,displayed:shown,afterRelease:await savedStrength()};
+    el("strengthNumber").value="100";
+    el("strengthNumber").dispatchEvent(new Event("change",{bubbles:true}));
+    await sleep(150);
+  }
   if(config.regionScene){
     const box=el("conditioning");
     if(config.switchScene){el("positive").value="雨后的河岸";el("positive").dispatchEvent(new Event("input",{bubbles:true}));}
@@ -132,6 +247,8 @@ try {
       button:from.title,fromRegionsInDetails:!!box.querySelector(".controlAdvanced .controlActionText"),advancedOpened:expanded()==="true"};
     await click(more());
     result.regionUI.collapsed=expanded()==="false" && !box.querySelector(".controlAdvanced");
+    // Collapsing the native controls replaces this row. Wait for UXP to lay out its replacement.
+    for(let n=0;n<30 && !box.querySelector(".controlPreset")?.getBoundingClientRect().width;n++)await sleep(100);
     result.regionUI.bar=rect(box.querySelector(".controlBar"));
     result.regionUI.preset=rect(box.querySelector(".controlPreset"));
     result.regionUI.icons={};
@@ -188,10 +305,10 @@ try {
       if(config.scene==="region-refine"){
         el("strengthNumber").value="55";el("strengthNumber").dispatchEvent(new Event("change",{bubbles:true}));
       }
-      await click(el("mode"));menuLabels=Array.from(el("modeMenu").children,b=>b.textContent);
-      await click(el("modeMenu").children[1]);
+      await click(el("mode"));menuLabels=modeButtons().map(b=>b.getAttribute("aria-label"));
+      await click(modeButtons()[1]);
       if(el("customInpaint").style.display!=="flex")throw Error("当前区域自定义设置未显示");
-      await click(el("mode"));await click(el("modeMenu").children[0]);
+      await click(el("mode"));await click(modeButtons()[0]);
     }
     result.regionButton={rect:rect(toggle),tip:toggle.title,operation:el("generateLabel").textContent,choices:menuLabels};
     if(toggle.disabled || toggle.getAttribute("aria-pressed")!==String(activeMode))throw Error("活动图层开关状态错误");
@@ -205,7 +322,7 @@ try {
     }
     const header=rect(el("regionAbove").querySelector(".regionHeader")), editor=rect(shown?edit:root);
     const previews=Array.from(area.querySelectorAll(".regionPreview")).map(rect);
-    if(header[3]!==33 || editor[3]!==44 || previews.length!==2 || previews.some(r=>r[3]!==35))
+    if(header[3]!==33 || editor[3]!==config.regionEditorHeight || previews.length!==2 || previews.some(r=>r[3]!==35))
       throw Error("区域编辑器或摘要行高度与原版不符："+JSON.stringify({header,editor,previews}));
     const thumbs=Array.from(area.querySelectorAll("[data-thumbnail-layer]"));
     if(thumbs.length!==2 || thumbs.some(img=>img.className!=="regionThumbnail"))
@@ -215,11 +332,43 @@ try {
   }
   if(historyScene){
     const history=el("history"),fixture=config.historyFixture;
+    const active=doc.activeLayers[0].id;
+    const canvasLayer=()=>Array.from(doc.layers).find(l=>l.name.startsWith("[预览]"));
+    const waitForPreview=async expected=>{
+      const matches=()=>expected?!!canvasLayer()?.allLocked:!canvasLayer();
+      for(let n=0;n<40 && !matches();n++)await sleep(100);
+      if(!matches())throw Error("画布预览状态不符："+JSON.stringify({expected,status:status.textContent,
+        layers:Array.from(doc.layers,l=>({id:l.id,name:l.name,locked:l.allLocked})),
+        current:doc.activeLayers[0]?.id,selected:!!history.querySelector(".historySelected")}));
+    };
     el("positive").value=fixture.metadata.prompt;el("negative").value=fixture.metadata.negative_prompt;
     for(let i=0;i<2;i++){
       await click(action);
       for(let n=0;n<40 && history.querySelectorAll(".historyThumb").length<=i;n++)await sleep(100);
     }
+    await waitForPreview(true);
+    await sleep(150);
+    if(doc.activeLayers[0].id!==active || !canvasLayer().allLocked)
+      throw Error("画布预览改变了当前图层或未锁定："+JSON.stringify({active,now:doc.activeLayers[0].id,locked:canvasLayer().allLocked,status:status.textContent}));
+    await click(history.querySelector(".historySelected").children[0]);
+    await waitForPreview(false);
+    await sleep(300);
+    holdPreview=true;
+    const first=history.querySelectorAll(".historyThumb")[0].children[0];
+    await click(first);
+    for(let n=0;n<30 && !releasePreview;n++)await sleep(100);
+    if(!releasePreview)throw Error("历史图像下载没有进入延迟测试");
+    await sleep(300);
+    await click(first);
+    if(history.querySelector(".historySelected") || canvasLayer())throw Error("下载期间未能取消选中");
+    await click(history.querySelectorAll(".historyThumb")[1].children[0]);
+    await waitForPreview(true);
+    const newest=canvasLayer().id;
+    releasePreview();
+    await sleep(500);
+    if(canvasLayer()?.id!==newest)throw Error("较早的下载覆盖了当前预览");
+    result.canvasPreview={automatic:true,toggled:true,locked:canvasLayer().allLocked,sourceLayerPreserved:true,
+      cancelWhileDownloading:true,staleDownloadIgnored:true};
     result.thumbnails=history.querySelectorAll(".historyThumb").length;
     for(let n=0;n<30 && !history.querySelector(".historyThumb")?.getBoundingClientRect().width;n++)await sleep(100);
     const origin=history.getBoundingClientRect();
@@ -230,8 +379,12 @@ try {
     result.header=history.querySelector(".historyHeader")?.textContent;
     if(result.thumbnails!==2 || result.header!==fixture.header)throw Error("历史记录不符："+status.textContent);
     const menu=el("historyMenu");
+    for(let n=0;n<20 && !history.querySelector(".historySelected");n++)await sleep(100);
     const selected=history.querySelector(".historySelected");
-    if(!selected)throw Error("宿主未标记选中项："+status.textContent);
+    if(!selected)throw Error("宿主未标记选中项："+JSON.stringify({status:status.textContent,
+      buttons:Array.from(history.querySelectorAll(".historyHit"),b=>b.getAttribute("aria-pressed")),
+      layers:Array.from(doc.layers,l=>[l.name,l.allLocked]),result:el("result").style.display,
+      preview:el("preview").style.display}));
     const context=selected.querySelector(".historyContext");
     if(!context)throw Error("缩略图缺少菜单按钮："+selected.style.width+" / "+status.textContent);
     await click(context.children[0]);
@@ -292,6 +445,175 @@ try {
     if (result.action!=="生成单帧" || !result.emptyTarget || result.target!==doc.activeLayers[0].id || el("status").textContent)
       throw Error("宿主未正确显示空白目标层："+el("status").textContent);
   }
+  switch(config.scene){
+    case "connection":
+    case "diffusion-settings":
+    case "interface-settings":
+    case "performance-settings":
+    case "plugin-settings":
+    case "style-settings": {
+      dialog.close();await opened;opened=undefined;
+      settings=el("settingsDialog");
+      if(!settings)throw Error("缺少独立设置窗口");
+      const open=settings.uxpShowModal.bind(settings);
+      settings.uxpShowModal=options=>{
+        result.settingsWindow=options.title==="配置图像扩散";
+        settingsOpened=open({...options,title:config.title});
+        return settingsOpened;
+      };
+      await click(el("settingsToggle"));
+      if(!result.settingsWindow || settings.parentElement!==document.body)throw Error("设置没有打开为独立窗口");
+      for(const [tab,page] of [["interfaceTab","interfaceSettings"],["diffusionTab","diffusionSettings"],["performanceTab","performanceSettings"],["pluginTab","pluginSettings"],["connectionTab","connectionSettings"]]){
+        await click(el(tab));
+        if(el(page).style.display!=="block")throw Error("设置页没有切换："+page);
+      }
+      if(config.scene==="connection"){
+        simulateOffline=true;
+        await click(el("connect"));
+        if(bridgeLaunches!==1 || el("connect").textContent!=="正在启动…")throw Error("中转服务未进入启动状态");
+        for(let i=0;i<50 && !el("connection").textContent.startsWith("已连接");i++)await sleep(100);
+        if(bridgeLaunches!==1 || !el("connection").textContent.startsWith("已连接"))throw Error("中转服务就绪后未自动连接");
+        await click(el("connect"));
+        if(bridgeLaunches!==1 || !el("connection").textContent.startsWith("已连接") || el("serverUrl").disabled)throw Error("在线重连不应再启动中转服务");
+        result.bridgeStart={launches:bridgeLaunches,automaticConnect:true};
+      }else if(config.scene==="style-settings"){
+        await click(el("editStyles"));
+        for(let i=0;i<40 && !el("styleEditor").querySelector("select");i++)await sleep(100);
+        const picker=el("styleEditor").querySelector("select");
+        if(!picker || picker.value!==style.getAttribute("data-selected-style"))
+          throw Error("风格下拉与当前风格不符："+picker?.value);
+        await sleep(200);
+        result.styleFields=Array.from(el("styleEditor").querySelectorAll("textarea,.settingsStyleHelp,.settingsStyleLabel"),node=>{
+          const r=node.getBoundingClientRect();return [node.tagName,r.y,r.height];
+        });
+      }else{
+        const tab={ "diffusion-settings":"diffusionTab","interface-settings":"interfaceTab",
+          "performance-settings":"performanceTab","plugin-settings":"pluginTab"}[config.scene];
+        await click(el(tab));
+      }
+      break;
+    }
+    case "live": {
+      await click(el("workspace"));await click(el("chooseLive"));
+      const set=(id,value)=>{
+        el(id).value=String(value);
+        el(id).dispatchEvent(new Event("change",{bubbles:true}));
+      };
+      set("liveSeed",4294967295);
+      await click(el("seedDown"));
+      if(el("liveSeed").value!=="4294967294")throw Error("实时种子减量错误");
+      await click(el("seedUp"));
+      if(el("liveSeed").value!=="4294967295")throw Error("实时种子增量错误");
+      set("liveSeed",42);
+      set("livePercent",30);
+      await click(el("strengthUp"));
+      if(Number(el("livePercent").value)<=30)throw Error("实时强度增量错误");
+      await click(el("strengthDown"));
+      set("livePercent",30);
+      const icons=Array.from(document.querySelectorAll("#liveActions .commandArt img, #liveParams .iconCommand img"));
+      const steps=Array.from(el("liveParams").querySelectorAll(".stepFace"));
+      const rect=node=>{const r=node.getBoundingClientRect();return [r.x,r.y,r.width,r.height];};
+      result.liveFields={icons:icons.map(rect),steps:steps.map(rect),inputs:[rect(el("livePercent")),rect(el("liveSeed"))]};
+      if(icons.length!==6 || result.liveFields.icons.some(r=>r[2]!==16 || r[3]!==16) ||
+         steps.length!==4 || result.liveFields.steps.some(r=>r[2]!==14 || r[3]!==11))
+        throw Error("实时图标或步进箭头尺寸错误："+JSON.stringify(result.liveFields));
+      break;
+    }
+    case "upscale":
+      await click(el("workspace"));await click(el("chooseUpscale"));
+      break;
+    case "styles":
+    case "styles-narrow": {
+      const prompt=el("positive"), menu=el("styleMenu");
+      prompt.style.height="220px";
+      prompt.value="雨后小路";
+      await sleep(100);
+      const height=prompt.getBoundingClientRect().height;
+      await click(style);
+      const rect = node => {
+        const r=node.getBoundingClientRect();
+        return {left:r.x,top:r.y,bottom:r.y+r.height,w:r.width,h:r.height};
+      };
+      const measure=()=>{
+        const rows=Array.from(menu.children).filter(row=>row.getAttribute("role")==="option");
+        return {menu:rect(menu), face:rect(el("styleFace")), prompt:rect(prompt),
+          icons:rows.map(row=>rect(row.querySelector("img"))), rows:rows.map(row=>rect(row))};
+      };
+      const open=measure();
+      if(Math.abs(open.menu.left-open.face.left)>1 || Math.abs(open.menu.w-open.face.w)>1 ||
+          open.menu.top<open.face.bottom-1 || open.prompt.top<open.menu.bottom-1 ||
+          open.icons.length<2 || open.icons.some(icon=>icon.w!==16 || icon.h!==16) ||
+          open.rows.some(row=>row.h!==26))
+        throw Error("风格菜单尺寸或与提示词的位置不符："+JSON.stringify(open));
+      const choice=menu.querySelector("[data-style-id=\x27built-in/digital-artwork-xl.json\x27]");
+      await click(choice.querySelector("button") || choice);
+      if(menu.style.display!=="none" || prompt.value!=="雨后小路" || rect(prompt).h!==height)
+        throw Error("关闭风格后未保留提示词和高度："+JSON.stringify({display:menu.style.display,text:prompt.value,height,after:rect(prompt).h}));
+      await click(style);
+      result.styleMenu=measure();
+      break;
+    }
+    case "prompts": {
+      const grip=el("promptGrip");
+      for(let i=0;i<40 && Number(grip.getAttribute("aria-valuenow"))!==4;i++){
+        const key=new Event("keydown",{bubbles:true,cancelable:true});
+        Object.defineProperty(key,"key",{value:Number(grip.getAttribute("aria-valuenow"))<4?"ArrowDown":"ArrowUp"});
+        grip.dispatchEvent(key);
+      }
+      if(el("negativeField").style.display!=="block" || grip.getAttribute("aria-valuenow")!=="4")
+        throw Error("正负提示词面板未进入对照状态");
+      const long="画面保留原始构图和色彩。".repeat(64)+"最后一行";
+      for(const id of ["positive","negative","regionalPositive"]){
+        const field=el(id), previous=field.value;field.value=long;
+        if(field.value!==long)throw Error(id+" 提示词在 "+field.value.length+" 字处被截断");
+        field.value=previous;
+      }
+      result.promptCharacters=long.length;
+      break;
+    }
+    case "queue":
+      await click(el("queueToggle"));
+      el("fixedSeed").checked=true;
+      el("seed").value="42";
+      const enqueue=el("enqueue");
+      enqueue.dispatchEvent(new Event("change",{bubbles:true}));
+      if(el("seed").disabled || el("seed").value!=="42")throw Error("队列未设置固定种子");
+      break;
+    case "modes":
+    case "inpaint-capture":
+    case "custom": {
+      const px=_value=>({_unit:"pixelsUnit",_value});
+      const [selected]=await ps.action.batchPlay([{_obj:"set",_target:[{_ref:"channel",_property:"selection"}],
+        to:{_obj:"rectangle",top:px(128),left:px(128),bottom:px(384),right:px(384)}}],{});
+      if(selected._obj==="error")throw Error(selected.message);
+      document.dispatchEvent(new Event("pointerenter"));
+      for(let i=0;i<30 && el("modeMenu").children.length<=3;i++)await sleep(100);
+      if(el("modeMenu").children.length<=3)throw Error("未识别测试选区");
+      await click(el("mode"));
+      if(config.scene==="custom")await click(modeButtons().at(-1));
+      if(config.scene==="modes"){
+        const rows=Array.from(el("modeMenu").children);
+        result.modeRows=rows.map(row=>{
+          const box=row.getBoundingClientRect(), icon=row.querySelector("img").getBoundingClientRect();
+          return {label:row.querySelector("button").getAttribute("aria-label"),height:box.height,
+            icon:[icon.width,icon.height],offset:icon.left-box.left};
+        });
+        if(result.modeRows.length!==8 || result.modeRows.some(r=>r.height!==26 || r.icon.join()!=="16,16" || r.offset>14))
+          throw Error("重绘菜单图标或行尺寸不符："+JSON.stringify(result.modeRows));
+      }
+      if(config.scene==="inpaint-capture"){
+        const button=modeButton("inpaint-add_object");
+        if(!button)throw Error("没有找到添加内容");
+        await click(button);
+        captureAddContent=true;
+        await click(action);
+        for(let i=0;i<50 && !status.textContent;i++)await sleep(100);
+        if(!result.addContent || !status.textContent.includes("验收到达任务提交前"))throw Error("添加内容失败："+status.textContent);
+        status.textContent="";
+      }
+      break;
+    }
+  }
   if(config.scene.startsWith("control-values")){
     await sleep(200);
     const box=el("conditioning"), rr=node=>{const b=node.getBoundingClientRect();return [b.x,b.y,b.width,b.height].map(Math.round);};
@@ -301,29 +623,162 @@ try {
       result.regionUI.icons[img.getAttribute("src").split("/").pop()]=rr(img);
     }
   }
-  for (const img of dialog.querySelectorAll("img")) {
-    const asset=config.icons[img.getAttribute("src")];
-    if (asset) img.setAttribute("src",asset);
-  }
+  const showIcons=()=>{
+    for (const img of dialog.querySelectorAll("img")) {
+      const asset=config.icons[img.getAttribute("src")];
+      if (asset) img.setAttribute("src",asset);
+    }
+  };
+  showIcons();
   await sleep(200);
   result.rects={};
   const controls=["workspace","generate","queueToggle","progress"];
   if(config.scene==="graph") controls.push("workflow","importWorkflow","saveWorkflow","deleteWorkflow","openComfy","graphSettings","graphParams","mode");
   else {
-    controls.push("style","settingsToggle","positive","strength","strengthValue","addControl");
+    controls.push("style","settingsToggle","positive","strength","strengthValue","strengthNumber","addControl");
     controls.push(...(["animation","frame"].includes(config.scene)?["animationQuality","batchModeLabel","frameModeLabel"]:["addRegion","mode"]));
   }
   if(historyScene)controls.push("history");
   if(config.scene==="history-menu")controls.push("historyMenu");
   if (config.scene==="frame") controls.push("animationTarget");
+  const views={connection:"connectionSettings", "style-settings":"styleEditor", "diffusion-settings":"diffusionSettings",
+    "interface-settings":"interfaceSettings", "performance-settings":"performanceSettings", "plugin-settings":"pluginSettings", styles:"styleMenu", "styles-narrow":"styleMenu", modes:"modeMenu",queue:"queueOptions",
+    history:"history", "history-menu":"historyMenu"};
+  if(views[config.scene])controls.push(views[config.scene]);
+  if(result.settingsWindow)controls.splice(0,controls.length,"settingsNav","settingsFooter",views[config.scene]);
+  if(config.scene==="live")controls.splice(0,controls.length,"workspace","livePlay","liveStrength","positive");
+  if(config.scene==="upscale")controls.splice(0,controls.length,"workspace","upscaler","upscaleOptions","generate");
   for (const id of controls) {
     const r=el(id).getBoundingClientRect();
     if (!(r.width>0 && r.height>0)) throw Error("控件不可见："+id);
     result.rects[id]=[r.x,r.y,r.width,r.height];
   }
+  if(config.scene==="generation"){
+    const {generate,mode}=result.rects;
+    if(generate[1]!==mode[1] || generate[3]!==mode[3])throw Error("生成按钮与右侧展开按钮的外框没有对齐");
+    const queueIcon=el("queueIcon").getBoundingClientRect();
+    if(queueIcon.width!==23 || queueIcon.height!==23)throw Error("队列图标显示尺寸不符");
+  }
   require("fs").writeFileSync(config.ready,JSON.stringify(result.rects),"utf8");
   await sleep(2500);
+  const shot=async name=>{
+    const fs=require("fs"),base=config.ready.replace(/ready\.json$/,name);
+    await sleep(200);
+    fs.writeFileSync(base+".ready","1","utf8");
+    const folder=await require("uxp").storage.localFileSystem.getEntryWithUrl(config.testFolder);
+    for(let i=0;i<40;i++){
+      if((await folder.getEntries()).some(f=>f.name===name+".captured"))return;
+      await sleep(100);
+    }
+    throw Error("缺少实机截图："+name);
+  };
+  if(config.scene==="live"){
+    const until=async check=>{
+      for(let i=0;i<60;i++){if(check())return;await sleep(100);}
+      throw Error("实时进度或取消验证超时 · "+el("liveProgress").textContent+" · "+el("status").textContent);
+    };
+    liveJob={state:"queued",progress:0};
+    await click(el("livePlay"));
+    await until(()=>el("liveProgress").textContent==="排队中");
+    liveJob.state="running";liveJob.progress=.42;
+    await until(()=>el("liveProgress").textContent==="正在生成 · 42%");
+    const bar=el("liveProgressBar").getBoundingClientRect();
+    const fill=el("liveProgressFill").getBoundingClientRect();
+    if(bar.width<100 || bar.height<3 || Math.abs(fill.width/bar.width-.42)>.01)
+      throw Error("实时生成进度条与显示百分比不符");
+    showIcons();
+    await shot("live-progress");
+    await click(el("livePlay"));
+    await until(()=>liveJob.released && el("liveStatus").style.display==="none");
+    if(!liveJob.cancelled)throw Error("实时停止未取消本次任务");
+    result.liveRun={queued:true,runningPercent:42,bar:[bar.x,bar.y,bar.width,bar.height],cancelled:true,submittedToComfyUI:false};
+  }
+  if(settingsOpened){
+    await click(el("settingsOk"));
+    await settingsOpened;
+    settingsOpened=undefined;
+    if(config.scene==="style-settings"){
+      const catalog=config.catalogResponses["GET "+config.bridgeOrigin+"/styles"];
+      const original=catalog.styles.find(entry=>entry.id===style.getAttribute("data-selected-style"));
+      const lora={name:catalog.loras[0] || "LoRA-test.safetensors",strength:.4,enabled:false};
+      styleFixture={catalog,preset:{...original,builtin:false,name:"LoRA 保存验收",revision:"native-initial",loras:[lora]},reads:0,writes:0};
+      await click(el("settingsToggle"));
+      const checkbox=()=>el("styleEditor").querySelector('input[type="checkbox"]');
+      for(let i=0;i<40 && !checkbox();i++)await sleep(100);
+      if(!checkbox() || checkbox().checked)throw Error("测试 LoRA 没有以关闭状态打开");
+      checkbox().checked=true;
+      await click(el("settingsOk"));
+      for(let i=0;i<40 && styleFixture.writes!==1;i++)await sleep(100);
+      if(styleFixture.writes!==1)throw Error("点确定后没有保存 LoRA："+el("styleEditor").textContent);
+      await settingsOpened;
+      settingsOpened=undefined;
+      // The host modal can finish its close animation before the panel's session promise settles.
+      await sleep(150);
+      await click(el("settingsToggle"));
+      for(let i=0;i<40 && (styleFixture.reads<2 || !checkbox()?.checked);i++)await sleep(100);
+      if(styleFixture.reads<2 || !checkbox()?.checked)
+        throw Error("重新打开设置时 LoRA 未保持勾选："+JSON.stringify({reads:styleFixture.reads,
+          writes:styleFixture.writes,stored:styleFixture.preset.loras[0].enabled,visible:checkbox()?.checked}));
+      await shot("style-lora-reopen");
+      await click(el("settingsOk"));
+      await settingsOpened;
+      settingsOpened=undefined;
+      if(styleFixture.writes!==1)throw Error("风格未修改时重复写盘");
+      result.loraSettings={enabledAfterReopen:true,strength:styleFixture.preset.loras[0].strength,
+        reads:styleFixture.reads,writes:styleFixture.writes};
+    }
+    settings.remove();
+  }
   if(config.scene==="generation" && bundled("./generation.js").generationSettings){
+    const strengthField=el("strengthNumber");
+    const changeStrength=value=>{
+      strengthField.value=String(value);
+      strengthField.dispatchEvent(new Event("change",{bubbles:true}));
+    };
+    changeStrength(30);
+    await sleep(100);
+    const main=el("generateFace").getBoundingClientRect(), arrow=el("modeFace").getBoundingClientRect();
+    if(el("generateLabel").textContent!=="优化" || main.top!==arrow.top || main.height!==arrow.height)
+      throw Error("优化按钮与右侧三角未对齐");
+    showIcons();
+    await shot("generation-refine");
+    changeStrength(100);
+    if(el("panelScroll")){
+      dialog.close();await opened;opened=undefined;
+      dialog.style.height="465px";
+      opened=dialog.uxpShowModal({title:config.title,size:{width:422,height:465}});
+      const viewport=el("panelScroll");
+      const host=document.createElement("div");
+      host.className="panelHost";
+      host.style.width="301px";host.style.height="349px";host.style.flexShrink="0";
+      dialog.insertBefore(host,viewport);host.appendChild(viewport);
+      simulateOffline=true;
+      await click(el("connect"));
+      const error=el("connectionError");
+      if(!error.textContent.includes("服务暂不可用") || el("connectionNotice").style.display!=="flex")throw Error("面板未显示连接失败");
+      el("positiveField").style.minHeight="280px";
+      el("positive").style.height="280px";
+      await sleep(100);
+      const rect=node=>{const r=node.getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height};};
+      const inside=(r,v)=>r.y>=v.y-1 && r.y+r.h<=v.y+v.h+1 && r.h>0;
+      let v=rect(viewport);
+      if(v.w>301 || v.h>349 || v.h<300 || !inside(rect(el("connectionNotice")),v))throw Error("连接错误超出小面板："+JSON.stringify({v,error:rect(error)}));
+      // At some display scales the default controls already fit. Expand the queue to exercise scrolling as well.
+      if(viewport.scrollHeight<=v.h+1)await click(el("queueToggle"));
+      const start={viewport:v,strength:rect(el("strength")),generate:rect(action),height:viewport.scrollHeight};
+      if(!(start.height>v.h+1))throw Error("展开的面板无法滚动："+JSON.stringify(start));
+      await shot("compact-before");
+      viewport.scrollTop=Math.max(24,start.generate.y-v.y-v.h/2);
+      await sleep(250);
+      const end={offset:viewport.scrollTop,strength:rect(el("strength")),generate:rect(action)};
+      result.compactScroll={start,end};
+      if(!(end.offset>0 && end.generate.y<start.generate.y && inside(end.strength,v) && inside(end.generate,v)))
+        throw Error("滚动后强度或生成仍被遮住："+JSON.stringify(result.compactScroll));
+      await shot("compact-after");
+      simulateOffline=false;
+      await click(el("connect"));
+      if(error.textContent || el("connectionNotice").style.display!=="none")throw Error("重连后仍显示旧错误");
+    }
     dialog.close();await opened;opened=undefined;
     const folder=await require("uxp").storage.localFileSystem.getEntryWithUrl(config.testFolder);
     const file=await folder.createFile("生成设置.psd",{overwrite:false});
@@ -333,7 +788,7 @@ try {
       for(let n=0;n<60;n++){if(await predicate())return;await sleep(100);}
       throw Error(reason+" · "+el("status").textContent);
     };
-    const menu=async(index)=>{await click(el("mode"));await click(el("modeMenu").children[index]);};
+    const menu=async(index)=>{await click(el("mode"));await click(modeButtons()[index]);};
     const metadata=async()=>JSON.parse((await ps.action.batchPlay([{_obj:"get",
       _target:[{_property:"generatorSettings"},{_ref:"document",_id:doc.id}]}],{}))[0]
       .generatorSettings?.photoshopAIDiffusionGeneration?.json || "null");
@@ -369,7 +824,7 @@ try {
     await rectangle();
     const restored={documentChanged:doc.id!==original,root:[el("positive").value,el("negative").value],
       fill:el("fillMethod").value,context:el("contextMethod").value,custom:el("customInpaint").style.display};
-    const edit=Array.from(el("modeMenu").children).find(b=>b.children[0]?.getAttribute("src")==="assets/edit-dark.png");
+    const edit=modeButton("edit");
     if(!edit || edit.disabled)throw Error("编辑模式不可用");
     await click(el("mode"));await click(edit);
     restored.edit=[el("positive").value,el("negative").value];
@@ -405,23 +860,22 @@ try {
     for(let n=0;n<50 && (el("history").querySelectorAll(".historyThumb").length!==2 || el("history").querySelector(".historySelected"));n++)await sleep(100);
     const thumbs=el("history").querySelectorAll(".historyThumb");
     if(doc.id===original || thumbs.length!==2 || el("history").querySelector(".historySelected"))throw Error("重新打开后未恢复两项历史："+status.textContent);
+    if(Array.from(doc.layers).some(l=>l.name.startsWith("[预览]")))throw Error("重开 PSD 后仍有临时预览图层");
     await click(thumbs[1].children[0]);
-    const layers=doc.layers.length;
+    const layers=Array.from(doc.layers).filter(l=>!l.name.startsWith("[预览]")).length;
     const chosen=el("history").querySelector(".historySelected");
     if(!chosen)throw Error("重开后点击缩略图未选中："+status.textContent);
     await click(chosen.querySelector(".historyApply").children[0]);
     for(let n=0;n<80 && (!doc.layers.length || doc.layers.length===layers || !(await savedSlots())[1]?.rows[0]?.used);n++)await sleep(100);
     const stored=await savedSlots(), applied=doc.activeLayers[0];
     if(doc.layers.length!==layers+1 || !stored[1]?.rows[0]?.used)throw Error("重开 PSD 后历史应用失败："+status.textContent);
-    const imaging=bundled("./host.js").imagingAPI(ps);
-    const raw=await imaging.getPixels({documentID:doc.id,layerID:applied.id,sourceBounds:{left:0,top:0,right:512,bottom:512},
-      colorSpace:"RGB",colorProfile:"sRGB IEC61966-2.1",componentSize:8,applyAlpha:false});
-    try{const data=await raw.imageData.getData({chunky:true}),channels=raw.imageData.components;
-      if(raw.imageData.width!==512 || raw.imageData.height!==512 || channels!==4)throw Error("恢复图层的尺寸或透明通道不正确");
+    const adapter=bundled("./host.js"), {frame}=await adapter.frameBounds(ps);
+    const raw=await adapter.readHostPixels(ps,frame,{left:0,top:0,right:512,bottom:512},applied.id);
+    {const {pixels:data,components:channels}=raw;
+      if(data.length!==512*512*4 || channels!==4)throw Error("恢复图层的尺寸或透明通道不正确");
       const at=4*(256*512+256);
       result.reopenedHistory={newDocumentId:doc.id!==original,thumbnails:thumbs.length,seeds:stored.map(s=>s.rows[0].seed),
       used:stored[1].rows[0].used,layer:applied.name,center:Array.from(data.slice(at,at+3)),cornerAlpha:data[data.length-1]};}
-    finally{raw.imageData.dispose();}
     if(result.reopenedHistory.cornerAlpha!==0 || result.reopenedHistory.seeds.join(",")!=="42,43")throw Error("文档种子未保留");
   }
   if(config.scene==="graph" && factories["graph-document.js"]){
@@ -475,6 +929,7 @@ try {
 } catch(e) {result.error=String(e);result.stack=String(e.stack || "");}
 finally {
   try {
+    if (settingsOpened) {settings.close(); await settingsOpened; settings.remove();}
     if (opened) {dialog.close(); await opened;}
     if (dialog) dialog.remove();
     if (css) css.remove();

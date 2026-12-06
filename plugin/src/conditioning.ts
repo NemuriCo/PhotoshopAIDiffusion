@@ -1,4 +1,4 @@
-import { Bounds, Capture, imagingAPI, Layer, unpackPixels } from "./host.js";
+import { Bounds, Capture, inputBounds, readHostPixels, Layer } from "./host.js";
 import { PngHost, readLayerPng } from "./png-host.js";
 
 import {RegionThumbnails} from "./region-thumbnails.js";
@@ -187,7 +187,8 @@ export class ConditioningLayers {
   constructor(private host: PngHost, private tr: Translate,
     private preprocess: (docId: number, mode: string, bind: (id: number) => void, fromRegions?: boolean) => void,
     private report: (message: string) => void, createLayerForRegion = () => false,
-    private storage?:DocumentSettings<SavedBindings>, private regionsChanged?:(present:boolean,linked:boolean)=>void) {
+    private storage?:DocumentSettings<SavedBindings>, private regionsChanged?:(present:boolean,linked:boolean)=>void, closeSettings = async () => {},
+    private isPreview = (_document:number, _layer:number) => false) {
     this.el("regionalPositive").addEventListener("input",()=>{
       const bound=this.bindings();
       const region=bound && this.active.get(bound)?.region;
@@ -224,7 +225,7 @@ export class ConditioningLayers {
       }catch(error){this.report(String(error));}
       finally{creating=false;}
     };
-    this.el("newRegionLayer").addEventListener("click",()=>void createRegion(false));
+    this.el("newRegionLayer").addEventListener("click",()=>void closeSettings().then(()=>createRegion(false)));
     this.el("addRegion").addEventListener("click",()=>void createRegion(!createLayerForRegion()));
     this.el("addControl").addEventListener("click", () => {
       const bound = this.bindings();
@@ -315,10 +316,10 @@ export class ConditioningLayers {
   private bindings() { return this.id === undefined ? undefined : this.activeDocuments.get(this.id); }
   setDocument(id?: number, editing = this.editing) {
     const doc = id === undefined ? undefined : this.host.app.activeDocument;
-    const entries = doc && doc.id === id ? stack(doc.layers) : [];
+    const entries = doc && doc.id === id ? this.documentStack(doc) : [];
     const generationView=document.body?.getAttribute("data-workspace")==="generation";
     const layer=doc?.activeLayers[0]?.id;
-    const signature = JSON.stringify([generationView,layer,entries.map(e => [e.layer.id, e.name])]);
+    const signature = JSON.stringify([generationView,layer,entries.map(e => [e.layer.id, e.name, e.path])]);
     const width = this.el("conditioning").getBoundingClientRect?.().width;
     const narrow = width ? width < 420 : this.narrow;
     const current=this.bindings();
@@ -734,8 +735,15 @@ export class ConditioningLayers {
     const entry=this.entries.find(e=>e.layer.id===active.id)!;
     return this.entries.find(e=>e.path.length===entry.path.length-1 && e.path.every((n,i)=>entry.path[i]===n))?.layer.id ?? 0;
   }
+  private documentStack(doc: {id:number; layers:Layer[]}) {
+    return stack(doc.layers).filter(({layer})=>!this.isPreview(doc.id,layer.id));
+  }
   contextLayers() {
-    return this.entries.map(({layer,name}) => ({id:layer.id, name, bounds:layer.bounds}));
+    if(this.id===undefined) return [];
+    const doc = this.host.app.activeDocument;
+    return doc && doc.id===this.id
+      ? this.documentStack(doc).map(({layer,name})=>({id:layer.id,name,bounds:layer.bounds}))
+      : [];
   }
   async capture(frame: Capture, native: boolean, regionsOnly = false, prompt?: string, scope?:number): Promise<Attachment[]> {
     const bindings = this.activeDocuments.get(frame.id);
@@ -752,17 +760,19 @@ export class ConditioningLayers {
     };
     const extent = frame.context || frame.area, results: Attachment[] = [];
     const canvas = {left: 0, top: 0, right: frame.docWidth, bottom: frame.docHeight};
+    const inputArea = inputBounds(frame,extent);
     const included = new Set<number>();
     let allocated = 0;
     const read = async (item: StackItem, bounds: Bounds, mask: boolean, info: Record<string, unknown>) => {
-      const width = bounds.right-bounds.left, height = bounds.bottom-bounds.top;
-      allocated += mask ? (extent.right-extent.left)*(extent.bottom-extent.top) : width*height*4;
+      const scaled=inputBounds(frame,bounds);
+      if (mask && !hasArea(scaled)) return false;
+      const width=Math.max(1,scaled.right-scaled.left), height=Math.max(1,scaled.bottom-scaled.top);
+      const target=frame.inputSize?{width,height}:undefined;
+      allocated += mask ? (inputArea.right-inputArea.left)*(inputArea.bottom-inputArea.top) : width*height*4;
       if (width*height > 8*1024**2 || allocated > 128*1024**2) throw new Error("Conditioning images exceed pixel budget");
       let bytes: Uint8Array, components: number;
       if (native) {
-        const result = await imagingAPI(this.host).getPixels({documentID: frame.id, layerID: item.layer.id, sourceBounds: bounds,
-          colorSpace: "RGB", colorProfile: "sRGB IEC61966-2.1", componentSize: 8, applyAlpha: false});
-        const pixels = await unpackPixels(result, bounds, false);
+        const pixels = await readHostPixels(this.host,frame,bounds,item.layer.id,undefined,target);
         components = pixels.components; bytes = pixels.pixels;
         if (mask) {
           const alpha = new Uint8Array(width*height);
@@ -771,11 +781,13 @@ export class ConditioningLayers {
           bytes = alpha; components = 1;
         }
       } else {
-        bytes = await readLayerPng(this.host, frame, item.layer.id, item.path, bounds);
+        bytes = await readLayerPng(this.host,frame,item.layer.id,item.path,bounds,target);
         components = mask ? 1 : 4;
       }
-      results.push({meta: {...info, layer: item.layer.id, width, height, components,
+      const offset=mask?{x:scaled.left-inputArea.left,y:scaled.top-inputArea.top}:{};
+      results.push({meta: {...info, ...offset, layer: item.layer.id, width, height, components,
         encoding: native ? "raw" : "png", bytes: bytes.length}, bytes});
+      return true;
     };
     const parent=scope?find(scope):undefined;
     if(scope===undefined)for (const region of regions) for(const id of region.layers)find(id);
@@ -787,8 +799,9 @@ export class ConditioningLayers {
       if (!region && !target) continue;
       const area = intersection(extent, item.layer.bounds);
       if (!hasArea(area)) continue;
-      if(region)included.add(region.layer);
-      await read(item, area, true, {kind:"region",region_id:region?.layer,unlinked:target && !region || undefined, x:area.left-extent.left, y:area.top-extent.top, prompt:region?.prompt ?? "", weight:region?.weight ?? 1});
+      const captured=await read(item,area,true,{kind:"region",region_id:region?.layer,
+        unlinked:target && !region || undefined,prompt:region?.prompt ?? "",weight:region?.weight ?? 1});
+      if (captured && region) included.add(region.layer);
     }
     for (const ctrl of regionsOnly ? [] : controls) {
       if (ctrl.scope && !included.has(ctrl.scope)) continue;

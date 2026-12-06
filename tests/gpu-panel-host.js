@@ -211,6 +211,13 @@ try{
   opened=dialog.uxpShowModal({title:"真实显卡验收",size:{width:422,height:430}});
   bundled("./entry.js");
   await waitFor(()=>!entry("generate").disabled && entry("style").getAttribute("data-selected-style"),45,"面板未就绪");
+  if(config.mode==="graph"){
+    click(entry("settingsToggle"));
+    click(entry("connect"));
+    await waitFor(()=>!entry("connect").disabled && entry("connection").textContent.includes("已连接 · http://127.0.0.1:8188"),15,"连接按钮没有显示本机服务的确认信息");
+    report.manualConnect=entry("connection").textContent;
+    click(entry("settingsToggle"));
+  }
   // Photoshop can refuse document metadata writes while this test dialog is open.
   dialog.close();await opened;opened=undefined;
   if(graphJob){

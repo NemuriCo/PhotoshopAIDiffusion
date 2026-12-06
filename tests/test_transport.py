@@ -7,19 +7,88 @@ from tempfile import TemporaryDirectory
 
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
-from bridge.engine import Engine, image_from_pixels, result_pixels
-from ai_diffusion.image import Image
+from PyQt5.QtCore import QCoreApplication
+from bridge.engine import Engine, Job, MAX_PIXELS, image_from_pixels, result_pixels
+from ai_diffusion.image import Bounds, Extent, Image
 from bridge.server import application
 from test_bridge import packet
 
 
 class TransportTest(unittest.IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.qt = QCoreApplication.instance() or QCoreApplication([])
+
     def test_png_history_decodes_after_reading_header(self):
         from bridge.history import render
         raw = bytes([17, 38, 149, 255, 90, 71, 23, 127]) * 6
         archive = bytes(image_from_pixels(raw, 4, 3, 4).to_bytes())
         self.assertEqual(render("pixels", {"length": len(archive)}, archive), raw)
         self.assertEqual(result_pixels(Image.from_bytes(render("png", {"length": len(archive)}, archive))), raw)
+
+    async def test_live_preview_caps_the_display_size_but_keeps_the_full_result(self):
+        extent = Extent(1536, 768)
+        image = Image.create(extent, fill=0xFF224466)
+        engine = Engine("http://127.0.0.1:8188")
+        record = engine.jobs["live-frame"] = Job(*extent, state="done", image=image,
+                                                 is_live=True, live_canvas=image)
+        with TemporaryDirectory(dir=Path.cwd() / ".runtime") as tmp:
+            async with TestClient(TestServer(application(engine, Path(tmp))), headers={"X-Photoshop-AI": "1"}) as client:
+                preview = await client.get("/jobs/live-frame/live-preview")
+                self.assertEqual(preview.status, 200)
+                body = await preview.read()
+                self.assertEqual(Image.from_bytes(body).extent, Extent(1024, 512))
+                self.assertIsNone(record.live_canvas)
+                self.assertEqual(await (await client.get("/jobs/live-frame/live-preview")).read(), body)
+                original = await client.get("/jobs/live-frame/png")
+                self.assertEqual(Image.from_bytes(await original.read()).extent, extent)
+
+    async def test_inpaint_context_preserves_selection_within_transfer_budget(self):
+        with TemporaryDirectory(dir=Path.cwd() / ".runtime") as tmp:
+            app = application(Engine("http://127.0.0.1:8188"), Path(tmp))
+            async with TestClient(TestServer(app), headers={"X-Photoshop-AI": "1"}) as client:
+                base = dict(width=6000, height=4000, strength=1, plan=True, mode="add_object")
+
+                def rectangle(value):
+                    left, top, right, bottom = (value[key] for key in ("left", "top", "right", "bottom"))
+                    return Bounds(left, top, right - left, bottom - top)
+
+                large_selection = [1100, 950, 1750, 1600]
+                cases = [
+                    dict(mask=large_selection),
+                    dict(mask=[0, 0, 2600, 2800]),
+                    dict(width=12000, mask=[0, 1800, 5600, 1400]),
+                    dict(mode="replace_background", mask=[0, 0, 4400, 4000],
+                         inverse_bounds=[4400, 0, 1600, 4000]),
+                ]
+                for case in cases:
+                    with self.subTest(case=case):
+                        response = await client.post("/context", json=base | case)
+                        self.assertEqual(response.status, 200, await response.text())
+                        plan = await response.json()
+                        selected = Bounds(*case.get("inverse_bounds", case["mask"]))
+                        target, context = (rectangle(plan[key]) for key in ("target", "context"))
+                        canvas = Bounds(0, 0, case.get("width", base["width"]), base["height"])
+                        self.assertEqual(Bounds.restrict(selected, target), selected)
+                        self.assertEqual(Bounds.restrict(target, context), target)
+                        self.assertEqual(Bounds.restrict(context, canvas), context)
+                        self.assertLessEqual(context.extent.pixel_count, MAX_PIXELS)
+                        if case["mask"] == large_selection:
+                            self.assertGreater(context.extent.pixel_count, target.extent.pixel_count)
+                        self.assertEqual(plan["invert"], "inverse_bounds" in case)
+
+                for changes, message in (
+                    (dict(mask=[0, 0, 3000, 3000]), "请缩小重绘范围"),
+                    (dict(mask=[100, 100, 256, 256], mode="replace_background",
+                          inverse_bounds=[0, 0, 6000, 4000]), "请缩小重绘范围"),
+                    (dict(mask=[0, 0, 256, 256], mode="custom", context="entire_image"), "「自动内容」"),
+                    (dict(mask=[0, 0, 256, 256], mode="custom", context="layer_bounds",
+                          layer_bounds=[0, 0, 3000, 3000]), "「自动内容」"),
+                ):
+                    with self.subTest(changes=changes):
+                        response = await client.post("/context", json=base | changes)
+                        self.assertEqual(response.status, 400)
+                        self.assertIn(message, (await response.json())["error"])
 
     async def test_refine_over_http_and_websocket(self):
         style_checkpoint = "zavychromaxl_v80.safetensors"
@@ -142,6 +211,15 @@ class TransportTest(unittest.IsolatedAsyncioTestCase):
                                      (style_checkpoint, "dpmpp_2m", 20, 7))
                     self.assertIsInstance(catalog["loras"], list)
                     self.assertEqual(len(preset["controls"]), 15)
+                    self.assertTrue(catalog["large_canvas"])
+                    full_canvas = dict(full_canvas=True, width=5658, height=2476, style=preset["id"], strength=.62)
+                    r = await client.post("/context", json=full_canvas)
+                    self.assertEqual(r.status, 200, await r.text())
+                    dims = await r.json()
+                    self.assertLessEqual(dims["width"] * dims["height"], MAX_PIXELS)
+                    r = await client.post("/context", json=full_canvas | {"width":16384})
+                    self.assertEqual(r.status, 400)
+                    self.assertFalse(observed)
                     parts = [dict(kind="region", layer=i+1, x=i*2, y=0, width=2, height=2, components=1, prompt="")
                              for i in range(2)]
                     mask_packet = packet(dict(width=4, height=2, components=0, prompt="", negative="", style="",

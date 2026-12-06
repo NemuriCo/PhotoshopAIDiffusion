@@ -3,6 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import sys
 from tempfile import NamedTemporaryFile
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
@@ -15,7 +16,7 @@ BUILD = ROOT / "dist/plugin"
 PACKAGES = ROOT / "dist/packages"
 # This panel's release inventory. Fail visibly if the build adds or loses a file.
 FILES = {
-    "manifest.json", "index.html", "panel.css", "entry.js", "panel.js", "host.js", "prompt.js", "live.js",
+    "manifest.json", "index.html", "panel.css", "entry.js", "panel.js", "host.js", "prompt.js", "live.js", "bridge-launcher.json",
     "recording.js", "animation.js", "graph.js", "graph-host.js", "graph-document.js", "png-host.js", "conditioning.js", "region-thumbnails.js", "zh-cn.json", "LICENSE", "NOTICE.md",
     "style-editor.js", "style-picker.js", "upscale.js", "queue.js", "generation.js", "history.js", "history-document.js", "assets/star.png",
     *(f"assets/{name}-dark.png" for name in ICONS),
@@ -44,10 +45,17 @@ def validate_build():
     host = manifest["host"]
     if not isinstance(host, dict) or (host["app"], host["minVersion"], host["data"]["apiVersion"]) != ("PS", "24.0.0", 2):
         raise ValueError("Expected a single Photoshop host, minimum 24.0.0, API v2")
-    permissions = {"network": {"domains": ["http://127.0.0.1:7823"]}, "localFileSystem": "request",
-                   "launchProcess":{"schemes":["http"]}, "clipboard":"readAndWrite"}
+    permissions = {"network": {"domains": ["http://localhost:7823"]}, "localFileSystem": "request",
+                   "launchProcess":{"schemes":["http"], "extensions":[".cmd"]}, "clipboard":"readAndWrite"}
     if manifest["requiredPermissions"] != permissions:
         raise ValueError("Review permissions before packaging")
+    launcher = json.loads((BUILD / "bridge-launcher.json").read_bytes())["path"]
+    if sys.platform == "win32":
+        expected = ROOT / "start-bridge.cmd"
+        if not isinstance(launcher, str) or Path(launcher) != expected or expected.resolve() != expected or not expected.is_file():
+            raise ValueError("Rebuild the plugin at the location of its project launcher.")
+    elif launcher is not None:
+        raise ValueError("Unexpected Windows launcher in a non-Windows build")
     if manifest["main"] != "index.html" or not any(
         entry["type"] == "panel" and entry["id"] == "diffusion" for entry in manifest["entrypoints"]
     ):
