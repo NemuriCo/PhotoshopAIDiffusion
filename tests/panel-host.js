@@ -365,8 +365,8 @@ try {
       for(let n=0;n<40 && history.querySelectorAll(".historyThumb").length<=i;n++)await sleep(100);
     }
     await sleep(100);
-    if(Math.abs(Math.max(0,history.scrollHeight-history.clientHeight)-history.scrollTop)>2)
-      throw Error("结果返回后历史没有滚到末尾："+[history.scrollHeight,history.clientHeight,history.scrollTop]);
+    if(history.scrollTop>2)
+      throw Error("结果返回后最新历史没有留在顶部："+history.scrollTop);
     result.historyFollowsResult=true;
     icons.forEach((icon,i)=>{icon.setAttribute=originals[i];});
     if(writes.some(Boolean))throw Error("生成期间重复写入未变化的图标："+writes);
@@ -379,14 +379,14 @@ try {
     await waitForPreview(false);
     await sleep(300);
     holdPreview=true;
-    const first=history.querySelectorAll(".historyThumb")[0].children[0];
+    const first=history.querySelectorAll(".historyThumb")[1].children[0];
     await click(first);
     for(let n=0;n<30 && !releasePreview;n++)await sleep(100);
     if(!releasePreview)throw Error("历史图像下载没有进入延迟测试");
     await sleep(300);
     await click(first);
     if(history.querySelector(".historySelected") || canvasLayer())throw Error("下载期间未能取消选中");
-    await click(history.querySelectorAll(".historyThumb")[1].children[0]);
+    await click(history.querySelectorAll(".historyThumb")[0].children[0]);
     await waitForPreview(true);
     const newest=canvasLayer().id;
     releasePreview();
@@ -946,7 +946,8 @@ try {
     if(el("workspace").value!=="upscale")throw Error("没有切换到放大工作区");
     simulateOffline=true;
     await click(el("connect"));
-    await click(thumbs[1].children[0]);
+    const latestHistory=thumbs[0].children[0];
+    await click(latestHistory);
     const previewLayer=()=>Array.from(doc.layers).find(l=>l.name.startsWith("[预览]"));
     if(!status.textContent.includes("再预览文档中的生成历史") || previewLayer())
       throw Error("重开 PSD 后离线预览缺少连接提示："+status.textContent);
@@ -961,12 +962,12 @@ try {
     const center=Array.from(pixels.slice(at,at+3));
     result.reopenedPreview={workspace:"upscale",afterReconnect:true,center};
     await sleep(350);
-    await click(thumbs[1].children[0]);
+    await click(latestHistory);
     for(let n=0;n<40 && previewLayer();n++)await sleep(100);
     if(previewLayer() || el("history").querySelector(".historySelected"))throw Error("重开后再次点击不能关闭画布预览");
     result.reopenedPreview.toggleOff=true;
     await sleep(350);
-    await click(thumbs[1].children[0]);
+    await click(latestHistory);
     const layers=Array.from(doc.layers).filter(l=>!l.name.startsWith("[预览]")).length;
     const chosen=el("history").querySelector(".historySelected");
     if(!chosen)throw Error("重开后点击缩略图未选中："+status.textContent);

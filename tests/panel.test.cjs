@@ -22,9 +22,9 @@ class Element {
   }
   focus() {}
 }
-function panelButtons(document) {
+function panelButtons(document, timers = {}) {
   const exports = {};
-  runInNewContext(readFileSync("dist/plugin/panel-button.js", "utf8"), {document, exports, Event});
+  runInNewContext(readFileSync("dist/plugin/panel-button.js", "utf8"), {document, exports, Event, ...timers});
   return exports;
 }
 test("panel buttons release press feedback on pointer exit and block activation while disabled", () => {
@@ -51,6 +51,51 @@ test("panel buttons release press feedback on pointer exit and block activation 
   button.handlers.keydown(space);
   assert.equal(clicks, 1);
 });
+test("icon tooltips wait for a hover, fit the panel, and dismiss on exit or click", () => {
+  const rect = (left, top, width, height) => ({left, top, width, height, right: left + width, bottom: top + height});
+  const body = Object.assign(new Element("body"), {getBoundingClientRect: () => rect(0, 0, 240, 260)});
+  const document = Object.assign(new Element(), {
+    body,
+    createElement: tag => Object.assign(new Element(tag), {
+      remove() { body.children = body.children.filter(child => child !== this); }
+    })
+  });
+  const timers = new Map();
+  const buttons = panelButtons(document, {
+    setTimeout(fn, delay) {
+      assert.equal(delay, 550);
+      const id = Symbol();
+      timers.set(id, fn);
+      return id;
+    },
+    clearTimeout(id) { timers.delete(id); }
+  });
+  const reset = buttons.installPanelButtons();
+  const button = Object.assign(buttons.createPanelButton("commandHit"), {
+    parentElement: body, getBoundingClientRect: () => rect(214, 230, 24, 24)
+  });
+  button.setAttribute("data-tooltip", "添加区域\n为所选图层单独写提示词。");
+  button.disabled = true;
+  const enter = () => document.handlers.pointerover({target: button, pointerType: "mouse", buttons: 0});
+  enter();
+  assert.equal(body.children.length, 0);
+  document.handlers.pointerout({target: button, relatedTarget: null});
+  assert.equal(timers.size, 0);
+  enter();
+  const [timer] = timers.keys();
+  const show = timers.get(timer);
+  timers.delete(timer);
+  show();
+  const [tip] = body.children;
+  assert.equal(tip.textContent, button.getAttribute("data-tooltip"));
+  assert.equal(tip.style.right, "6px");
+  assert.equal(tip.style.bottom, "36px");
+  document.handlers.pointerdown({target: button, button: 0});
+  assert.equal(body.children.length, 0);
+  enter();
+  reset();
+  assert.equal(timers.size, 0);
+});
 function mountPanel(host,fetch,overrides={},storage=new Map(), timers={
   setTimeout(fn, delay) {
     const timer = setTimeout(fn, delay);
@@ -67,7 +112,21 @@ function mountPanel(host,fetch,overrides={},storage=new Map(), timers={
     return [id, element];
   }));
   const document = Object.assign(new Element(), {
-    body: new Element(), getElementById: id => elements[id], createElement: tag => new Element(tag),
+    body: new Element(), getElementById: id => elements[id],
+    createElement(tag) {
+      const element = new Element(tag);
+      if (tag === "dialog") {
+        element.remove = () => { document.body.children = document.body.children.filter(child => child !== element); };
+        element.uxpShowModal = options => {
+          element.options = options;
+          return new Promise((resolve, reject) => {
+            element.close = resolve;
+            element.dismiss = () => reject({code: "cancel"});
+          });
+        };
+      }
+      return element;
+    },
     querySelectorAll: selector => selector === ".panelButton" ? Object.values(elements).filter(item => item.classList.contains("panelButton")) : []
   });
   const settingsDialog = elements.settingsDialog;
@@ -119,7 +178,7 @@ function mountPanel(host,fetch,overrides={},storage=new Map(), timers={
     require: id => modules[id], exports: {}, document, fetch, btoa, ...timers, console,
     localStorage: {getItem:key=>storage.get(key),setItem:(key,value)=>storage.set(key,value)}
   });
-  return elements;
+  return Object.assign(elements, {body: document.body});
 }
 const catalog = {comfy:"http://127.0.0.1:8188",recording:true,live:true,generation_modes:true,queue:true,recentStyles:["two"],recentStylesCount:4,initialStyle:{id:"one",name:"One",icon:"sd-version-xl"},
     models: ["a", "b"], loras: [], upscalers: ["real-upscaler.pth"], styles: [
@@ -369,21 +428,61 @@ test("settings OK saves LoRA checkboxes, retries a rejected write and restores t
   assert.equal(requests.length,2);
 });
 
-test("new generation results scroll history to the newest entry without scrolling controls",()=>{
+test("history shows newest batches first and preserves a scrolled result when a batch arrives",()=>{
   const root=new Element(), menu=new Element(), controls=new Element(), exports={};
   root.clientHeight=120;root.scrollTop=0;controls.scrollTop=30;
+  root.getBoundingClientRect=()=>({top:100});
   Object.defineProperty(root,"scrollHeight",{get:()=>root.children.length*60});
-  const document=Object.assign(new Element(),{createElement:tag=>new Element(tag)});
-  runInNewContext(readFileSync("dist/plugin/history.js","utf8"),{document,exports,require:()=>panelButtons(document)});
-  const view=new exports.HistoryView(root,menu,String,()=>{},()=>{},()=>{},()=>true,String);
-  const items=Array.from({length:5},(_,i)=>({id:String(i),name:"Result "+i,preview:"",settings:""}));
+  const document=Object.assign(new Element(),{createElement:tag=>{
+    const item=new Element(tag);
+    item.getBoundingClientRect=()=>{
+      const top=100+root.children.indexOf(item)*60-root.scrollTop;
+      return {top,bottom:top+60};
+    };
+    return item;
+  }});
+  let restore;
+  const settleLayout=()=>{const callback=restore;restore=undefined;callback?.();};
+  runInNewContext(readFileSync("dist/plugin/history.js","utf8"),{document,exports,require:()=>panelButtons(document),
+    setTimeout: fn=>{restore=fn;return 1;},clearTimeout:()=>{restore=undefined;}});
+  let selected;
+  const view=new exports.HistoryView(root,menu,String,item=>{selected=item;},()=>{},()=>{},()=>true,String);
+  const entry=(id,name,timestamp)=>({id,name,timestamp,preview:id,settings:""});
+  const older=entry("older","Legacy",100), other=entry("other","Legacy",102);
+  const a={...entry("a","Same prompt",200),batch:{id:"new",order:0,createdAt:200}};
+  const b={...entry("b","Same prompt",201),batch:{id:"new",order:1,createdAt:200}};
+  const items=[older,b,other,a];
+  const thumbs=()=>root.children.filter(item=>item.classList.contains("historyThumb"));
+  const order=()=>thumbs().map(face=>face.children[1].getAttribute("src"));
+  const click=(face,shiftKey=false)=>face.children[0].handlers.click({ctrlKey:false,shiftKey,detail:1});
   view.show(items);
-  root.scrollTop=20;
-  view.show(items,items[1]);
-  assert.equal(root.scrollTop,20);
-  const latest={id:"5",name:"Latest",preview:"",settings:""};
-  view.show([...items,latest],latest,true);
-  assert.equal(root.scrollTop,root.scrollHeight-root.clientHeight);
+  assert.deepEqual(order(),["a","b","other","older"]);
+  assert.equal(view.followsResult(a),true);
+  assert.equal(view.followsResult(older),false);
+  assert.equal(root.scrollTop,0);
+  root.scrollTop=264;
+  click(thumbs()[2]);
+  assert.equal(selected,other);
+  assert.equal(view.followsResult(a),false);
+  const offset=thumbs()[2].getBoundingClientRect().top;
+  const latest={...entry("latest","Same prompt",300),batch:{id:"newest",order:0,createdAt:300}};
+  view.show([...items,latest],other);
+  settleLayout();
+  assert.deepEqual(order(),["latest","a","b","other","older"]);
+  assert.equal(thumbs()[3].getBoundingClientRect().top,offset);
+  assert.equal(thumbs()[3].children[0].getAttribute("aria-pressed"),"true");
+  view.rememberScroll();
+  root.scrollTop=0;
+  view.restoreScroll();
+  settleLayout();
+  assert.equal(thumbs()[3].getBoundingClientRect().top,offset);
+  click(thumbs()[0]);
+  click(thumbs()[2],true);
+  assert.deepEqual(thumbs().filter(face=>face.children[0].getAttribute("aria-pressed")==="true").map(face=>face.children[1].src),["latest","a","b"]);
+  root.scrollTop=0;
+  view.show([...items,latest,entry("next","Next",400)]);
+  assert.equal(root.scrollTop,0);
+  assert.equal(order()[0],"next");
   assert.equal(controls.scrollTop,30);
 });
 
@@ -395,10 +494,16 @@ test("the result footer reveals actions on the first selection in generation and
   const json = JSON.stringify({version: 1, slots: [{id, images: {0: "AAAA"}, rows: [
     {id, name: "Saved result", frame, preview: "data:image/png;base64,AAAA", settings: ""}
   ]}]});
-  const host = {app: {version: "24.7", documents: [doc], activeDocument: doc}, action: {
-    batchPlay: async ([command]) => command._target?.[0]?._property === "generatorSettings"
-      ? [{generatorSettings: {photoshopAIDiffusionHistory: {json}}}] : [{}]
-  }};
+  const historyWrites = [];
+  const host = {
+    app: {version: "24.7", documents: [doc], activeDocument: doc},
+    core: {executeAsModal: write => write({})},
+    action: {batchPlay: async ([command]) => {
+      if (command.property === "photoshopAIDiffusionHistory") historyWrites.push(JSON.parse(command.to.json));
+      return command._target?.[0]?._property === "generatorSettings"
+        ? [{generatorSettings: {photoshopAIDiffusionHistory: {json}}}] : [{}];
+    }}
+  };
   const responses = {"/health": {}, "/connect": catalog, "/jobs": {ids: []}};
   const el = mountPanel(host, async url => ({ok: true, json: async () => responses[new URL(url).pathname]}));
   assert.equal(el.result.getAttribute("data-has-selection"), "false");
@@ -418,31 +523,200 @@ test("the result footer reveals actions on the first selection in generation and
   assert.equal(el.discard.disabled, true);
   el.history.handlers.keydown(space);
   assert.equal(el.result.getAttribute("data-has-selection"), "true");
+
+  const openDiscard = () => {
+    const done = el.discard.handlers.click();
+    const dialog = el.body.querySelectorAll("dialog")[0];
+    assert.equal(dialog.options.title, "丢弃图像");
+    assert.equal(dialog.querySelectorAll(".confirmMessage")[0].textContent, "确定要丢弃所选图像吗？");
+    const [yes, no] = dialog.querySelectorAll(".panelButton");
+    assert.deepEqual([yes.textContent, no.textContent], ["是", "否"]);
+    return {done, dialog, yes, no};
+  };
+  const canceled = openDiscard();
+  canceled.no.handlers.click();
+  await canceled.done;
+  const dismissed = openDiscard();
+  dismissed.dialog.dismiss();
+  await dismissed.done;
+  assert.deepEqual(historyWrites, []);
+  assert.equal(el.result.getAttribute("data-has-selection"), "true");
+  assert.equal(el.body.querySelectorAll("dialog").length, 0);
+
+  const confirmed = openDiscard();
+  confirmed.yes.handlers.click();
+  await confirmed.done;
+  assert.deepEqual(historyWrites, [{version: 1, slots: []}]);
+  assert.equal(el.history.querySelectorAll(".historyThumb").length, 0);
+  assert.equal(el.result.getAttribute("data-has-selection"), "false");
+  assert.equal(el.body.querySelectorAll("dialog").length, 0);
+});
+
+test("upscaling uses the submitted destination and history exposes both choices", async () => {
+  const doc = {id: 34, width: 4, height: 2, layers: [], activeLayers: []};
+  const area = {left: 0, top: 0, right: 4, bottom: 2};
+  let finishLast;
+  const lastJob = new Promise(resolve => { finishLast = resolve; });
+  let submissions = 0, archived;
+  const writes = [];
+  const host = {
+    app: {version: "24.7", documents: [doc], activeDocument: doc},
+    core: {executeAsModal: work => work({})},
+    imaging: {getPixels: async () => ({sourceBounds: area, imageData: {width: 4, height: 2,
+      components: 3, componentSize: 8, getData: async () => new Uint8Array(24), dispose() {}}}),
+      createImageDataFromBuffer() {}, putPixels() {}},
+    action: {batchPlay: async ([command]) => {
+      if (command.property === "photoshopAIDiffusionHistory") archived = JSON.parse(command.to.json);
+      return [{}];
+    }}
+  };
+  const json = data => ({ok: true, json: async () => data});
+  const fetch = async (url, request = {}) => {
+    const path = new URL(url).pathname;
+    if (path === "/health") return json({});
+    if (path === "/connect") return json(catalog);
+    if (path === "/jobs" && request.method === "POST") {
+      const id = "up-" + ++submissions;
+      return json({jobs: [{id, width: 8, height: 4, seed: 1}]});
+    }
+    if (path === "/jobs") return json({ids: ["up-1","up-2","up-3"]});
+    if (path === "/context") return json({target: area, context: area, invert: false});
+    if (path === "/jobs/up-3") await lastJob;
+    if (/^\/jobs\/up-\d+$/.test(path)) return json({state: "done", progress: 1});
+    if (/^\/jobs\/up-\d+\/(preview|archive|pixels)$/.test(path)) {
+      return {ok: true, arrayBuffer: async () => new ArrayBuffer(path.endsWith("pixels") ? 128 : 3)};
+    }
+    assert.fail(path);
+  };
+  const el = mountPanel(host, fetch, {"./host.js": {
+    ...require("../dist/plugin/host.js"),
+    writeUpscaledPixels: async (_host, bytes, target) => {
+      assert.equal(bytes.length, 128);
+      writes.push(JSON.parse(JSON.stringify(target)));
+    }
+  }});
+  const until = async (check) => {
+    for (let i = 0; i < 100 && !check(); i++) await wait(10);
+    assert.ok(check(), el.status.textContent);
+  };
+  el.factor.value = "2";
+  el.chooseUpscale.handlers.click();
+  await until(() => !el.generate.disabled);
+  await el.generate.handlers.click({ctrlKey: false});
+  await until(() => writes.length === 1 && archived?.slots[0]?.rows[0]?.used && !el.generate.disabled);
+  assert.equal(writes[0].destination, "new");
+  assert.deepEqual(archived.slots[0].rows[0].upscale, {width: 8, height: 4});
+
+  el.upscaleCurrent.checked = true;
+  el.upscaleCurrent.handlers.change();
+  assert.match(el.targetSize.textContent, /4 × 2.*8 × 4/);
+  const submission = el.generate.handlers.click({ctrlKey: false});
+  el.upscaleCurrent.checked = false;
+  await submission;
+  await until(() => writes.length === 2 && !el.generate.disabled);
+  assert.equal(writes[1].destination, "current");
+  assert.deepEqual(writes[1].before, {width: 4, height: 2});
+
+  const selectThumb = () => {
+    const thumb = el.history.querySelectorAll(".historyThumb")[0];
+    thumb.children[0].handlers.click({ctrlKey: true, detail: 1});
+    assert.equal(el.result.getAttribute("data-upscale"), "true");
+    assert.equal(el.apply.textContent, "应用到当前文档");
+    assert.equal(el.applyNewDocument.textContent, "打开为新文档");
+    return thumb;
+  };
+  const thumb = selectThumb();
+  thumb.querySelectorAll(".historyApply")[0].children[0].handlers.click({stopPropagation() {}});
+  const [dialog] = el.body.querySelectorAll("dialog");
+  const choices = dialog.querySelectorAll(".panelButton");
+  assert.deepEqual(choices.map(button => button.textContent), ["应用到当前文档", "打开为新文档", "取消"]);
+  choices[2].handlers.click();
+  await until(() => !el.apply.disabled);
+  assert.equal(writes.length, 2);
+  await el.apply.handlers.click();
+  assert.equal(writes[2].destination, "current");
+  selectThumb();
+  await el.applyNewDocument.handlers.click();
+  assert.equal(writes[3].destination, "new");
+  assert.equal(el.body.querySelectorAll("dialog").length, 0);
+
+  el.upscaleCurrent.checked = true;
+  await el.generate.handlers.click({ctrlKey: false});
+  try {
+    assert.equal(submissions, 3);
+    const other = {id: 35, width: 12, height: 8, layers: [], activeLayers: []};
+    host.app.documents.push(other);
+    host.app.activeDocument = other;
+  } finally { finishLast(); }
+  await until(() => archived?.slots.some(slot => slot.id === "up-3"));
+  assert.equal(writes.length, 4, "the result stays in the source history after switching documents");
 });
 
 test("document history retains full images within the upstream disk budget and serializes changes",async()=>{
   const {HistoryDocuments,archivedBody}=require("../dist/plugin/history-document.js");
   const properties={other:{json:"单独的属性"}};
   let reject=false;
-  const host={action:{batchPlay:async ([op])=>{
+  const host={app:{activeDocument:{id:1}},action:{batchPlay:async ([op])=>{
     if(op._obj==="get")return [{generatorSettings:properties}];
+    if(op._obj==="select"){host.app.activeDocument={id:op._target[0]._id};return [{}];}
     if(reject)return [{_obj:"error",message:"写入失败"}];
     properties[op.property]=op.to;return [{}];
   }},core:{executeAsModal:async fn=>fn()}};
   const rows=id=>[{id,name:id,settings:"",preview:"data:image/png;base64,AAAA",state:"done",
     frame:{id:1,docWidth:4,docHeight:4,width:2,height:2,components:3,area:{left:1,top:1,right:3,bottom:3}}}];
   const docs=new HistoryDocuments(host),a=rows("a"),b=rows("b"),c=rows("c");
+  c[0].batch={id:"c",order:1,createdAt:345};
   await Promise.all([docs.add(a,{0:"AQID"},7),docs.add(b,{0:"BAUG"},7)]);
   await docs.update(b[0],false);
   await docs.add(c,{0:"BwgJ"},7);
   const reopened=new HistoryDocuments(host),read=await reopened.read(2);
   assert.deepEqual(read.map(r=>[r.id,r.frame.id,!!r.used]),[["b",2,true],["c",2,false]]);
+  assert.deepEqual(read[1].batch,c[0].batch);
   assert.deepEqual([...new Uint8Array(archivedBody(reopened.image(read[0]),Uint8Array.of(42).buffer).data)],[4,5,6,42]);
   reject=true;await assert.rejects(reopened.update(read[0],true),/写入失败/);
   reject=false;await reopened.update(read[0],true);
   assert.deepEqual((await reopened.read(2)).map(r=>r.id),["c"]);assert.equal(properties.other.json,"单独的属性");
   await reopened.add(rows("oversize"),{0:"AAECAwQFBgc="},7);
   assert.deepEqual(await new HistoryDocuments(host).read(1),[]);
+});
+
+test("upscale history writes to the source and restores the new document even if saving fails", async () => {
+  const {HistoryDocuments}=require("../dist/plugin/history-document.js");
+  const source={id:1}, opened={id:2};
+  const selections=[], properties={};
+  let reject=false;
+  const host={
+    app:{activeDocument:source,documents:[source,opened]},
+    core:{executeAsModal:async work=>work()},
+    action:{batchPlay:async ([op])=>{
+      if(op._obj==="select"){
+        const id=op._target[0]._id;
+        host.app.activeDocument=host.app.documents.find(doc=>doc.id===id);
+        selections.push(id);
+        return [{}];
+      }
+      if(op._obj==="get")return [{generatorSettings:properties}];
+      if(host.app.activeDocument.id!==op._target[1]._id || reject)
+        return [{_obj:"error",message:"命令“设置”当前不可用。"}];
+      properties[op.property]=op.to;
+      return [{}];
+    }}
+  };
+  const history=new HistoryDocuments(host);
+  const item={id:"upscale",name:"放大",frame:{id:source.id,area:{left:0,top:0,right:8,bottom:8}},
+    preview:"data:image/png;base64,AAAA",settings:"",state:"done",upscale:{width:16,height:16}};
+  await history.add([item],{0:"AAAA"},1024);
+  assert.deepEqual(selections,[]);
+  host.app.activeDocument=opened;
+  reject=true;
+  await assert.rejects(history.update(item,false),/命令“设置”当前不可用/);
+  assert.equal(host.app.activeDocument,opened);
+  assert.equal((await history.read(source.id))[0].used,undefined);
+  reject=false;
+  await history.update(item,false);
+  assert.equal(host.app.activeDocument,opened);
+  assert.equal((await new HistoryDocuments(host).read(source.id))[0].used,true);
+  assert.deepEqual(selections,[1,2,1,2]);
 });
 
 test("PSD graph settings serialize concurrent edits by document and keep failed writes retryable",async()=>{

@@ -1,3 +1,5 @@
+import type {Size, UpscaleDestination} from "./host.js";
+
 type Translator = (zh: string, en: string) => string;
 type StyleCapability = {edit: boolean; unblur: boolean};
 const get = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -28,6 +30,9 @@ export function upscaleLabels(tr: Translator) {
   get("chooseGraph").textContent = tr("工作流","Graph");
   get("chooseLive").textContent = tr("实时","Live");
   get("chooseUpscale").textContent = tr("放大","Upscale");
+  get("upscaleDestinations").setAttribute("aria-label", tr("放大结果去向", "Upscale destination"));
+  get("upscaleCurrentLabel").textContent = destinationLabel(tr, "current");
+  get("upscaleNewLabel").textContent = destinationLabel(tr, "new");
   choices("overlapMode", [["auto", tr("自动", "Automatic")], ["custom", tr("自定义", "Custom")]], "auto");
   for (const [id, zh, en] of [
     ["scaleLabel", "倍率", "Scale"], ["refineLabel", "细化放大后的图像", "Refine upscaled image"],
@@ -41,6 +46,16 @@ export function loadUpscalers(names: string[], tr: Translator, preferred?:string
   choices("upscaler", names.length ? names.map(name => [name, labels[name] ? labels[name] + " (" + name.replace(/\.(pth|safetensors)$/, "") + ")" : name]) : [["", tr("无放大模型", "No upscale models")]], preferred && names.includes(preferred) ? preferred : names[0] || "");
 }
 export const inUpscale = () => select("workspace").value === "upscale";
+export const upscaleDestination = (): UpscaleDestination => input("upscaleCurrent").checked ? "current" : "new";
+export function destinationLabel(tr: Translator, destination: UpscaleDestination) {
+  return destination === "current" ? tr("应用到当前文档", "Apply to Current Document") : tr("打开为新文档", "Open as New Document");
+}
+export function upscaleSizeNotice(tr: Translator, from: Size, to: Size) {
+  return from.width === to.width && from.height === to.height
+    ? tr("在当前文档中添加放大结果图层。", "Add the upscaled result as a layer in the current document.")
+    : tr("当前文档将从 {from} 调整为 {to}。", "The current document will resize from {from} to {to}.")
+        .replace("{from}", from.width + " × " + from.height).replace("{to}", to.width + " × " + to.height);
+}
 export function upscaleSettings() {
   return {model: selectedValue(select("upscaler")), factor: Number(input("factor").value),
     refine: input("refineUpscale").checked, overlap: selectedValue(select("overlapMode")) === "custom" ? Number(input("overlap").value) : -1,
@@ -72,7 +87,9 @@ export function updateUpscale(preset: StyleCapability | undefined, tr: Translato
   }
   const w = dimension(width), h = dimension(height);
   const valid = settings.factor >= 1 && settings.factor <= 4 && w*h <= 32*1024*1024;
-  get("targetSize").textContent = !width ? "" : valid ? tr("目标尺寸", "Target size") + " · " + w + " × " + h :
+  get("targetSize").textContent = !width ? "" : valid ? upscaleDestination() === "current"
+    ? upscaleSizeNotice(tr, {width, height}, {width:w, height:h})
+    : tr("目标尺寸", "Target size") + " · " + w + " × " + h :
     tr("请使用 1–4 倍，输出最多 32 Mi 像素", "Use 1–4× with at most 32 Mi pixels");
   return valid && (!!settings.model || (settings.refine && settings.factor === 1)) && (!settings.refine || !!preset);
 }
@@ -88,7 +105,7 @@ export function bindUpscale(changed: () => void, workspaceChanged: () => void) {
       workspaceChanged();
     });
   }
-  for (const id of ["workspace", "upscaler", "refineUpscale", "upStrength", "guidance", "overlapMode", "usePrompt"])
+  for (const id of ["workspace", "upscaler", "upscaleCurrent", "upscaleNew", "refineUpscale", "upStrength", "guidance", "overlapMode", "usePrompt"])
     get(id).addEventListener("change", changed);
   for (const id of ["upStrength", "guidance"]) get(id).addEventListener("input", changed);
   input("factor").addEventListener("input", () => {

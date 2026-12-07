@@ -6,7 +6,7 @@ import type {GraphMode} from "./graph.js";
 export type HistoryResult=HistoryEntry & {frame:Capture;state:string;
   graph?:{output:GraphOutput;index:number;mode:GraphMode};
   upscale?:{width:number;height:number};bindControl?:(id:number)=>void;fromDocument?:boolean};
-type Row=Omit<HistoryResult,"fromDocument"|"upscale"|"bindControl"|"state">;
+type Row=Omit<HistoryResult,"fromDocument"|"bindControl"|"state">;
 type Slot={id:string;rows:Row[];images:Record<string,string>};
 type Snapshot={version:1;slots:Slot[]};
 const property="photoshopAIDiffusionHistory";
@@ -55,6 +55,10 @@ export class HistoryDocuments {
   image(item:HistoryResult,i=item.graph?.index ?? 0){
     return this.cache.get(item.frame.id)?.slots.find(s=>s.id===item.id)?.images[String(i)];
   }
+  private async selectDocument(id:number){
+    const [reply]=await this.host.action.batchPlay([{_obj:"select",_target:[{_ref:"document",_id:id}]}],{});
+    if(!reply || reply._obj==="error")throw Error(String(reply?.message || "无法切换 Photoshop 文档"));
+  }
   private change(id:number,edit:(slots:Slot[])=>Slot[]){
     const write=async()=>{
       const old=await this.load(id),slots=edit(old.slots);
@@ -62,10 +66,18 @@ export class HistoryDocuments {
       const state:Snapshot={version:1,slots};
       const json=JSON.stringify(state);
       await backgroundWrite(this.host,"保存生成历史",async()=>{
-        const [reply]=await this.host.action.batchPlay([{_obj:"set",_target:target(id),property,
-          to:{_obj:"null",json}}],{});
-        if(!reply || reply._obj==="error")throw Error(String(reply?.message || "无法保存文档生成历史"));
-        this.cache.set(id,state);
+        // Photoshop only accepts generatorSettings writes on the active document.
+        const activeId=this.host.app.activeDocument?.id;
+        const restore=activeId!==undefined && activeId!==id ? activeId : undefined;
+        if(restore!==undefined)await this.selectDocument(id);
+        try {
+          const [reply]=await this.host.action.batchPlay([{_obj:"set",_target:target(id),property,
+            to:{_obj:"null",json}}],{});
+          if(!reply || reply._obj==="error")throw Error(String(reply?.message || "无法保存文档生成历史"));
+          this.cache.set(id,state);
+        } finally {
+          if(restore!==undefined && this.host.app.activeDocument?.id===id)await this.selectDocument(restore);
+        }
       });
     };
     const previous=this.pending.get(id),job=previous?previous.then(write,write):write();
@@ -77,9 +89,9 @@ export class HistoryDocuments {
   add(items:HistoryResult[],images:Record<string,string>,limit:number){
     const first=items[0]!;
     const rows:Row[]=items.map(item=>{
-      const {frame,id,name,preview,settings,timestamp,seed,metadata,used,title,groupKey,thumbWidth,thumbHeight,graph}=item;
+      const {frame,id,name,preview,settings,timestamp,seed,metadata,used,title,groupKey,batch,thumbWidth,thumbHeight,graph,upscale}=item;
       const {area,width,height,docWidth,docHeight,components,context,selectionSize,inputSize}=frame;
-      return {id,name,preview,settings,timestamp,seed,metadata,used,title,groupKey,thumbWidth,thumbHeight,graph,
+      return {id,name,preview,settings,timestamp,seed,metadata,used,title,groupKey,batch,thumbWidth,thumbHeight,graph,upscale,
         frame:{id:frame.id,area,width,height,docWidth,docHeight,components,context,selectionSize,inputSize}};
     });
     return this.change(first.frame.id,old=>{

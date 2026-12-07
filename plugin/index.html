@@ -8,6 +8,10 @@
 <div id="upscaleOptions" style="display:none">
   <div class="row"><label for="factor" id="scaleLabel"></label><sp-slider id="scaleSlider" min="1" max="4" step="0.5" value="2"></sp-slider><input type="number" id="factor" min="1" max="4" step="0.01" value="2"></div>
   <div id="targetSize"></div>
+  <div class="row" id="upscaleDestinations" role="radiogroup" aria-label="放大结果去向">
+    <label><input type="radio" name="upscaleDestination" id="upscaleCurrent"><span id="upscaleCurrentLabel"></span></label>
+    <label><input type="radio" name="upscaleDestination" id="upscaleNew" checked><span id="upscaleNewLabel"></span></label>
+  </div>
   <label><input type="checkbox" id="refineUpscale" checked><span id="refineLabel"></span></label>
 </div>
 <div id="tileOptions" style="display:none"><div id="tileStyleSlot"></div>
@@ -47,10 +51,10 @@
 <div id="liveDisplay" style="display:none"><div id="liveStatus" style="display:none"><span id="liveProgress" role="status"></span><div id="liveProgressBar" role="progressbar" aria-labelledby="liveProgress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="liveProgressFill"></div></div></div><img id="liveImage" alt="" style="display:none"></div>
 <div id="graphOutputs"></div>
 </div></div>
+<div class="row" id="result" data-has-selection="false" data-upscale="false"><div id="apply" class="panelButton textButton" role="button" tabindex="-1" aria-disabled="true"></div><div id="applyNewDocument" class="panelButton textButton" role="button" tabindex="-1" aria-disabled="true"></div><div id="discard" class="panelButton textButton" role="button" tabindex="-1" aria-disabled="true"></div></div>
 <div id="resultSection"><div id="history" tabindex="0"></div>
 <img id="graphPreview" alt="" style="display:none">
 </div>
-<div class="row" id="result" data-has-selection="false"><div id="apply" class="panelButton textButton" role="button" tabindex="-1" aria-disabled="true"></div><div id="discard" class="panelButton textButton" role="button" tabindex="-1" aria-disabled="true"></div></div>
 </div>
 <div id="historyMenu" role="menu" style="display:none"></div>
 <dialog id="settingsDialog">

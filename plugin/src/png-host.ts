@@ -1,4 +1,5 @@
-import { Bounds, CanvasPlan, Capture, checkCaptureArea, checkResultArea, frameBounds, Host, Layer, needsCanvasPlan, planCanvas, Size } from "./host.js";
+import { Bounds, CanvasPlan, Capture, checkCaptureArea, checkResultArea, frameBounds, Host, Layer, needsCanvasPlan, planCanvas, Size,
+  upscaleSource, writeUpscaleInPlace, type UpscaleTarget } from "./host.js";
 
 export type Entry = {
   read(options: { format: symbol }): Promise<ArrayBuffer>;
@@ -12,7 +13,6 @@ type Uxp = { storage: { formats: { binary: symbol }; localFileSystem: { getFolde
 declare function require(name: "uxp"): Uxp;
 type PngDoc = Host["app"]["activeDocument"] & {
   resizeCanvas(width:number,height:number,anchor:string):Promise<void>;
-  resizeImage(width:number,height:number):Promise<void>;
   createLayerGroup(options:{name:string; fromLayers:Layer[]}):Promise<Layer>;
   bitsPerChannel: string; colorProfileName: string;
   saveAs: { png(file: Entry, options: object, asCopy: boolean): Promise<void>;
@@ -154,14 +154,20 @@ export async function readLayerPng(host: PngHost, frame: Capture, layerId: numbe
   },directory);
 }
 
-export async function openUpscaledPng(host: PngHost, frame: Capture, data: ArrayBuffer,
-  width: number, height: number, name: string) {
+export async function writeUpscaledPng(host: PngHost, data: ArrayBuffer, target: UpscaleTarget, directory: Folder) {
+  const {size: {width, height}, name} = target;
   await temporary(async (file, binary) => {
     await file.write(data, {format: binary});
-    await host.core.executeAsModal(async () => {
-      const target = host.app.activeDocument;
-      if (target.id !== frame.id || target.width !== frame.docWidth || target.height !== frame.docHeight) {
-        throw new Error("Return to the original document / 请切回原文档并确认画布尺寸");
+    await host.core.executeAsModal(async context => {
+      const doc = upscaleSource(host, target);
+      if (target.destination === "current") {
+        await writeUpscaleInPlace(doc, context, target, async resized => {
+          const layer = await pngLayerImporter(host, resized)(file);
+          const top = resized.layers[0];
+          if (top && top.id !== layer.id) await layer.move(top, "placeBefore");
+          layer.name = name;
+        });
+        return;
       }
       const source = await host.app.open(file);
       try {
@@ -169,7 +175,7 @@ export async function openUpscaledPng(host: PngHost, frame: Capture, data: Array
         await source.duplicate(name);
       } finally { await source.closeWithoutSaving(); }
     }, {commandName: name});
-  });
+  }, directory);
 }
 
 export function pngLayerImporter(host:PngHost, target:PngDoc) {

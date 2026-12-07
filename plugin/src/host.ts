@@ -26,6 +26,7 @@ type Document = {
   activeHistoryState?: {id:number};
   id: number; width: number; height: number; resolution: number; activeLayers: Layer[]; layers: Layer[];
   createLayer(options: { name: string }): Promise<Layer>;
+  resizeImage(width: number, height: number): Promise<void>;
 };
 export type Host = {
   app: { version: string; activeDocument: Document; documents: ArrayLike<Document>;
@@ -449,25 +450,63 @@ export class CanvasPreview {
   }
 }
 
-export async function openUpscaledPixels(host: Host, frame: Capture, pixels: Uint8Array,
-  width: number, height: number, name: string) {
+export type UpscaleDestination = "current" | "new";
+export type UpscaleTarget = {source: number; size: Size; name: string} & (
+  {destination: "current"; before: Size} | {destination: "new"}
+);
+
+export function upscaleSource<H extends Host>(host: H, target: UpscaleTarget): H["app"]["activeDocument"] {
+  const doc = host.app.activeDocument;
+  if (!doc || doc.id !== target.source)
+    throw new Error("Return to the original document / 请切回原文档");
+  if (target.destination === "current" && (doc.width !== target.before.width || doc.height !== target.before.height))
+    throw new Error("画布尺寸已改变，请从历史记录重新应用放大结果");
+  return doc;
+}
+
+export async function writeUpscaleInPlace<D extends Document>(doc: D, context: ModalContext,
+  target: UpscaleTarget & {destination: "current"}, write: (doc: D) => Promise<void>) {
+  const history = await context.hostControl.suspendHistory({documentID: doc.id, name: target.name});
+  let commit = false;
+  try {
+    const {width, height} = target.size;
+    if (doc.width !== width || doc.height !== height) await doc.resizeImage(width, height);
+    if (doc.width !== width || doc.height !== height) throw new Error("Photoshop 未调整到放大后的尺寸");
+    await write(doc);
+    if (context.isCancelled) throw new Error("已取消应用放大结果");
+    commit = true;
+  } finally {
+    await context.hostControl.resumeHistory(history, commit);
+  }
+}
+
+export async function writeUpscaledPixels(host: Host, pixels: Uint8Array, target: UpscaleTarget) {
+  const {size: {width, height}, name} = target;
   if (pixels.length !== width * height * 4) throw new Error("Invalid upscale result dimensions");
   const api = imagingAPI(host);
-  await host.core.executeAsModal(async () => {
-    const source = host.app.activeDocument;
-    if (!source || source.id !== frame.id || source.width !== frame.docWidth || source.height !== frame.docHeight)
-      throw new Error("Return to the original document / 请切回原文档并确认画布尺寸");
+  await host.core.executeAsModal(async context => {
+    const source = upscaleSource(host, target);
     const image = await api.createImageDataFromBuffer(pixels, {
       width, height, components: 4, chunky: true, colorSpace: "RGB", colorProfile: profile
     });
+    const put = async (doc: Document, layer: Layer) => api.putPixels({documentID: doc.id,
+      layerID: layer.id, imageData: image, replace: true, targetBounds: {left: 0, top: 0}});
     try {
+      if (target.destination === "current") {
+        await writeUpscaleInPlace(source, context, target, async doc => {
+          const layer = await doc.createLayer({name});
+          const top = doc.layers[0];
+          if (top && layer.id !== top.id) await layer.move(top, "placeBefore");
+          await put(doc, layer);
+        });
+        return;
+      }
       const result = await host.app.createDocument({name, width, height, resolution: source.resolution,
         mode: host.constants.NewDocumentMode.RGB, depth: 8, profile, fill: host.constants.DocumentFill.TRANSPARENT});
       try {
         const layer = result.activeLayers[0];
         if (!layer) throw new Error("Missing upscale result layer");
-        await api.putPixels({documentID: result.id, layerID: layer.id, imageData: image, replace: true,
-          targetBounds: {left: 0, top: 0}});
+        await put(result, layer);
       } catch (e) { await result.closeWithoutSaving(); throw e; }
     } finally { image.dispose(); }
   }, {commandName: name});

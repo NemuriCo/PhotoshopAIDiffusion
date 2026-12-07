@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { apply, unpackPixels, imagingAPI, openUpscaledPixels } = require("../dist/plugin/host.js");
+const { apply, unpackPixels, imagingAPI, writeUpscaledPixels } = require("../dist/plugin/host.js");
 
 test("background replacement inverts feathered coverage in canvas coordinates", async () => {
   const {capture, inverseBounds} = require("../dist/plugin/host.js");
@@ -157,7 +157,7 @@ test("canvas previews preserve the active layer and are excluded from the next c
 });
 
 test("upscaling writes only to the new document and cleans up a failed write", async () => {
-  const frame = {id: 9, docWidth: 3, docHeight: 2};
+  const target = {source: 9, size: {width: 6, height: 4}, name: "2×", destination: "new"};
   let disposed = 0, closed = 0, writes = 0, fail = false;
   const host = {app: {activeDocument: {id: 9, width: 3, height: 2, resolution: 240},
     async createDocument(options) {
@@ -171,12 +171,56 @@ test("upscaling writes only to the new document and cleans up a failed write", a
         assert.equal(documentID, 44); assert.equal(layerID, 3); writes++;
         if (fail) throw Error("write failed");
       }}};
-  const run = () => openUpscaledPixels(host, frame, new Uint8Array(6*4*4), 6, 4, "2×");
+  const run = () => writeUpscaledPixels(host, new Uint8Array(6*4*4), target);
   await run();
+  host.app.activeDocument.width = 6;
   fail = true; await assert.rejects(run(), /write failed/);
   host.app.activeDocument.id = 10;
   await assert.rejects(run(), /original document/);
   assert.deepEqual([writes, disposed, closed], [2, 2, 1]);
+});
+
+test("applying an upscale resizes and writes in one reversible document history entry", async () => {
+  const base = {id: 11}, doc = {
+    id: 9, width: 3, height: 2, layers: [base],
+    async resizeImage(width, height) { this.width = width; this.height = height; resizes++; },
+    async createLayer({name}) { const layer = {id: 12, name}; this.layers.unshift(layer); return layer; }
+  };
+  let fail = false, resizes = 0, snapshot;
+  const history = [];
+  const host = {
+    app: {activeDocument: doc}, core: {executeAsModal: fn => fn({hostControl: {
+      suspendHistory: async options => {
+        assert.deepEqual(options, {documentID: doc.id, name: "2×"});
+        snapshot = {width: doc.width, height: doc.height, layers: [...doc.layers]};
+        return 1;
+      },
+      resumeHistory: async (id, commit) => {
+        assert.equal(id, 1);
+        history.push(commit);
+        if (!commit) Object.assign(doc, snapshot);
+      }
+    }})},
+    imaging: {getPixels() {}, createImageDataFromBuffer: async () => ({dispose() {}}),
+      putPixels: async ({documentID, layerID}) => {
+        assert.equal(documentID, doc.id);
+        assert.equal(layerID, doc.layers[0].id);
+        assert.deepEqual([doc.width, doc.height], [6, 4]);
+        if (fail) throw Error("write failed");
+      }}
+  };
+  const run = (width = 3, height = 2) => writeUpscaledPixels(host, new Uint8Array(6*4*4),
+    {source: doc.id, destination: "current", before: {width, height}, size: {width: 6, height: 4}, name: "2×"});
+  fail = true;
+  await assert.rejects(run(), /write failed/);
+  assert.deepEqual([doc.width, doc.height, doc.layers], [3, 2, [base]]);
+  fail = false;
+  await run();
+  await assert.rejects(run(), /画布尺寸已改变/);
+  await run(6, 4);
+  assert.deepEqual(history, [false, true, true]);
+  assert.equal(resizes, 2);
+  assert.ok(doc.layers.includes(base));
 });
 
 test("PNG import aligns the visible pixels to the crop and rejects a differently sized file", async () => {

@@ -346,7 +346,8 @@ export class ConditioningLayers {
   private draw() {
     const tr = this.tr, bound = this.bindings(), docId=this.id;
     const addControl = this.el("addControl") as HTMLButtonElement, addRegion = this.el("addRegion") as HTMLButtonElement;
-    addControl.title = tr("添加控制层", "Add Control Layer"); addRegion.title = tr("添加区域", "Add Region");
+    addControl.setAttribute("data-tooltip", tr("添加控制层\n用选中的图层引导生成，可选择涂鸦、参考等模式。", "Add Control Layer\nGuide generation using the selected layer, with modes such as scribble and reference."));
+    addRegion.setAttribute("data-tooltip", tr("添加区域\n为所选图层的内容单独写提示词。", "Add Region\nWrite a separate prompt for the selected layer's content."));
     addControl.disabled = !bound || !this.entries.length;
     const newRegion = this.el("newRegionLayer") as HTMLButtonElement;
     newRegion.disabled = !bound; newRegion.textContent = tr("新建区域图层", "New region layer");

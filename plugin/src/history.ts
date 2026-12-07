@@ -1,7 +1,10 @@
 import {createPanelButton} from "./panel-button.js";
 export type JobMetadata=Record<string,unknown>;
+export type HistoryBatch={id:string;order:number;createdAt:number};
 export type HistoryEntry={id:string;name:string;preview:string;settings:string;timestamp?:number;seed?:number|null;
-  metadata?:JobMetadata;used?:boolean;title?:string;groupKey?:string;thumbWidth?:number;thumbHeight?:number};
+  metadata?:JobMetadata;used?:boolean;title?:string;groupKey?:string;batch?:HistoryBatch;thumbWidth?:number;thumbHeight?:number};
+type HistoryGroup<T>={items:T[];time:number};
+type HistoryScroll<T>={top:number;anchor?:{item:T;offset:number}};
 type Operation="prompt"|"evaluated"|"strength"|"style"|"seed"|"info"|"save"|"discard"|"clear";
 const menuItems=[
   ["prompt","Copy Prompt"],["evaluated","Copy Prompt (Evaluated)"],["strength","Copy Strength"],
@@ -19,6 +22,41 @@ function actionFace(label:string,art:string,fn:()=>void,cls:string){
   if(cls==="historyApply"){const span=document.createElement("span");span.textContent=label;display.appendChild(span);}
   hit.addEventListener("click",e=>{e.stopPropagation();fn();});face.appendChild(hit);face.appendChild(display);return face;
 }
+
+const entryTime=(item:HistoryEntry)=>item.batch?.createdAt ?? item.timestamp ?? 0;
+
+function newestGroups<T extends HistoryEntry>(entries:T[]) {
+  const groups:HistoryGroup<T>[]=[];
+  const batches=new Map<string,HistoryGroup<T>>();
+  let legacy: {key:string;group:HistoryGroup<T>} | undefined;
+  for(const item of entries){
+    const time=entryTime(item);
+    let group:HistoryGroup<T> | undefined;
+    if(item.batch){
+      legacy=undefined;
+      group=batches.get(item.batch.id);
+      if(!group){
+        group={items:[],time};
+        batches.set(item.batch.id,group);
+        groups.push(group);
+      }
+    }else{
+      // Older PSDs identify consecutive results by their displayed parameters.
+      const key=JSON.stringify([item.title ?? item.name,item.metadata || {},item.groupKey]);
+      if(legacy?.key===key)group=legacy.group;
+      else{
+        group={items:[],time};
+        legacy={key,group};
+        groups.push(group);
+      }
+    }
+    group.items.push(item);
+    group.time=Math.max(group.time,time);
+  }
+  for(const group of batches.values())group.items.sort((a,b)=>a.batch!.order-b.batch!.order);
+  return groups.reverse().sort((a,b)=>b.time-a.time);
+}
+
 export class HistoryView<T extends HistoryEntry>{
   private selected:T[]=[];
   private previous?:T;
@@ -29,6 +67,9 @@ export class HistoryView<T extends HistoryEntry>{
   private groupButtons=new Map<T,HTMLElement>();
   private renderedUse=new Map<T,boolean>();
   private covered:HTMLElement[]=[];
+  private savedScroll?:HistoryScroll<T>;
+  private pendingScroll?:HistoryScroll<T>;
+  private scrollTimer?:ReturnType<typeof setTimeout>;
   constructor(private root:HTMLElement,private menu:HTMLElement,private t:(s:string)=>string,
     private preview:(item?:T)=>void,private apply:(items:T[])=>void,private command:(op:Operation,items:T[],confirm:boolean)=>void,
     private enabled:(op:Operation,item:T)=>boolean,
@@ -88,7 +129,53 @@ export class HistoryView<T extends HistoryEntry>{
       if(actions.style.display!==display)actions.style.display=display;
     }
   }
-  show(entries:T[],active?:T,latest=false){
+  followsResult(item:T) {
+    const top=this.savedScroll?.top ?? this.pendingScroll?.top ?? this.root.scrollTop ?? 0;
+    return top<5 && this.entries.every(entry=>entryTime(entry)<=entryTime(item));
+  }
+  rememberScroll() { this.savedScroll ??= this.pendingScroll ?? this.readScroll(); }
+  restoreScroll() {
+    if(!this.savedScroll)return;
+    const position=this.savedScroll;
+    this.savedScroll=undefined;
+    this.restoreAfterLayout(position);
+  }
+  resetScroll() {
+    if(this.savedScroll)this.savedScroll={top:0};
+    this.restoreAfterLayout({top:0});
+  }
+  private readScroll(remaining?:Set<T>):HistoryScroll<T> {
+    const top=this.root.scrollTop || 0;
+    if(top<5)return {top:0};
+    const viewportTop=this.root.getBoundingClientRect().top;
+    for(const [item,face] of this.groupButtons){
+      if(remaining && !remaining.has(item))continue;
+      const rect=face.getBoundingClientRect();
+      if(rect.bottom>viewportTop)return {top,anchor:{item,offset:rect.top-viewportTop}};
+    }
+    return {top};
+  }
+  private restoreAfterLayout(position:HistoryScroll<T>) {
+    clearTimeout(this.scrollTimer);
+    if(position.top===0){
+      this.pendingScroll=undefined;
+      this.root.scrollTop=0;
+      return;
+    }
+    this.pendingScroll=position;
+    // Photoshop updates the thumbnail rectangles after it lays out the rebuilt grid.
+    this.scrollTimer=setTimeout(()=>{
+      this.pendingScroll=undefined;
+      if(this.savedScroll)return;
+      const anchor=position.anchor;
+      const face=anchor && this.groupButtons.get(anchor.item);
+      const top=face && anchor
+        ? this.root.scrollTop+face.getBoundingClientRect().top-this.root.getBoundingClientRect().top-anchor.offset
+        : position.top;
+      this.root.scrollTop=Math.max(0,Math.min(top,this.root.scrollHeight-this.root.clientHeight));
+    },40);
+  }
+  show(entries:T[],active?:T){
     const unchanged=entries.length===this.entries.length &&
       entries.every((item,index)=>item===this.entries[index] && !!item.used===this.renderedUse.get(item));
     this.entries=entries;
@@ -97,58 +184,57 @@ export class HistoryView<T extends HistoryEntry>{
     if(unchanged){this.decorate();return;}
     this.close();
     this.renderedUse.clear();
-    const bottom=this.root.scrollHeight-this.root.clientHeight-this.root.scrollTop<5;
-    const pos=this.root.scrollTop;
+    const position=this.savedScroll ?? this.pendingScroll ?? this.readScroll(new Set(entries));
     this.root.innerHTML="";this.groupButtons.clear();
-    let previousKey:string|undefined;
-    for(const item of entries){
-      this.renderedUse.set(item,!!item.used);
-      const data=item.metadata || {},title=item.title ?? item.name, amount=Number(data.strength ?? 1);
-      const group=JSON.stringify([title,data,item.groupKey]);
-      if(previousKey!==group){
-        const h=div("historyHeader"),text=document.createElement("span");
-        const d=new Date(item.timestamp ?? Date.now()),time=[d.getHours(),d.getMinutes()].map(n=>String(n).padStart(2,"0")).join(":");
-        text.textContent=time+" - "+(amount===1?"":Math.round(100*amount)+"% - ")+(title || "<no prompt>");
-        h.title=String(data.prompt ?? "");h.appendChild(text);this.root.appendChild(h);
-        previousKey=group;
-      }
-      const face=div("historyThumb"), hit=createPanelButton("historyHit"), picture=document.createElement("img");
-      const ratio=(item.thumbWidth || 1)/(item.thumbHeight || 1);
-      face.style.width=Math.round(100*Math.min(ratio,1)+6)+"px";
-      face.style.height=Math.round(Math.max(48,100*Math.min(1/ratio,1))+5)+"px";
-      hit.title=this.info(item);hit.setAttribute("aria-label",title||"<no prompt>");
-      picture.className="historyImage";picture.setAttribute("src",item.preview);picture.setAttribute("alt",title);
-      picture.style.width=Math.round(100*Math.min(ratio,1))+"px";picture.style.height=Math.round(100*Math.min(1/ratio,1))+"px";
-      const tint=div("historyTint");
-      tint.style.width=picture.style.width;tint.style.height=picture.style.height;
-      face.appendChild(hit);face.appendChild(picture);face.appendChild(tint);
-      if(item.used){const star=icon("star.png",14);star.className="historyStar";face.appendChild(star);}
-      const actions=div("historyActions");
-      actions.appendChild(actionFace(this.t("Apply"),"apply",()=>this.apply([...this.selected]),"historyApply"));
-      if(parseInt(face.style.width)>=58)actions.appendChild(actionFace(this.t("Context"),"context",()=>this.open(item,face),"historyContext"));
-      face.appendChild(actions);this.groupButtons.set(item,face);
-      hit.addEventListener("click",e=>{
-        this.close();
-        if(!e.shiftKey && !e.ctrlKey && (e.detail===2 || this.lastClick?.item===item && Date.now()-this.lastClick.time<300)){
-          this.lastClick=undefined;this.set([item]);this.apply([item]);return;
-        }
-        this.lastClick={item,time:Date.now()};
-        if(e.shiftKey && this.anchor && entries.includes(this.anchor)){
-          const a=entries.indexOf(this.anchor),b=entries.indexOf(item);this.set(entries.slice(Math.min(a,b),Math.max(a,b)+1));
-        }else{
-          this.anchor=item;
-          this.set(e.ctrlKey?(this.selected.includes(item)?this.selected.filter(i=>i!==item):[...this.selected,item]):
-            this.selected.includes(item)?[]:[item]);
-        }
-      });
-      const context=(e:Event)=>{e.preventDefault();this.open(item,face);};
-      hit.addEventListener("contextmenu",context);
-      hit.addEventListener("pointerup",e=>{if(e.button===2)context(e);});
-      this.root.appendChild(face);
+    const groups=newestGroups(entries), ordered=groups.flatMap(group=>group.items);
+    for(const {items} of groups){
+      const first=items[0]!;
+      const data=first.metadata || {},title=first.title ?? first.name, amount=Number(data.strength ?? 1);
+      const h=div("historyHeader"),text=document.createElement("span");
+      const d=new Date(first.batch?.createdAt ?? first.timestamp ?? Date.now()),time=[d.getHours(),d.getMinutes()].map(n=>String(n).padStart(2,"0")).join(":");
+      text.textContent=time+" - "+(amount===1?"":Math.round(100*amount)+"% - ")+(title || "<no prompt>");
+      h.title=String(data.prompt ?? "");h.appendChild(text);this.root.appendChild(h);
+      for(const item of items)this.addEntry(item,ordered);
     }
     this.decorate();
-    const limit=Math.max(0,this.root.scrollHeight-this.root.clientHeight);
-    this.root.scrollTop=latest || bottom ? limit : Math.min(pos,limit);
+    if(!this.savedScroll)this.restoreAfterLayout(position);
+  }
+  private addEntry(item:T,ordered:T[]){
+    this.renderedUse.set(item,!!item.used);
+    const title=item.title ?? item.name;
+    const face=div("historyThumb"), hit=createPanelButton("historyHit"), picture=document.createElement("img");
+    const ratio=(item.thumbWidth || 1)/(item.thumbHeight || 1);
+    face.style.width=Math.round(100*Math.min(ratio,1)+6)+"px";
+    face.style.height=Math.round(Math.max(48,100*Math.min(1/ratio,1))+5)+"px";
+    hit.title=this.info(item);hit.setAttribute("aria-label",title||"<no prompt>");
+    picture.className="historyImage";picture.setAttribute("src",item.preview);picture.setAttribute("alt",title);
+    picture.style.width=Math.round(100*Math.min(ratio,1))+"px";picture.style.height=Math.round(100*Math.min(1/ratio,1))+"px";
+    const tint=div("historyTint");
+    tint.style.width=picture.style.width;tint.style.height=picture.style.height;
+    face.appendChild(hit);face.appendChild(picture);face.appendChild(tint);
+    if(item.used){const star=icon("star.png",14);star.className="historyStar";face.appendChild(star);}
+    const actions=div("historyActions");
+    actions.appendChild(actionFace(this.t("Apply"),"apply",()=>this.apply([...this.selected]),"historyApply"));
+    if(parseInt(face.style.width)>=58)actions.appendChild(actionFace(this.t("Context"),"context",()=>this.open(item,face),"historyContext"));
+    face.appendChild(actions);this.groupButtons.set(item,face);
+    hit.addEventListener("click",e=>{
+      this.close();
+      if(!e.shiftKey && !e.ctrlKey && (e.detail===2 || this.lastClick?.item===item && Date.now()-this.lastClick.time<300)){
+        this.lastClick=undefined;this.set([item]);this.apply([item]);return;
+      }
+      this.lastClick={item,time:Date.now()};
+      if(e.shiftKey && this.anchor && ordered.includes(this.anchor)){
+        const a=ordered.indexOf(this.anchor),b=ordered.indexOf(item);this.set(ordered.slice(Math.min(a,b),Math.max(a,b)+1));
+      }else{
+        this.anchor=item;
+        this.set(e.ctrlKey?(this.selected.includes(item)?this.selected.filter(i=>i!==item):[...this.selected,item]):
+          this.selected.includes(item)?[]:[item]);
+      }
+    });
+    const context=(e:Event)=>{e.preventDefault();this.open(item,face);};
+    hit.addEventListener("contextmenu",context);
+    hit.addEventListener("pointerup",e=>{if(e.button===2)context(e);});
+    this.root.appendChild(face);
   }
   private info(item:T){
     const data=item.metadata || {},title=item.title || item.name || "<no prompt>", amount=Number(data.strength ?? 1);

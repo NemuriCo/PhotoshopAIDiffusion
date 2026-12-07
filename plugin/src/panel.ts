@@ -1,13 +1,15 @@
 import {createPanelButton, installPanelButtons} from "./panel-button.js";
-import { Layer, apply, CanvasPreview, inverseBounds, MaskPlan, CanvasPlan, capture, Capture, checkCaptureArea, frameBounds, imagingAPI, openUpscaledPixels, readHostPixels } from "./host.js";
-import { applyPng, capturePng, authorizedExchange, chooseAnimationFolder, chooseExchange, chooseHistoryFolder, writePng, openUpscaledPng, Folder, PngHost, readLayerPng } from "./png-host.js";
+import { Layer, apply, CanvasPreview, inverseBounds, MaskPlan, CanvasPlan, capture, Capture, checkCaptureArea, frameBounds, imagingAPI,
+  writeUpscaledPixels, readHostPixels, type Size, type UpscaleDestination, type UpscaleTarget } from "./host.js";
+import { applyPng, capturePng, authorizedExchange, chooseAnimationFolder, chooseExchange, chooseHistoryFolder, writePng, writeUpscaledPng, Folder, PngHost, readLayerPng } from "./png-host.js";
 import {GraphWorkspace, GraphMode, inGraph} from "./graph.js";
 import {DocumentSettings,GraphDocuments} from "./graph-document.js";
 import {HistoryDocuments,HistoryResult as ResultItem,archivedBody,encodeImage} from "./history-document.js";
-import {HistoryView,JobMetadata} from "./history.js";
+import {HistoryView,JobMetadata,type HistoryBatch} from "./history.js";
 import {applyGraph, captureGraph, GraphOutput, packPixels} from "./graph-host.js";
 import {animationLayers, AnimationWorkspace, FrameRequest, inAnimation} from "./animation.js";
-import { bindUpscale, inUpscale, loadUpscalers, updateUpscale, upscaleLabels, upscaleSettings, upscaleStrength } from "./upscale.js";
+import { bindUpscale, inUpscale, loadUpscalers, updateUpscale, upscaleLabels, upscaleSettings, upscaleStrength,
+  upscaleDestination, destinationLabel, upscaleSizeNotice } from "./upscale.js";
 import { bindStyleEditor } from "./style-editor.js";
 import { PickerStyle, StylePicker } from "./style-picker.js";
 import { bindPrompt } from "./prompt.js";
@@ -26,7 +28,7 @@ declare function require(name: "./zh-cn.json"): {translations: Record<string, st
 const host = require("photoshop");
 const runtime = require("uxp").host;
 const translations = require("./zh-cn.json").translations;
-const clearCommandPress = installPanelButtons();
+const resetPanelButtons = installPanelButtons();
 let nativePixels = true;
 try { imagingAPI(host); } catch { nativePixels = false; }
 const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -69,7 +71,8 @@ const canvasPreview=new CanvasPreview(host);
 let storageLimit=20*1024**2;
 let pending: ResultItem | undefined;
 let history: ResultItem[] = [];
-const outstanding = new Map<string,ResultItem>();
+type QueuedResult = ResultItem & {destination?: UpscaleDestination};
+const outstanding = new Map<string,QueuedResult>();
 const observing = new Set<string>();
 let documentId: number | undefined;
 let documentWidth = 0, documentHeight = 0;
@@ -89,17 +92,53 @@ const animation = new AnimationWorkspace(host,api,tr,controls,say,pngUrl);
 let canLargeCanvas=false,canGenerateRegion=false,canUseRegionLinks=false, canAnimate=false, canGraph=false, comfyUrl="";
 const graphResults=new Map<number,ResultItem>();
 let graphLiveDoc:number|undefined;
-async function confirmGraph(title:string,message:string) {
-  const dlg=document.createElement("dialog");
-  const p=document.createElement("p"); p.textContent=message; dlg.appendChild(p);
-  for(const [value,label] of [["no",tr("否","No")],["yes",tr("是","Yes")]] as const){
-    const b=createPanelButton(); b.textContent=label; b.addEventListener("click",()=>dlg.close(value));dlg.appendChild(b);
+async function chooseAction<T extends string>(title: string, message: string, choices: ReadonlyArray<readonly [T, string]>) {
+  const dialog = document.createElement("dialog") as HTMLDialogElement & {
+    uxpShowModal(options: {title: string}): Promise<string>;
+  };
+  dialog.className = "confirmDialog";
+  const content = document.createElement("div");
+  content.className = "confirmContent";
+  const prompt = document.createElement("p");
+  prompt.className = "confirmMessage";
+  prompt.textContent = message;
+  content.appendChild(prompt);
+  const actions = document.createElement("div");
+  actions.className = "confirmActions";
+  actions.setAttribute("data-split-choice", String(choices.length > 2));
+  const buttons = choices.map(([value, label]) => {
+    const button = createPanelButton();
+    button.textContent = label;
+    button.addEventListener("click", () => dialog.close(value));
+    actions.appendChild(button);
+    return button;
+  });
+  content.appendChild(actions);
+  dialog.appendChild(content);
+  document.body.appendChild(dialog);
+  try {
+    const result = dialog.uxpShowModal({title});
+    buttons[buttons.length - 1]?.focus();
+    const selected = await result;
+    return choices.find(([value]) => value === selected)?.[0];
+  } catch (error) {
+    if ((error as {code?: string} | undefined)?.code === "cancel") return;
+    throw error;
+  } finally {
+    dialog.remove();
   }
-  document.body.appendChild(dlg);
-  try {return await (dlg as HTMLDialogElement & {uxpShowModal(o:object):Promise<string>}).uxpShowModal({title})==="yes";}
-  finally {dlg.remove();}
 }
-const graph=new GraphWorkspace(api,tr,controls,say,()=>{if(!generate.disabled)void run(primary);},confirmGraph,new GraphDocuments(host));
+async function confirmAction(title: string, message: string) {
+  return await chooseAction(title, message, [["yes", tr("是", "Yes")], ["no", tr("否", "No")]]) === "yes";
+}
+function confirmHistoryDiscard(clearAll = false) {
+  return clearAll
+    ? confirmAction(tr("清空历史记录", "Clear History"),
+        tr("确定要丢弃所有生成的图像吗？", "Are you sure you want to discard all generated images?"))
+    : confirmAction(tr("丢弃图像", "Discard Image"),
+        tr("确定要丢弃所选图像吗？", "Are you sure you want to discard the selected images?"));
+}
+const graph=new GraphWorkspace(api,tr,controls,say,()=>{if(!generate.disabled)void run(primary);},confirmAction,new GraphDocuments(host));
 const graphLive=new LiveScheduler(()=>inGraph() && graph.mode==="live" && graph.valid && documentId===graphLiveDoc && link==="catalog" ?
   JSON.stringify([documentId,graph.request,host.app.activeDocument.activeHistoryState?.id,inputRevision,
     style.value,el<HTMLTextAreaElement>("positive").value,el<HTMLTextAreaElement>("negative").value]):undefined,
@@ -409,16 +448,28 @@ for (const [field,up,down] of [["livePercent","strengthUp","strengthDown"],["liv
 el("liveRandom").addEventListener("click",()=>{ if (documentId) { queue.liveSeed(documentId,Math.floor(Math.random()*2**32)); controls(); } });
 function resultControls() {
   const item=pending?.frame.id===documentId?pending:undefined;
+  const upscale = item?.upscale;
   el("result").setAttribute("data-has-selection", String(!!item));
-  el<HTMLButtonElement>("apply").disabled=busy || item?.state!=="done";
+  el("result").setAttribute("data-upscale", String(!!upscale));
+  const applyButton = el<HTMLButtonElement>("apply");
+  const newDocument = el<HTMLButtonElement>("applyNewDocument");
+  applyButton.disabled = busy || item?.state !== "done";
+  newDocument.disabled = busy || !upscale || item?.state !== "done";
   el<HTMLButtonElement>("discard").disabled=busy || !item;
-  el<HTMLButtonElement>("apply").textContent=item?.upscale?tr("打开为新文档","Open as New Document"):tr("应用","Apply");
+  applyButton.textContent = upscale ? destinationLabel(tr, "current") : tr("应用", "Apply");
+  applyButton.title = upscale ? upscaleSizeNotice(tr, {width:documentWidth, height:documentHeight}, upscale) : "";
+  newDocument.textContent = destinationLabel(tr, "new");
   el("discard").textContent=tr("丢弃图像","Discard Image");
 }
 const showsHistoryOnCanvas=()=>!inLive() && !inAnimation() && (!inGraph() || graph.mode!=="live");
 let historyOnCanvas=true;
 function controls() {
   const workspace=el<HTMLButtonElement>("workspace").value || "generation";
+  const previousWorkspace=document.body.getAttribute("data-workspace");
+  const layout=el("panelLayout"), graphPreview=layout.getAttribute("data-graph-preview");
+  const wasGraphLive=graphPreview==="true" || graphPreview==="false";
+  const viewChanged=workspace!==previousWorkspace || (workspace==="custom" && graph.mode==="live")!==wasGraphLive;
+  if(viewChanged && previousWorkspace!=="live" && previousWorkspace!=="animation" && !wasGraphLive) historyView.rememberScroll();
   document.body.setAttribute("data-workspace",workspace);
   const preset = presets.find(s => s.id === style.value);
   const upscale = inUpscale();
@@ -486,12 +537,12 @@ function controls() {
       return;
     }
   }
-  const layout=el("panelLayout"), graphPreview=layout.getAttribute("data-graph-preview");
-  if(graphPreview==="true" || graphPreview==="false") {
+  if(wasGraphLive) {
     layout.removeAttribute("data-graph-preview");
     el("graphPreview").style.display="none";
     el("graphPreview").removeAttribute("src");
   }
+  if(viewChanged && historyVisible) historyView.restoreScroll();
 }
 async function readTargetPreview(id:number,layerId:number,path:number[],group:boolean) {
   const {frame}=await frameBounds(host,true);
@@ -619,14 +670,30 @@ const historyView=new HistoryView<ResultItem>(el("history"),el("historyMenu"),s=
   if (item) showCanvasPreview(item);
   else void hideCanvasPreview();
   resultControls();
-},items=>void run(async()=>{try{for(const item of items)await applyHistoryItem(item);}finally{renderHistory();}}),
+},items=>void run(async()=>{
+  try {
+    for(const item of items) {
+      if (item.frame.id !== host.app.activeDocument?.id) break;
+      if (item.upscale) {
+        const doc = host.app.activeDocument;
+        const before = {width:doc.width, height:doc.height};
+        const destination = await chooseAction(tr("应用放大结果", "Apply Upscaled Result"),
+          tr("请选择放大结果的去向。\n", "Choose where to apply the upscaled result.\n") +
+            upscaleSizeNotice(tr, before, item.upscale), [
+            ["current", destinationLabel(tr, "current")], ["new", destinationLabel(tr, "new")],
+            ["cancel", tr("取消", "Cancel")]
+          ]);
+        if (!destination || destination === "cancel") break;
+        await applyHistoryItem(item, destination, before);
+      } else await applyHistoryItem(item);
+    }
+  } finally { renderHistory(); }
+}),
 (op,items,confirm)=>void run(async()=>{
   const item=items[0];if(!item || item.frame.id!==documentId)return;
   const data=item.metadata || {};
   if(op==="clear" || op==="discard"){
-    if(confirm && !await confirmGraph(tr(op==="clear"?"清空历史记录":"丢弃图像",op==="clear"?"Clear History":"Discard Image"),
-      op==="clear"?tr("确定要丢弃所有生成的图像吗？","Are you sure you want to discard all generated images?"):
-        tr("确定要丢弃所选图像吗？","Are you sure you want to discard the selected images?")))return;
+    if(confirm && !await confirmHistoryDiscard(op==="clear"))return;
     const targets=op==="clear"?history.filter(i=>i.frame.id===item.frame.id):items;
     try{for(const selected of targets)await discardHistoryItem(selected);}finally{renderHistory();}
   }else if(op==="prompt" || op==="evaluated"){
@@ -686,10 +753,10 @@ async function saveHistoryImages(items:ResultItem[]){
     names.add(name.toLowerCase());
   }
 }
-function renderHistory(latest=false) {
+function renderHistory() {
   const entries=history.filter(item=>item.frame.id===documentId);
   el("panelLayout").setAttribute("data-has-history",String(!!entries.length));
-  historyView.show(entries,pending?.frame.id===documentId?pending:undefined,latest);
+  historyView.show(entries,pending?.frame.id===documentId?pending:undefined);
 }
 let documentRevision = 0;
 let inputRevision = 0;
@@ -730,6 +797,7 @@ function scheduleDocumentRefresh() {
     conditioning.setDocument(id);
     controls();
     if(changedDocument){
+      historyView.resetScroll();
       const open=new Set(Array.from(host.app.documents,d=>d.id));
       generation.releaseClosed(open);
       conditioning.releaseClosed(open);
@@ -748,7 +816,7 @@ function scheduleDocumentRefresh() {
     }
   }, 120);
 }
-function watch(item: ResultItem) {
+function watch(item: QueuedResult) {
   if (observing.has(item.id)) return;
   observing.add(item.id);
   void observe(item).catch(error => say(String(error))).finally(() => { observing.delete(item.id); controls(); });
@@ -801,12 +869,14 @@ async function encodeArchive(buffer:ArrayBuffer){
 }
 async function archiveResults(items:ResultItem[]){
   const item=items[0];
-  if(!item || item.upscale || item.bindControl)return;
+  if(!item || item.bindControl || !storageLimit)return;
   const images:Record<string,string>={};
   const count=item.graph?.output.images.length ?? 1;
   for(let i=0;i<count;i++){
     const response=await api("/jobs/"+item.id+"/archive"+(item.graph?"?index="+i:""));
-    images[String(i)]=await encodeArchive(await response.arrayBuffer());
+    const buffer = await response.arrayBuffer();
+    if (item.upscale && buffer.byteLength > storageLimit) return;
+    images[String(i)]=await encodeArchive(buffer);
   }
   await historyDocuments.add(items,images,storageLimit);
 }
@@ -819,19 +889,33 @@ async function resultBytes(item:ResultItem,output:string,query="",canvas?:ArrayB
   const extra=query?query.slice(1).split("&").filter(p=>!p.startsWith("x=") && !p.startsWith("y=")).join("&"):"";
   return (await api("/history/"+output+"?length="+length+"&x="+offset[0]+"&y="+offset[1]+(extra?"&"+extra:""),"POST",data)).arrayBuffer();
 }
-async function observe(item:ResultItem) {
+async function observe(item:QueuedResult) {
   await awaitJob(item);
   item.preview = pngUrl(await (await api("/jobs/"+item.id+"/preview")).arrayBuffer());
   outstanding.delete(item.id);
   history.push(item);
   if (item.frame.id === documentId) {
-    pending=item;
-    showCanvasPreview(item);
-    resultControls();
+    if (historyView.followsResult(item)) {
+      pending=item;
+      showCanvasPreview(item);
+      resultControls();
+    }
     say("");
   }
-  renderHistory(item.frame.id===documentId);
-  await storeResults([item]);
+  renderHistory();
+  try {
+    await storeResults([item]);
+  } finally {
+    const destination = item.destination;
+    if (destination && !item.used && history.includes(item) &&
+        item.frame.id === documentId && item.frame.id === host.app.activeDocument?.id) {
+      await run(async () => {
+        try {
+          await applyHistoryItem(item, destination, {width:item.frame.docWidth, height:item.frame.docHeight});
+        } finally { renderHistory(); }
+      });
+    }
+  }
   await syncHistory();
 }
 async function syncHistory(online = true) {
@@ -1296,6 +1380,7 @@ async function capturePacket(preprocessor:Preprocessor|undefined, replace: boole
     styleId,mode,prompt,negative,amount,queueSettings,upscale,fromRegions};
 }
 async function submitJob(preprocessor?:Preprocessor,replace=false) {
+  const destination = !preprocessor && inUpscale() ? upscaleDestination() : undefined;
   if (inUpscale() && !preprocessor) {
     clearAnimationProgress();
     el("progress").setAttribute("value", "0");
@@ -1311,15 +1396,16 @@ async function submitJob(preprocessor?:Preprocessor,replace=false) {
   const {jobs} = await (await api("/jobs", "POST", body.buffer)).json() as {
     jobs: {id:string; width:number; height:number; seed:number|null}[]
   };
-  for (const {id,width,height,seed} of jobs) {
+  const batchId=jobs[0]?.id, createdAt=Date.now();
+  for (const [order,{id,width,height,seed}] of jobs.entries()) {
     const settings = [preprocessor?.mode || (upscale ? upscale.model + " " + upscale.factor + "×" : mode),
       styleId, prompt, negative, amount * 100 + "%", width + "×" + height, queueSettings.resolution + "×",
       seed === null ? "" : tr("种子","Seed") + " " + seed].filter(Boolean).join(" · ");
-    const name = preprocessor ? "[Control] " + preprocessor.mode : upscale ? "Upscale " + upscale.factor + "×" :
+    const name = preprocessor ? "[Control] " + preprocessor.mode : upscale ? tr("放大", "Upscale") + " " + upscale.factor + "×" :
       "AI · " + (prompt.slice(0, 72) || "Generation");
-    const item = {frame,id,name,title:preprocessor || upscale?name:prompt,timestamp:Date.now(),seed,thumbWidth:width,thumbHeight:height,
+    const item: QueuedResult = {frame,id,name,title:preprocessor || upscale?name:prompt,timestamp:createdAt,batch:{id:batchId!,order,createdAt},seed,thumbWidth:width,thumbHeight:height,
       metadata:{prompt,negative_prompt:negative,strength:amount,style:styleId},groupKey:JSON.stringify([mode,frame.area,frame.context,upscale,preprocessor?.mode]),settings,state:"queued",preview:"",upscale:upscale ? {width,height} : undefined,
-      bindControl:preprocessor?.bind};
+      bindControl:preprocessor?.bind, destination:upscale ? destination : undefined};
     outstanding.set(id,item);
     watch(item);
   }
@@ -1389,9 +1475,10 @@ async function buildGraphPacket() {
 }
 async function sendGraph(packet:Awaited<ReturnType<typeof buildGraphPacket>>,liveFrame?:LiveFrame) {
   const receipt=await (await api("/jobs","POST",packet.body.buffer)).json() as {jobs:{id:string;seed:number|null}[]};
-  const observeGraph=async(id:string,seed:number|null)=>{
+  const batchId=receipt.jobs[0]?.id, createdAt=Date.now();
+  const observeGraph=async(id:string,seed:number|null,batch:HistoryBatch)=>{
     const {frame,spec}=packet, path="/jobs/"+id;
-    const item:ResultItem={id,frame,name:spec.id,title:spec.id,timestamp:Date.now(),seed,state:"queued",preview:"",settings:[spec.id,JSON.stringify(spec.params),
+    const item:ResultItem={id,frame,name:spec.id,title:spec.id,timestamp:createdAt,batch,seed,state:"queued",preview:"",settings:[spec.id,JSON.stringify(spec.params),
       tr("种子","Seed")+" "+seed].join(" · ")};
     observing.add(id);outstanding.set(id,item);
     try {
@@ -1421,14 +1508,14 @@ async function sendGraph(packet:Awaited<ReturnType<typeof buildGraphPacket>>,liv
         say("");
       }else{
         history.push(...result);
-        if(result[0] && documentId===frame.id)pending=result[0];
+        if(result[0] && documentId===frame.id && historyView.followsResult(result[0]))pending=result[0];
         if(!result.length)await releaseLive(id);
-        renderHistory(result.length>0 && frame.id===documentId);
+        renderHistory();
         await storeResults(result);
       }
     }finally{outstanding.delete(id);observing.delete(id);controls();}
   };
-  const pendingJobs=receipt.jobs.map(j=>observeGraph(j.id,j.seed));
+  const pendingJobs=receipt.jobs.map((job,order)=>observeGraph(job.id,job.seed,{id:batchId!,order,createdAt}));
   if(liveFrame)await Promise.all(pendingJobs);
   else {for(const job of pendingJobs)void job.catch(e=>say(String(e)));say(tr("已加入队列","Queued")+" · "+receipt.jobs.length);}
 }
@@ -1454,28 +1541,53 @@ async function primary(replace=false){
 generate.addEventListener("click", event => {
   if (!generate.disabled) return run(() => primary(event.ctrlKey));
 });
-async function applyHistoryItem(selected?:ResultItem) {
+async function applyHistoryItem(selected?:ResultItem, destination?:UpscaleDestination, before?:Size) {
   if (selected?.state !== "done" || selected.frame.id !== documentId) return;
+  if (selected.upscale && !destination) return;
   await storing.get(selected);
   await canvasPreview.clear();
   if(selected.graph){await applyGraphItem(selected);selected.used=true;await historyDocuments.update(selected,false);return;}
-  const target = selected.upscale;
-  if (nativePixels) {
+  if (selected.upscale && destination) {
+    const base = {source:selected.frame.id, size:selected.upscale, name:selected.name};
+    const doc = host.app.activeDocument;
+    const target: UpscaleTarget = destination === "current"
+      ? {...base, destination, before:before ?? {width:doc.width, height:doc.height}}
+      : {...base, destination};
+    if (nativePixels) {
+      await writeUpscaledPixels(host, new Uint8Array(await resultBytes(selected,"pixels")), target);
+    } else {
+      const directory = await chooseExchange(exchange);
+      await writeUpscaledPng(host, await resultBytes(selected,"png"), target, directory);
+    }
+    scheduleDocumentRefresh();
+  } else if (nativePixels) {
     const rgba = new Uint8Array(await resultBytes(selected,"pixels"));
-    if (target) await openUpscaledPixels(host, selected.frame, rgba, target.width, target.height, selected.name);
-    else { const id = await apply(host, selected.frame, rgba, selected.name); selected.bindControl?.(id); }
+    const id = await apply(host, selected.frame, rgba, selected.name);
+    selected.bindControl?.(id);
   } else {
     const directory=await chooseExchange(exchange);
     const png = await resultBytes(selected,"png");
-    if (target) await openUpscaledPng(host, selected.frame, png, target.width, target.height, selected.name);
-    else { const id = await applyPng(host, selected.frame, png, selected.name, directory); selected.bindControl?.(id); }
+    const id = await applyPng(host, selected.frame, png, selected.name, directory);
+    selected.bindControl?.(id);
   }
   selected.used=true;
   await historyDocuments.update(selected,false);
   if (pending===selected) clearResult();
-  say(target ? tr("已打开放大文档", "Opened upscaled document") : tr("已写入新图层", "Applied to a new layer"));
+  say(destination === "new" ? tr("已打开放大文档", "Opened upscaled document") :
+    destination === "current" ? tr("已将放大结果应用到当前文档", "Applied upscaled result to the current document") :
+    tr("已写入新图层", "Applied to a new layer"));
 }
-el("apply").addEventListener("click",()=>run(async()=>{await applyHistoryItem(pending);renderHistory();}));
+el("apply").addEventListener("click", () => run(async () => {
+  const selected = pending, doc = host.app.activeDocument;
+  try {
+    await applyHistoryItem(selected, selected?.upscale ? "current" : undefined, doc && {width:doc.width, height:doc.height});
+  } finally { renderHistory(); }
+}));
+el("applyNewDocument").addEventListener("click", () => run(async () => {
+  try {
+    if (pending?.upscale) await applyHistoryItem(pending, "new");
+  } finally { renderHistory(); }
+}));
 async function discardHistoryItem(selected?:ResultItem){
   if (!selected || selected.frame.id !== documentId) return;
   await storing.get(selected);
@@ -1493,7 +1605,15 @@ async function discardHistoryItem(selected?:ResultItem){
   }
   say("");
 }
-el("discard").addEventListener("click",()=>run(async()=>{await discardHistoryItem(pending);renderHistory();}));
+el("discard").addEventListener("click", () => run(async () => {
+  const selected = pending;
+  if (!selected || !await confirmHistoryDiscard()) return;
+  try {
+    await discardHistoryItem(selected);
+  } finally {
+    renderHistory();
+  }
+}));
 const languageKey = "krita.interfaceLanguage";
 function saveInterfaceLanguage() {
   try { localStorage.setItem(languageKey,lang.value); } catch { /* Keep the language for this session. */ }
@@ -1515,7 +1635,7 @@ if (host.action.addNotificationListener) {
     .catch(error => console.warn("Photoshop AI Diffusion: document notifications", error));
 }
 async function hidePanel() {
-  clearCommandPress();
+  resetPanelButtons();
   await Promise.all([live.stop(),graphLive.stop(),hideCanvasPreview()]);
 }
 require("uxp").entrypoints?.setup({panels:{diffusion:{

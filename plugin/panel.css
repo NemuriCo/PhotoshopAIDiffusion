@@ -19,6 +19,16 @@ input[type=text]:disabled, input[type=number]:disabled, input:not([type]):disabl
 #connection, #connectionError, #status { background-color: var(--uxp-host-background-color, #444); color: var(--uxp-host-text-color, #f0f0f0); }
 #connectionError { white-space: pre-wrap; word-break: break-word; font-size: 12px; }
 #settingsDialog { width: 100%; height: 100%; margin: 0; padding: 0; border: 0; background-color: #444; color: #eee; }
+.confirmDialog { padding: 0; border: 0; background-color: var(--uxp-host-background-color, #505050); }
+.confirmContent { display: flex; flex-direction: column; box-sizing: border-box; width: 360px; padding: 18px 22px 20px; }
+.confirmMessage {
+  margin: 0 0 16px; color: var(--uxp-host-text-color, #eee);
+  font-size: 14px; line-height: 20px; white-space: pre-wrap; word-break: break-word;
+}
+.confirmActions { display: flex; flex-direction: row; justify-content: flex-end; align-items: center; }
+.confirmActions .textButton { width: 76px; }
+.confirmActions .textButton + .textButton { margin-left: 10px; }
+.confirmActions[data-split-choice=true] .textButton { width: auto; min-width: 0; padding-left: 8px; padding-right: 8px; text-align: center; }
 #settingsLayout { display: flex; flex-direction: row; height: 100%; padding: 10px; box-sizing: border-box; }
 #settingsNav { display: flex; flex-direction: column; flex: 0 0 120px; background-color: #373737; margin-right: 12px; }
 #settingsNav .settingsNavItem { height: 24px; min-height: 24px; flex-shrink: 0; margin: 0; border: 0; border-radius: 0; }
@@ -62,6 +72,8 @@ input[type=text]:disabled, input[type=number]:disabled, input:not([type]):disabl
 #batches, #resolution, #seed, #enqueue { flex: 1; min-width: 0; }
 #queueToggleFace { display: flex; flex-direction: row; align-items: center; flex: 0 0 62px; }
 #upscaleOptions, #tileOptions { flex-direction: column; }
+#upscaleDestinations { flex-wrap: wrap; margin: 3px 0 6px; }
+#upscaleDestinations label { display: flex; flex-direction: row; align-items: center; margin: 0 10px 0 0; }
 #factor, #overlap { width: 56px; }
 .condition-row { flex-wrap: wrap; }
 .condition-row select { flex: 1; min-width: 74px; }
@@ -121,7 +133,8 @@ footer { justify-content: space-between; margin-top: 12px; opacity: .85; }
 #positiveField, #negativeField { position: relative; margin-bottom: 4px; }
 #positive, #negative { display: block; box-sizing: border-box; border-radius: 0; resize: none; margin: 0; min-height: 0; line-height: 17px; padding: 4px; }
 #positive { border: 0; background-color: var(--uxp-host-input-background-color, #383838); }
-#negative { height: 27px; background-color: rgba(255,0,0,.06); }
+/* Use the solid Krita tint because UXP can discard alpha on textarea backgrounds. */
+#negative { height: 27px; background-color: #443535; border-color: #4c3232; color: #eee; }
 #promptGrip { position: absolute; left: 50%; margin-left: -11px; bottom: 0; width: 22px; height: 8px; display: flex; align-items: flex-start; cursor: ns-resize; touch-action: none; }
 #promptGrip i { width: 2px; height: 2px; margin: 4px 0 0 1px; background-color: var(--uxp-host-text-color); opacity: .6; border-radius: 1px; }
 #promptGrip i:nth-child(even) { margin-top: 2px; }
@@ -222,6 +235,11 @@ body[data-workspace=generation] #progress { box-sizing: border-box; border: 1px 
 .panelButton:not([aria-disabled=true]) { cursor: pointer; }
 .panelButton[aria-disabled=true] { cursor: default; }
 .panelButton > span, .panelButton > img { cursor: inherit; }
+.panelTooltip {
+  position: fixed; z-index: 30; pointer-events: none; box-sizing: border-box; overflow: hidden;
+  padding: 6px 8px; border: 1px solid #737373; border-radius: 3px; background-color: #292929; color: #f0f0f0;
+  font-size: 12px; line-height: 17px; white-space: pre-wrap; word-break: break-word;
+}
 .textButton {
   --button-outline: var(--uxp-host-text-color, #dedede);
   --button-hover-text: var(--uxp-host-background-color, #505050);
@@ -363,9 +381,15 @@ body[data-workspace=custom] #graphApplyLive { padding:2px; margin:0; }
 body[data-workspace=custom] #status:empty, body[data-workspace=custom] #documentState:empty {display:none;}
 
 #resultSection { display:none; flex:1 0 112px; min-height:0; flex-direction:column; overflow:hidden; }
-body:not([data-workspace=animation]) #panelLayout[data-has-history=true] > #panelScroll { flex:0 1 auto; }
-body:not([data-workspace=animation]) #panelLayout[data-has-history=true] > #resultSection { display:flex; }
+body[data-workspace=generation] #panelScroll,
+body[data-workspace=upscale] #panelScroll,
+body[data-workspace=custom] #panelLayout:not([data-graph-preview]) > #panelScroll,
+body:not([data-workspace=animation]) #panelLayout[data-has-history=true] > #panelScroll,
 #panelLayout[data-graph-preview=true] > #panelScroll { flex:0 1 auto; }
+body[data-workspace=generation] #resultSection,
+body[data-workspace=upscale] #resultSection,
+body[data-workspace=custom] #panelLayout:not([data-graph-preview]) > #resultSection,
+body:not([data-workspace=animation]) #panelLayout[data-has-history=true] > #resultSection,
 #panelLayout[data-graph-preview=true] > #resultSection { display:flex; }
 body[data-workspace=custom] #panelLayout[data-graph-preview=false] > #resultSection { display:none; }
 #history { align-content:flex-start; align-items:flex-start; flex:1 1 auto; min-height:110px; overflow:auto; }
@@ -382,6 +406,12 @@ body[data-workspace=generation] #result,
 body[data-workspace=upscale] #result,
 body[data-workspace=custom] #panelLayout:not([data-graph-preview]) > #result { display:flex; }
 #result[data-has-selection=false] > .panelButton { display:none; }
+#result[data-upscale=false] > #applyNewDocument { display:none; }
+#result[data-upscale=true] > #applyNewDocument { flex:1; }
+#result[data-upscale=true] > .panelButton { min-width:0; padding:0 3px; line-height:12px; white-space:normal; text-align:center; }
+@media (max-width: 280px) {
+  #result[data-upscale=true] > .panelButton { padding:0 1px; font-size:11px; }
+}
 #result > :last-child { margin-right:0; }
 #historyMenu { position:fixed; width:192px; z-index:12; flex-direction:column; background-color:#464646; border:1px solid #303030; padding:2px 0; }
 #historyMenu .panelButton, #history .historyHeader { color:#eee; text-align:left; min-height:0; padding:2px 8px; margin:0; border:0; background-color:transparent; }
