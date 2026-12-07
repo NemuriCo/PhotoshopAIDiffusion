@@ -815,28 +815,10 @@ test("the result footer reveals actions on the first selection in generation and
   el.history.handlers.keydown(space);
   assert.equal(el.result.getAttribute("data-has-selection"), "true");
 
-  const openDiscard = () => {
-    const done = el.discard.handlers.click();
-    const dialog = el.body.querySelectorAll("dialog")[0];
-    assert.equal(dialog.options.title, "丢弃图像");
-    assert.equal(dialog.querySelectorAll(".confirmMessage")[0].textContent, "确定要丢弃所选图像吗？");
-    const [yes, no] = dialog.querySelectorAll(".panelButton");
-    assert.deepEqual([yes.textContent, no.textContent], ["是", "否"]);
-    return {done, dialog, yes, no};
-  };
-  const canceled = openDiscard();
-  canceled.no.handlers.click();
-  await canceled.done;
-  const dismissed = openDiscard();
-  dismissed.dialog.dismiss();
-  await dismissed.done;
   assert.deepEqual(historyWrites, []);
-  assert.equal(el.result.getAttribute("data-has-selection"), "true");
+  const discarded = el.discard.handlers.click();
   assert.equal(el.body.querySelectorAll("dialog").length, 0);
-
-  const confirmed = openDiscard();
-  confirmed.yes.handlers.click();
-  await confirmed.done;
+  await discarded;
   assert.deepEqual(historyWrites, [{version: 1, slots: []}]);
   assert.equal(el.history.querySelectorAll(".historyThumb").length, 0);
   assert.equal(el.result.getAttribute("data-has-selection"), "false");

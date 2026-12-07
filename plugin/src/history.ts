@@ -71,11 +71,11 @@ export class HistoryView<T extends HistoryEntry>{
   private pendingScroll?:HistoryScroll<T>;
   private scrollTimer?:ReturnType<typeof setTimeout>;
   constructor(private root:HTMLElement,private menu:HTMLElement,private t:(s:string)=>string,
-    private preview:(item?:T)=>void,private apply:(items:T[])=>void,private command:(op:Operation,items:T[],confirm:boolean)=>void,
+    private preview:(item?:T)=>void,private apply:(items:T[])=>void,private command:(op:Operation,items:T[])=>void,
     private enabled:(op:Operation,item:T)=>boolean,
     private styleName:(id:string)=>string){
     root.addEventListener("keydown",e=>{
-      if(e.key==="Delete"){e.preventDefault();if(this.selected.length)this.command("discard",[...this.selected],false);}
+      if(e.key==="Delete"){e.preventDefault();if(this.selected.length)this.command("discard",[...this.selected]);}
       if(e.key===" "){e.preventDefault();this.set(this.selected.length?[]:this.previous&&this.entries.includes(this.previous)?[this.previous]:[]);}
       if(e.key==="Escape")this.close();
     });
@@ -100,7 +100,7 @@ export class HistoryView<T extends HistoryEntry>{
       const b=createPanelButton("historyHit");b.textContent=this.t(label);b.setAttribute("data-history-command",op);b.disabled=!this.enabled(op,item);
       caption.textContent=b.textContent;if(b.disabled)row.className+=" disabled";
       if(op==="save" && b.disabled)b.title=this.t("Save as separate image to the same folder as the document.\nMust save the document first!");
-      b.addEventListener("click",()=>{const items=[...this.selected];this.close();this.command(op,items,true);});
+      b.addEventListener("click",()=>{const items=[...this.selected];this.close();this.command(op,items);});
       row.appendChild(b);row.appendChild(caption);this.menu.appendChild(row);
     }
     this.menu.style.display="flex";

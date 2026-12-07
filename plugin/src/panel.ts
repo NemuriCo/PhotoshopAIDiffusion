@@ -147,13 +147,6 @@ async function chooseAction<T extends string>(title: string, message: string, ch
 async function confirmAction(title: string, message: string) {
   return await chooseAction(title, message, [["yes", tr("是", "Yes")], ["no", tr("否", "No")]]) === "yes";
 }
-function confirmHistoryDiscard(clearAll = false) {
-  return clearAll
-    ? confirmAction(tr("清空历史记录", "Clear History"),
-        tr("确定要丢弃所有生成的图像吗？", "Are you sure you want to discard all generated images?"))
-    : confirmAction(tr("丢弃图像", "Discard Image"),
-        tr("确定要丢弃所选图像吗？", "Are you sure you want to discard the selected images?"));
-}
 const graph=new GraphWorkspace(api,tr,controls,say,()=>{if(!generate.disabled)void run(primary);},confirmAction,new GraphDocuments(host));
 const graphLive=new LiveScheduler(()=>inGraph() && graph.mode==="live" && graph.valid && documentId===graphLiveDoc && link==="catalog" ?
   JSON.stringify([documentId,graph.request,host.app.activeDocument.activeHistoryState?.id,inputRevision,
@@ -800,11 +793,12 @@ const historyView=new HistoryView<ResultItem>(el("history"),el("historyMenu"),s=
     }
   } finally { renderHistory(); }
 }),
-(op,items,confirm)=>void run(async()=>{
+(op,items)=>void run(async()=>{
   const item=items[0];if(!item || item.frame.id!==documentId)return;
   const data=item.metadata || {};
   if(op==="clear" || op==="discard"){
-    if(confirm && !await confirmHistoryDiscard(op==="clear"))return;
+    if(op==="clear" && !await confirmAction(tr("清空历史记录", "Clear History"),
+      tr("确定要丢弃所有生成的图像吗？", "Are you sure you want to discard all generated images?")))return;
     const targets=op==="clear"?history.filter(i=>i.frame.id===item.frame.id):items;
     try{for(const selected of targets)await discardHistoryItem(selected);}finally{renderHistory();}
   }else if(op==="prompt" || op==="evaluated"){
@@ -1968,7 +1962,7 @@ async function discardHistoryItem(selected?:ResultItem){
 }
 el("discard").addEventListener("click", () => run(async () => {
   const selected = pending;
-  if (!selected || !await confirmHistoryDiscard()) return;
+  if (!selected) return;
   try {
     await discardHistoryItem(selected);
   } finally {

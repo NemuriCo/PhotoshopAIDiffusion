@@ -4,6 +4,8 @@
 
 ## 生成同版本安装包与源码包
 
+交付插件改动时，同步本机 Photoshop 已安装的插件、`dist/packages` 和 `dist/releases` 的本地文件，以及 GitHub Release。核对已安装文件和发布附件与本地构建一致，确保源码包和版本标签对应同一提交。
+
 1. 在同一个发布提交中更新插件清单、软件包版本和 `NOTICE.md` 的修改日期、版本及源码链接。签出该提交的工作目录应与提交内容一致。
 2. 从该提交运行 `.\package-ccx.cmd`，构建 `dist/packages/AI-Diffusion-<版本>.ccx`。
 3. 保留 `scripts/setup.cmd` 准备的上游参考仓库及其子模块，运行 `.venv\Scripts\python.exe -B scripts\package_source.py`。输出 `dist/packages/AI-Diffusion-<版本>-source.zip`。它从当前提交和固定的上游提交读取源码，包含 TypeScript、Bridge、构建脚本、上游图标原稿、语言文件及 `websockets` 源码和许可。
