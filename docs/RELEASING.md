@@ -7,10 +7,10 @@
 1. 在同一个发布提交中更新插件清单、软件包版本和 `NOTICE.md` 的修改日期、版本及源码链接。签出该提交的工作目录应与提交内容一致。
 2. 从该提交运行 `.\package-ccx.cmd`，构建 `dist/packages/AI-Diffusion-<版本>.ccx`。
 3. 保留 `scripts/setup.cmd` 准备的上游参考仓库及其子模块，运行 `.venv\Scripts\python.exe -B scripts\package_source.py`。输出 `dist/packages/AI-Diffusion-<版本>-source.zip`。它从当前提交和固定的上游提交读取源码，包含 TypeScript、Bridge、构建脚本、上游图标原稿、语言文件及 `websockets` 源码和许可。
-4. 运行 `.venv\Scripts\python.exe -B scripts\package_release.py`，将 CCX、ComfyUI 扩展 ZIP、对应源码和安装说明收集到 `dist/releases/v<版本>`。
-5. 为同一提交打 `v<版本>` 标签，并在 GitHub Release 或分享页面提供发布目录中的文件。下载者应能免费获取对应源码。GitHub 自动生成的 `Source code` 压缩包缺少本项目忽略的上游参考目录，请提供构建生成的 `-source.zip`。[GPL v3 第 5、6 节](https://www.gnu.org/licenses/gpl-3.0.en.html#section5)
+4. 运行 `.venv\Scripts\python.exe -B scripts\package_release.py`，从 `dist/releases/v<版本>` 取出 Photoshop `.ccx`、对应的 `-source.zip` 和 `README.md` 作为发布附件。Bridge 通过独立仓库发布到 Comfy Registry。 [Bridge 仓库](https://github.com/NemuriCo/PhotoshopAIDiffusion-Bridge)
+5. 为同一提交打 `v<版本>` 标签，并在 GitHub Release 或分享页面并列提供这三个文件。下载者应能免费获取对应源码。GitHub 自动生成的 `Source code` 压缩包缺少本项目忽略的上游参考目录，请提供构建生成的 `-source.zip`。 [GPL v3 第 5、6 节](https://www.gnu.org/licenses/gpl-3.0.en.html#section5)
 
-源码 ZIP 已含构建所需的上游源码快照。解压后可运行 `.\scripts\setup.cmd`，再运行 `.\package-ccx.cmd`。已有 CCX 的 Windows 用户可在解压后的目录运行 `.\scripts\setup.cmd --bridge-only`，准备 Bridge 环境。
+源码 ZIP 已含构建所需的上游源码快照。解压后可运行 `.\scripts\setup.cmd`，再运行 `.\package-ccx.cmd`。使用发布包时，在 ComfyUI Manager 安装 Bridge。 [安装说明](RELEASE-README.md)
 
 ## 许可证和模型
 

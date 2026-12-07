@@ -1,26 +1,25 @@
 # AI Diffusion 安装说明
 
-适用环境为 Windows、Photoshop 2023（24.7）和本机 ComfyUI。安装前请准备 Photoshop、ComfyUI 及你需要的模型。
+已实测 Windows 版 Photoshop 2023（24.7）。请先准备 Photoshop、Adobe Creative Cloud 桌面应用、本机 ComfyUI 和 ComfyUI Manager。 [Creative Cloud 官方下载](https://helpx.adobe.com/cn/download-install/apps/download-install-apps/creative-cloud-apps/download-creative-cloud-desktop-app-using-direct-links.html) · [ComfyUI Manager 安装说明](https://docs.comfy.org/installation/install_custom_node)
 
-## 安装和连接
+## 安装与连接
 
-1. 退出 ComfyUI。如果以前独立启动了 Bridge，也先将它停止。
-2. 将 `AI-Diffusion-*-ComfyUI-Bridge.zip` 解压到 `ComfyUI/custom_nodes`。解压后应能找到 `ComfyUI/custom_nodes/photoshop-ai-diffusion-bridge/__init__.py`。
-3. 把扩展的 `requirements.txt` 装进 **ComfyUI 自己的 Python 环境**。依赖会按 Python 版本选择兼容的 PSD 解析库。Windows 便携版可以在 `ComfyUI` 目录打开 PowerShell，运行下方命令。桌面版使用 ComfyUI 环境的终端，执行同样的 `-m pip install -r` 命令并换成该环境的 Python。 [ComfyUI 扩展安装说明](https://docs.comfy.org/installation/install_custom_node)
+1. **在 ComfyUI Manager 安装 Bridge。** 搜索 **Photoshop AI Diffusion Bridge**（`photoshop-ai-diffusion-bridge`），可选版本时选与 Photoshop 插件对应的版本。同时安装基础工作流需要的 `comfyui-tooling-nodes`，完成后重启 ComfyUI。Manager 会处理 Python 依赖。 [Bridge 发布页](https://registry.comfy.org/nodes/photoshop-ai-diffusion-bridge)
+2. **安装 Photoshop 插件。** 双击随发布提供的 `AI-Diffusion-<版本>.ccx`，在 Creative Cloud 桌面应用里确认安装，再重新打开 Photoshop。 [Adobe 插件安装说明](https://developer.adobe.com/uxp/guides/how-to/distribution/install/)
+3. **放好模型。** 将模型按原文件夹结构合并到 `ComfyUI/models`。例如，`checkpoints` 合并到 `ComfyUI/models/checkpoints`。使用公用模型库时，将对应分类映射到运行中的 ComfyUI，再重启 ComfyUI。 [ComfyUI 模型路径配置](https://github.com/Comfy-Org/ComfyUI/blob/master/extra_model_paths.yaml.example)
+4. **连接 Photoshop。** 启动 ComfyUI，在 Photoshop 打开「增效工具 → AI Diffusion → AI 图像生成」，点「连接」。默认 ComfyUI 地址为 `127.0.0.1:8188`。Bridge 随 ComfyUI 启动和退出。连接后，在「设置 → 连接 → 检测模型」确认模型已识别。
 
-   ```powershell
-   & ..\python_embeded\python.exe -m pip install -r .\custom_nodes\photoshop-ai-diffusion-bridge\requirements.txt
-   ```
+## 按需安装的节点
 
-4. 双击 `AI-Diffusion-*.ccx`，按 Adobe 的提示安装，再重开 Photoshop。
-5. 启动本机 ComfyUI，在 Photoshop 打开「增效工具 → AI Diffusion → AI 图像生成」，点「连接」。Bridge 会随 ComfyUI 启动和退出，无需再选 Bridge 文件夹。
+- 主模型或文本编码器使用 `.gguf` 时，在 Manager 安装 **ComfyUI-GGUF**。例如，Flux 2 Klein 使用 `Qwen3-4B-Q4_K_M.gguf` 时需要它。Anime 和使用 `.safetensors` 主模型及编码器的 Krea 2 Turbo 可以跳过。 [ComfyUI-GGUF](https://github.com/city96/ComfyUI-GGUF)
+- 需要局部重绘、控制图预处理或参考图时，按功能安装 `comfyui-inpaint-nodes`、`comfyui_controlnet_aux` 或 `ComfyUI_IPAdapter_plus`。安装后重启 ComfyUI。
 
-## 节点和模型
+## 已装过旧版 Bridge
 
-- 在 ComfyUI Manager 安装 `comfyui-tooling-nodes`。需要选区重绘、控制图预处理或参考图时，按功能安装 `comfyui-inpaint-nodes`、`comfyui_controlnet_aux` 或 `ComfyUI_IPAdapter_plus`。装完后重启 ComfyUI。
-- 使用 `.gguf` 主模型或文本编码器时，需要在 Manager 安装 **ComfyUI-GGUF**。例如，Flux 2 Klein 使用 `Qwen3-4B-Q4_K_M.gguf` 编码提示词时，即使主模型是 `.safetensors`，也需要 GGUF。Anime 和使用 `.safetensors` 权重与编码器的 Krea 2 Turbo 可以直接跳过这一步。 [ComfyUI-GGUF](https://github.com/city96/ComfyUI-GGUF)
-- 连接后可在「设置 → 连接 → 检测模型」查看当前安装的模型。模型权重另外准备，仍放在 ComfyUI 的模型目录。
+先确认 Manager 能安装当前版本。退出 ComfyUI，将旧的 `ComfyUI/custom_nodes/photoshop-ai-diffusion-bridge` 移到 `custom_nodes` 外备份。旧目录里的 `.runtime/data` 含有设置和自定义预设。以前通过脚本独立启动过 Bridge 的，也先退出那个进程，再按上面的步骤安装。
 
-如果连不上，查看 ComfyUI 的启动日志。扩展成功启动时会显示 `Photoshop AI Diffusion Bridge` 和本机端口 `7823`。端口被占用时，先退出旧版独立 Bridge，再重启 ComfyUI。
+若 Manager 提示无法解析 `latest`，等 Registry 版本审核及本机索引同步后再试。同步期间可以继续使用原来的 Bridge。能安装但连接失败时，查看 ComfyUI 启动日志中的 `Photoshop AI Diffusion Bridge`，确认本机端口 `7823` 已启动。
 
-`AI-Diffusion-*-source.zip` 是这一版本的对应源码。许可及上游声明见随包的 `LICENSE` 和 `NOTICE.md`。
+## 对应源码
+
+`AI-Diffusion-<版本>-source.zip` 是 Photoshop 插件的对应源码。Bridge 源码和许可证见其独立仓库。 [Bridge 源码](https://github.com/NemuriCo/PhotoshopAIDiffusion-Bridge)

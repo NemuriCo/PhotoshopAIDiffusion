@@ -8,7 +8,9 @@
 
 ## 安装与连接
 
-下载同一版本的 Photoshop `.ccx` 和 ComfyUI Bridge 扩展 ZIP。扩展装进 `ComfyUI/custom_nodes` 后，Bridge 随 ComfyUI 启动。在 Photoshop 打开「增效工具 → AI Diffusion → AI 图像生成」，点「连接」。[安装与 GGUF 说明](docs/RELEASE-README.md)
+1. 在 ComfyUI Manager 安装 **Photoshop AI Diffusion Bridge** 和 `comfyui-tooling-nodes`，然后重启 ComfyUI。 [Bridge 发布页](https://registry.comfy.org/nodes/photoshop-ai-diffusion-bridge)
+2. 从 GitHub Releases 下载 Photoshop `.ccx`，双击后通过 Adobe Creative Cloud 桌面应用安装，再重新打开 Photoshop。 [下载发布版](https://github.com/NemuriCo/PhotoshopAIDiffusion/releases)
+3. 将模型按分类放入 `ComfyUI/models`，在 Photoshop 打开「增效工具 → AI Diffusion → AI 图像生成」，点「连接」。 [模型、GGUF 与旧版迁移说明](docs/RELEASE-README.md)
 
 [打包与分发](docs/RELEASING.md)
 
