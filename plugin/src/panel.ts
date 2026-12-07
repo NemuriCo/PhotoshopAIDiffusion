@@ -22,13 +22,9 @@ import { QueueOptions } from "./queue.js";
 import { frameAnimation, importRecording, RecordedFrame, Recording, timeline } from "./recording.js";
 import { bindStrengthSlider, LiveScheduler, type LiveFrame } from "./live.js";
 declare function require(name: "photoshop"): PngHost;
-type BridgeFolder = {isFolder:boolean; getEntry(name:string):Promise<{isFile:boolean;nativePath:string}>};
 declare function require(name: "uxp"): {host: {version: string; uiLocale?: string};
-  shell?: {openPath?(path: string, description: string): Promise<string>};
-  storage?: {localFileSystem?: {getFolder():Promise<BridgeFolder|null>;
-    createPersistentToken(folder:BridgeFolder):Promise<string>; getEntryForPersistentToken(token:string):Promise<BridgeFolder>}};
+  shell?: {openExternal(url: string, description: string): Promise<string>};
   entrypoints?: {setup(config: {panels: {diffusion: {show(): void; hide(): Promise<void>; destroy(): Promise<void>}}}): void}};
-declare function require(name: "os"): {platform():string};
 declare function require(name: "./manifest.json"): {version:string};
 declare function require(name: "./zh-cn.json"): {translations: Record<string, string>};
 const host = require("photoshop");
@@ -47,11 +43,6 @@ const connect = el<HTMLButtonElement>("connect");
 const mainConnect = el<HTMLButtonElement>("mainConnect");
 const serverUrl = el<HTMLInputElement>("serverUrl");
 const bridgeOrigin = "http://localhost:7823";
-const bridgeFolderKey = "bridgeFolderToken";
-const bridgeFs = require("uxp").storage?.localFileSystem;
-const bridgeShell = require("uxp").shell;
-const bridgeCanLaunch = /^win/i.test(require("os").platform()) && !!bridgeShell?.openPath && !!bridgeFs?.getFolder;
-let bridgeFolder: BridgeFolder | undefined;
 const defaultComfyAddress = "127.0.0.1:8188";
 const serverUrlKey = "comfyServerAddress";
 let savedServerUrl = "";
@@ -59,10 +50,6 @@ try { savedServerUrl = localStorage.getItem(serverUrlKey) || ""; } catch { /* Ho
 serverUrl.value = savedServerUrl || defaultComfyAddress;
 const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 let busy = false;
-let bridgeStarting = false;
-type BridgeAction = "start" | "stop" | "restart";
-let bridgeAction: BridgeAction | undefined;
-let bridgeManaged = false;
 let bridgeHostedByComfy = false;
 let bridgeProvidesSettings = false;
 type Sampling = {sampler:string; scheduler:string; steps:number; cfg:number; snap?:(number|null)[]};
@@ -554,7 +541,7 @@ function controls() {
   generate.disabled = busy || link !== "catalog" || (upscale ? !canUpscale : !preset) || !documentId || !!documentError;
   connect.disabled = mainConnect.disabled = busy;
   serverUrl.disabled = busy || bridgeHostedByComfy;
-  updateBridgeControls();
+  updateConnectionSettings();
   resultControls();
   generation.refresh(documentId,preset,presets,selectionMode,Number(strength.value)<100,upscale,conditioning.contextLayers(),lang.value);
   updateNegativePromptHint();
@@ -575,8 +562,7 @@ function controls() {
   animation.refresh(documentId,animationRevision,readTargetPreview);
   const sampling=inLive() || (inAnimation() && animation.fast) ? effective?.live_sampling : effective;
   el("sampling").textContent = sampling ? [sampling.sampler, sampling.scheduler, sampling.steps + tr(" 步", " steps"), "CFG " + sampling.cfg].join(" · ") : "";
-  const connectionLabel = bridgeStarting ? tr("正在启动本地中转服务…", "Starting the local bridge…")
-    : link === "catalog" ? tr("已连接", "Connected")
+  const connectionLabel = link === "catalog" ? tr("已连接", "Connected")
     : link === "comfyError" || (link === "offline" && el("connectionError").textContent) ? tr("错误", "Error")
     : busy ? tr("正在连接", "Connecting") : tr("已断开连接", "Disconnected");
   el("performanceProfile").textContent = performanceProfile ?
@@ -585,7 +571,7 @@ function controls() {
   const mb = (bytes:number) => (bytes / 1024**2).toFixed(1) + " MB";
   el("historyUsage").textContent = preferences.ready
     ? tr("会话历史","Session History") + " · " + mb(retainedHistory) + "  /  PSD · " + mb(historyDocuments.usage(documentId)) : "";
-  connect.textContent = mainConnect.textContent = bridgeStarting ? tr("正在启动…", "Starting…") : tr("连接", "Connect");
+  connect.textContent = mainConnect.textContent = tr("连接", "Connect");
   el("connectionNotice").style.display = link === "catalog" ? "none" : "flex";
   el("connectionNoticeText").textContent = tr("暂未连接", "Not connected yet");
   el("connection").textContent = connectionLabel +
@@ -658,7 +644,7 @@ function labels() {
   for (const [id,zh,en] of [
     ["detectModels","检测模型","Detect Models"], ["refreshModels","刷新模型","Refresh Models"],
     ["copyModelReport","复制检测结果","Copy Model Report"], ["copySystemInfo","复制系统信息","Copy System Information"],
-    ["copyLicenseLinks","复制许可和源码地址","Copy License and Source Links"],
+    ["openLicense","查看许可证","View License"], ["openSource","查看项目源码","View Project Source"],
     ["promptLanguage","自动翻译","Auto Translate"], ["promptOriginal","使用原文","Use Original"],
     ["continueTranslation","继续试译","Continue"], ["copyTranslation","复制译文","Copy Translation"],
     ["openConnectionLogs","查看日志文件","View log files"], ["openPluginLogs","查看日志文件","View log files"],
@@ -688,11 +674,6 @@ function labels() {
   el("serverUrlLabel").textContent = tr("服务器网址", "Server URL");
   el("serverUrlHint").textContent = tr("用于连接到正在运行的 ComfyUI 服务器的网址。默认是 127.0.0.1:8188（本地）",
     "URL used to connect to a running ComfyUI server. Default is 127.0.0.1:8188 (local).");
-  el("bridgeHeading").textContent = tr("本地中转服务（Bridge）", "Local Bridge");
-  el("bridgeStart").textContent = tr("启动", "Start Bridge");
-  el("bridgeStop").textContent = tr("停止", "Stop Bridge");
-  el("bridgeRestart").textContent = tr("重启", "Restart Bridge");
-  el("bridgeChooseFolder").textContent = tr("选择 Bridge 文件夹", "Choose Bridge Folder");
   el("settingsToggle").title = tr("设置","Settings");
   el("settingsToggle").setAttribute("aria-label",el("settingsToggle").title);
   el("queueToggle").setAttribute("aria-label",tr("任务队列","Job Queue"));
@@ -1112,12 +1093,6 @@ function comfyAddress(value: string) {
   return "127.0.0.1:" + port;
 }
 
-function missingBridge(error: unknown) {
-  return !(error instanceof BridgeResponseError) && !/Manifest entry not found|Permission denied/i.test(String(error));
-}
-
-class BridgeProbeTimeout extends Error {}
-
 type BridgeHealth = {
   bridge?:string;
   preferences?:boolean;
@@ -1126,26 +1101,19 @@ type BridgeHealth = {
   exchange?: string;
   animation_snapshot_limit?: number;
   history_storage?: number;
-  managed_shutdown?: boolean;
   managed_by_comfy?: boolean;
   stopping?: boolean;
 };
 
-async function withBridgeTimeout<T>(request: Promise<T>) {
+async function probeBridge() {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    return await Promise.race([request, new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new BridgeProbeTimeout(tr("中转服务请求超时", "Bridge request timed out"))), 2500);
+    return await Promise.race([api("/health").then(r => r.json() as Promise<BridgeHealth>), new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(tr("中转服务请求超时", "Bridge request timed out"))), 2500);
     })]);
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
-}
-
-let healthProbeSequence = 0;
-function probeBridge(fresh = false) {
-  const path = fresh ? "/health?probe=" + Date.now() + "-" + ++healthProbeSequence : "/health";
-  return withBridgeTimeout(api(path).then(r => r.json() as Promise<BridgeHealth>));
 }
 
 function applyBridgeHealth(health: BridgeHealth) {
@@ -1154,7 +1122,6 @@ function applyBridgeHealth(health: BridgeHealth) {
     el("bridgeVersionInfo").textContent="Bridge " + health.bridge + (version ? " · ComfyUI " + version : "");
   }
   if (typeof health.historyBytes==="number") retainedHistory=health.historyBytes;
-  bridgeManaged = health.managed_shutdown === true;
   bridgeHostedByComfy = health.managed_by_comfy === true;
   bridgeProvidesSettings = health.preferences === true;
   if (!bridgeProvidesSettings) preferences.unavailable();
@@ -1169,28 +1136,13 @@ function bridgeRunning() {
   return link === "bridge" || link === "catalog" || link === "comfyError";
 }
 
-function updateBridgeControls() {
+function updateConnectionSettings() {
   const running = bridgeRunning();
   const checking = link === "untried";
-  el("bridgeStatus").textContent = bridgeAction === "restart" ? tr("正在重启…", "Restarting…")
-    : bridgeAction === "stop" ? tr("正在停止…", "Stopping…")
-    : bridgeAction === "start" || bridgeStarting ? tr("正在启动…", "Starting…")
-    : running ? tr("运行中", "Running") : checking ? tr("正在检查…", "Checking…") : tr("未运行", "Stopped");
-  el<HTMLButtonElement>("bridgeStart").disabled = busy || checking || running || bridgeHostedByComfy;
-  el<HTMLButtonElement>("bridgeStop").disabled = el<HTMLButtonElement>("bridgeRestart").disabled =
-    busy || !running || !bridgeManaged;
-  const chooseFolder = el<HTMLButtonElement>("bridgeChooseFolder");
-  chooseFolder.style.display = bridgeCanLaunch && !bridgeHostedByComfy ? "" : "none";
-  chooseFolder.disabled = busy;
-  el("bridgeControlHint").textContent = bridgeHostedByComfy
-    ? tr("Bridge 随 ComfyUI 启动和退出。", "Bridge starts and stops with ComfyUI.")
-    : running && !bridgeManaged
-    ? tr("当前 Bridge 需要手动重启一次，才能使用面板里的停止和重启。", "Restart this Bridge manually once to enable the Stop and Restart controls.")
-    : tr("停止或重启会清除仅保存在 Bridge 会话中的结果。", "Stopping or restarting clears results stored only in the Bridge session.");
   el("preferenceStatus").textContent = preferences.available ? ""
     : checking ? tr("正在检查设置服务…","Checking settings service…")
-    : !running ? tr("请在「连接」页启动 Bridge，以读取和编辑设置。","Start Bridge on the Connection page to read and edit settings.")
-    : !bridgeProvidesSettings ? tr("当前 Bridge 版本不支持新版设置。请重启项目中的 Bridge。","This Bridge version does not support these settings. Restart the project Bridge.")
+    : !running ? tr("请启动 ComfyUI 并连接，以读取和编辑设置。","Start ComfyUI and connect to read and edit settings.")
+    : !bridgeProvidesSettings ? tr("请更新 ComfyUI 中的 Bridge 扩展，以读取和编辑设置。","Update the ComfyUI Bridge extension to read and edit settings.")
     : tr("正在读取设置，或暂时无法读取。","Settings are loading or could not be retrieved.");
   const modelCheckAvailable = running && bridgeProvidesSettings && !busy;
   for (const id of ["detectModels","refreshModels"])
@@ -1201,7 +1153,6 @@ function updateBridgeControls() {
 
 function bridgeOffline(error: unknown) {
   link = "offline";
-  bridgeManaged = false;
   bridgeProvidesSettings = false;
   preferences.unavailable();
   const reason = (error as Error | undefined)?.message || String(error);
@@ -1256,84 +1207,12 @@ function scheduleBridgeCheck(interval = bridgeCheckInterval, checkOffline = fals
   }, interval);
 }
 
-class BridgeLauncherError extends Error {}
-
-async function launcherIn(folder:BridgeFolder) {
-  if (folder.isFolder) {
-    const entry = await folder.getEntry("start-bridge.cmd");
-    if (entry.isFile && entry.nativePath) return entry.nativePath;
-  }
-  throw new Error("Missing launcher");
-}
-
-async function bridgeLauncher(choose = false) {
-  if (!bridgeCanLaunch || !bridgeFs)
-    throw new BridgeLauncherError(tr("当前宿主无法启动本地中转服务。", "This host cannot launch the local bridge."));
-  if (!choose) {
-    try {
-      const token = bridgeFolder ? undefined : localStorage.getItem(bridgeFolderKey);
-      const saved = bridgeFolder ?? (token ? await bridgeFs.getEntryForPersistentToken(token) : undefined);
-      if (saved) {
-        const launcher = await launcherIn(saved);
-        bridgeFolder = saved;
-        return launcher;
-      }
-    } catch { /* A moved folder or revoked permission needs a fresh selection. */ }
-  }
-  say(tr("请选择包含 start-bridge.cmd 的 Bridge 文件夹。", "Choose the Bridge folder containing start-bridge.cmd."));
-  const folder = await bridgeFs.getFolder();
-  if (!folder) throw new BridgeLauncherError(tr("已取消选择 Bridge 文件夹。", "Bridge folder selection cancelled."));
-  let launcher: string;
-  try { launcher = await launcherIn(folder); }
-  catch { throw new BridgeLauncherError(tr("所选文件夹中找不到 start-bridge.cmd，请选择 Bridge 项目目录。",
-    "The selected folder has no start-bridge.cmd. Choose the Bridge project directory.")); }
-  bridgeFolder = folder;
-  try { localStorage.setItem(bridgeFolderKey, await bridgeFs.createPersistentToken(folder)); }
-  catch (error) { console.warn("Bridge folder permission could not be saved", error); }
-  return launcher;
-}
-
-async function readyBridge(manual: boolean, restartLauncher?: string) {
-  const afterStop = restartLauncher !== undefined;
-  if (!afterStop) {
-    try {
-      const health = await probeBridge();
-      if (!health.stopping) return health;
-      if (!manual) throw new BridgeResponseError(tr("Bridge 正在停止。", "Bridge is stopping."));
-      await waitForBridgeStop(true);
-    } catch (error) {
-      if (!manual || !missingBridge(error) || !bridgeCanLaunch || bridgeHostedByComfy ||
-          !(bridgeFolder || localStorage.getItem(bridgeFolderKey)))
-        throw error;
-    }
-  }
-  const launcher = restartLauncher ?? await bridgeLauncher();
-  bridgeStarting = true;
-  controls();
-  say(tr("正在启动本地中转服务…", "Starting the local bridge…"));
-  try {
-    const detail = await bridgeShell!.openPath!(launcher, tr("启动你选择的本地中转服务。", "Start the local bridge you selected."));
-    if (detail) throw new BridgeLauncherError(tr("中转服务未能启动", "Could not launch the bridge") + " · " + detail);
-    const deadline = Date.now() + 25000;
-    do {
-      await delay(350);
-      try {
-        const health = await probeBridge(afterStop);
-        if (!health.stopping) return health;
-      } catch (probeError) {
-        if (!missingBridge(probeError)) throw probeError;
-      }
-    } while (Date.now() < deadline);
-    throw new BridgeLauncherError(tr("中转服务未在 25 秒内就绪，请查看启动日志。", "The bridge did not become ready within 25 seconds. Check the launcher log."));
-  } finally { bridgeStarting = false; }
-}
-
-async function connectToComfy(preferred?: string, manual = false, reconnectAddress?: string, restartLauncher?: string) {
+async function connectToComfy(preferred?: string, manual = false) {
   ++connectionRevision;
   const error = el("connectionError");
   error.textContent = "";
-  let requested = reconnectAddress ?? savedServerUrl;
-  if (manual && reconnectAddress === undefined) {
+  let requested = savedServerUrl;
+  if (manual && !bridgeHostedByComfy) {
     try { requested = comfyAddress(serverUrl.value); }
     catch (e) { error.textContent = (e as Error).message; return; }
   }
@@ -1346,7 +1225,8 @@ async function connectToComfy(preferred?: string, manual = false, reconnectAddre
   labels();
   say(tr("正在连接本地 Bridge…", "Connecting to local Bridge…"));
   try {
-    const health = await readyBridge(manual,restartLauncher);
+    const health = await probeBridge();
+    if (health.stopping) throw new Error(tr("Bridge 正在退出。", "Bridge is shutting down."));
     applyBridgeHealth(health);
     await loadBridgePreferences();
     if (health.managed_by_comfy && health.comfy) {
@@ -1357,7 +1237,7 @@ async function connectToComfy(preferred?: string, manual = false, reconnectAddre
     }
   } catch (e) {
     bridgeOffline(e);
-    say(e instanceof BridgeLauncherError ? e.message : "");
+    say("");
     return;
   }
   link = "bridge"; controls();
@@ -1381,7 +1261,7 @@ async function connectToComfy(preferred?: string, manual = false, reconnectAddre
     say("");
     return;
   }
-  if (manual && reconnectAddress === undefined) {
+  if (manual) {
     connectionCheckedAt = new Date().toLocaleTimeString();
     if (!bridgeHostedByComfy) {
       serverUrl.value = savedServerUrl = requested;
@@ -1414,111 +1294,10 @@ async function connectToComfy(preferred?: string, manual = false, reconnectAddre
 }
 
 function connectPanel(preferred?: string, manual = false) {
-  el("bridgeControlError").textContent = "";
   return run(() => connectToComfy(preferred, manual)).finally(() => scheduleBridgeCheck());
 }
 
-async function waitForBridgeStop(acknowledged: boolean) {
-  const deadline = Date.now() + 12000;
-  let disconnected = 0;
-  do {
-    try {
-      const state = await probeBridge(true);
-      if (state.stopping) acknowledged = true;
-      disconnected = 0;
-    }
-    catch (error) {
-      if (error instanceof BridgeProbeTimeout && !acknowledged) disconnected = 0;
-      else if (!missingBridge(error)) throw error;
-      else if (++disconnected === 2) return;
-    }
-    await delay(350);
-  } while (Date.now() < deadline);
-  throw new BridgeResponseError(tr("等待 Bridge 退出超时，请稍后再试。", "Timed out waiting for the bridge to stop. Try again shortly."));
-}
-
-async function requestBridgeStop() {
-  let acknowledged = false;
-  try {
-    const reply = await withBridgeTimeout(api("/shutdown", "POST")
-      .then(response => response.json() as Promise<{stopping?: boolean;listener_closed?: boolean}>));
-    if (reply.stopping !== true)
-      throw new BridgeResponseError(tr("Bridge 未确认停止请求。", "The bridge did not acknowledge the stop request."));
-    if (reply.listener_closed === true) return;
-    acknowledged = true;
-  } catch (error) {
-    if (!missingBridge(error)) throw error;
-    let health: BridgeHealth | undefined;
-    try { health = await probeBridge(true); }
-    catch (probeError) {
-      if (probeError instanceof BridgeProbeTimeout || !missingBridge(probeError)) throw error;
-    }
-    if (health && !health.stopping)
-      throw new Error(tr("未收到停止回执，Bridge 仍在运行。请再试一次。", "The stop request was not acknowledged and the bridge is still running. Try again."));
-    acknowledged = !!health?.stopping;
-  }
-  await waitForBridgeStop(acknowledged);
-}
-
-function manageBridge(action: BridgeAction) {
-  return run(async () => {
-    ++connectionRevision;
-    const error = el("bridgeControlError");
-    error.textContent = "";
-    const restartAddress = action === "restart" && link === "catalog" ? comfyAddress(comfyUrl) : undefined;
-    const preferred = style.value;
-    bridgeAction = action;
-    updateBridgeControls();
-    try {
-      let restartLauncher: string | undefined;
-      if (action === "start" && !bridgeFolder && !localStorage.getItem(bridgeFolderKey)) {
-        await bridgeLauncher(true);
-      } else if (action !== "start") {
-        if (outstanding.size || observing.size || live.active || graphLive.active || recording || startingRecord || importing.size)
-          throw new Error(tr("请先结束生成、实时预览或录制，再停止或重启 Bridge。", "Finish generation, live preview or recording before stopping or restarting the bridge."));
-        if (action === "restart") restartLauncher = await bridgeLauncher();
-        await requestBridgeStop();
-        link = "offline";
-        bridgeManaged = false;
-        bridgeProvidesSettings = false;
-        preferences.unavailable();
-        presets = [];
-        connectionCheckedAt = "";
-        el("connectionError").textContent = "";
-        await syncHistory(false);
-        labels();
-        say("");
-      }
-      if (restartAddress) {
-        await connectToComfy(preferred, true, restartAddress, restartLauncher);
-      } else if (action !== "stop") {
-        const health = await readyBridge(true, restartLauncher);
-        applyBridgeHealth(health);
-        link = "bridge";
-        el("connectionError").textContent = "";
-        await loadBridgePreferences();
-        say("");
-      }
-    } catch (e) {
-      error.textContent = (e as Error).message || String(e);
-      say("");
-    } finally {
-      bridgeAction = undefined;
-    }
-  }).finally(() => scheduleBridgeCheck());
-}
-
 for (const button of [connect, mainConnect]) button.addEventListener("click", () => connectPanel(undefined, true));
-for (const [id, action] of [["bridgeStart", "start"], ["bridgeStop", "stop"], ["bridgeRestart", "restart"]] as const)
-  el<HTMLButtonElement>(id).addEventListener("click", () => manageBridge(action));
-el("bridgeChooseFolder").addEventListener("click", () => run(async () => {
-  const status = el("bridgeControlError");
-  try {
-    await bridgeLauncher(true);
-    status.textContent = tr("已选择 Bridge 文件夹。", "Bridge folder selected.");
-  } catch (e) { status.textContent = (e as Error).message || String(e); }
-  finally { say(""); }
-}));
 serverUrl.addEventListener("keydown", event => {
   if (event.key === "Enter") void connectPanel(undefined, true);
 });
@@ -1647,10 +1426,24 @@ async function detectModels(refresh:boolean) {
 el("detectModels").addEventListener("click", () => void detectModels(false));
 el("refreshModels").addEventListener("click", () => void detectModels(true));
 el("copyModelReport").addEventListener("click", () => run(() => writeClipboard(preferences.diagnosticText())));
-el("copyLicenseLinks").addEventListener("click", () => run(() => writeClipboard([
-  "https://www.gnu.org/licenses/gpl-3.0.en.html",
-  `https://github.com/NemuriCo/PhotoshopAIDiffusion/tree/v${require("./manifest.json").version}`,
-].join("\n"))));
+for (const [id, url] of [
+  ["openLicense", "https://www.gnu.org/licenses/gpl-3.0.html"],
+  ["openSource", "https://github.com/NemuriCo/PhotoshopAIDiffusion"],
+] as const) {
+  el(id).addEventListener("click", async () => {
+    const status = el("preferenceError");
+    status.textContent = "";
+    try {
+      const shell = require("uxp").shell;
+      if (!shell) throw new Error(tr("当前 Photoshop 无法打开外部链接。", "This version of Photoshop cannot open external links."));
+      const error = await shell.openExternal(url, el(id).textContent || "");
+      if (error) throw new Error(error);
+    } catch (error) {
+      status.textContent = tr("无法打开链接", "Could not open the link") + " · " +
+        (error instanceof Error ? error.message : String(error));
+    }
+  });
+}
 el("copySystemInfo").addEventListener("click", () => run(() => writeClipboard(
   [el("version").textContent,el("hostVersion").textContent,el("bridgeVersionInfo").textContent,comfyUrl,
     preferences.diagnosticText()].join("\n"))));

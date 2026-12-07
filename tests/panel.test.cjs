@@ -443,122 +443,7 @@ const catalog = {comfy:"http://127.0.0.1:8188",recording:true,live:true,generati
     {id: "two", icon:"sd-version-flux-2", name: "Two", sampler: "dpmpp_2m", scheduler: "karras", steps: 20, cfg: 7, controls:{reference:{supported:true}}}
   ]};
 
-function bridgeFolderFixture(path = "C:\\Project Fixtures") {
-  return {isFolder:true, async getEntry(name) {
-    assert.equal(name,"start-bridge.cmd");
-    return {isFile:true,nativePath:`${path}\\${name}`};
-  }};
-}
-
-const bridgeStorageFixture = () => ({localFileSystem:{async getFolder(){return bridgeFolderFixture();},
-  async createPersistentToken(){return "fixture-token";}}});
-
-test("Connect uses an explicitly selected legacy Bridge folder and restores it after reload",async()=>{
-  const host={app:{version:"24.7",documents:{length:0}},action:{}};
-  const requests=[], launches=[];
-  let launched=false, blocked=false, rejectLaunch=false, permissionError=false, probes=0;
-  const storage = new Map();
-  let chosenFolder, selections=0, recovered=0;
-  const folders = new Map();
-  const api=async(url,init)=>{
-    const path=new URL(url).pathname;
-    requests.push(path);
-    if(path==="/health"){
-      if(permissionError)throw Error("Manifest entry not found");
-      if(blocked)return {ok:false,status:403,text:async()=>"Access denied"};
-      if(!launched || ++probes===1)throw Error("Network request failed");
-      return {ok:true,json:async()=>({comfy:catalog.comfy})};
-    }
-    if(path==="/connect"){
-      assert.equal(JSON.parse(init.body).server_url,"127.0.0.1:8188");
-      return {ok:true,json:async()=>catalog};
-    }
-    if(path==="/jobs")return {ok:true,json:async()=>({ids:[]})};
-    assert.fail(path);
-  };
-  const uxp={host:{version:"24.7"},storage:{localFileSystem:{
-    async getFolder(){selections++;return chosenFolder;},
-    async createPersistentToken(folder){const token=`grant-${selections}`;folders.set(token,folder);return token;},
-    async getEntryForPersistentToken(token){recovered++;if (!folders.has(token)) throw Error("Token revoked");return folders.get(token);},
-  }},shell:{openPath:async(path,message)=>{
-    launches.push(path);
-    assert.match(message,/中转服务/);
-    if(rejectLaunch)return "User cancelled";
-    launched=true;
-    return "";
-  }}};
-  const overrides={uxp,"./zh-cn.json":require("../dist/plugin/zh-cn.json")};
-  const el=mountPanel(host,api,overrides,storage);
-  await wait(0);
-  assert.deepEqual(requests,["/health"]);
-  assert.equal(launches.length,0);
-  assert.equal(el.connectionNoticeText.textContent,"暂未连接");
-  assert.equal(el.mainConnect.textContent,"连接");
-  blocked=true;
-  await el.connect.handlers.click();
-  assert.match(el.connectionError.textContent,/HTTP 403/);
-  blocked=false;permissionError=true;
-  await el.connect.handlers.click();
-  assert.match(el.connectionError.textContent,/Manifest entry not found/);
-  assert.equal(launches.length,0);
-  assert.equal(selections,0);
-  permissionError=false;rejectLaunch=true;
-  chosenFolder={isFolder:true,async getEntry(){throw Error("File not found");}};
-  await el.connect.handlers.click();
-  assert.match(el.connectionError.textContent,/已安装 Bridge 扩展/);
-  assert.equal(selections,0);
-  await el.bridgeChooseFolder.handlers.click();
-  assert.match(el.bridgeControlError.textContent,/找不到 start-bridge.cmd/);
-  assert.equal(storage.size,0);
-  chosenFolder=bridgeFolderFixture();
-  await el.bridgeChooseFolder.handlers.click();
-  await el.connect.handlers.click();
-  assert.match(el.connectionError.textContent,/User cancelled/);
-  assert.ok(!requests.includes("/connect"));
-  rejectLaunch=false;
-  const request=el.mainConnect.handlers.click();
-  await wait(0);
-  assert.equal(el.mainConnect.textContent,"正在启动…");
-  assert.equal(el.mainConnect.disabled,true);
-  assert.equal(el.settingsDialog.options,undefined);
-  await el.connect.handlers.click();
-  await request;
-  assert.deepEqual(requests.slice(-5),["/health","/health","/health","/connect","/jobs"]);
-  assert.deepEqual(launches,["C:\\Project Fixtures\\start-bridge.cmd","C:\\Project Fixtures\\start-bridge.cmd"]);
-  assert.match(el.connection.textContent,/已连接/);
-  assert.equal(el.connectionNotice.style.display,"none");
-  await el.connect.handlers.click();
-  assert.equal(launches.length,2);
-  assert.equal(selections,2);
-  assert.equal(storage.get("bridgeFolderToken"),"grant-2");
-
-  launched=false;
-  const reopened=mountPanel(host,api,overrides,storage);
-  await wait(0);
-  await reopened.mainConnect.handlers.click();
-  assert.equal(recovered,1);
-  assert.equal(selections,2);
-  assert.equal(launches.at(-1),"C:\\Project Fixtures\\start-bridge.cmd");
-
-  launched=false;
-  folders.delete("grant-2");
-  chosenFolder=bridgeFolderFixture("D:\\图像工具\\Bridge");
-  const moved=mountPanel(host,api,overrides,storage);
-  await wait(0);
-  await moved.mainConnect.handlers.click();
-  assert.equal(recovered,2);
-  assert.equal(selections,3);
-  assert.equal(launches.at(-1),"D:\\图像工具\\Bridge\\start-bridge.cmd");
-  assert.equal(storage.get("bridgeFolderToken"),"grant-3");
-
-  chosenFolder=bridgeFolderFixture("E:\\New installation");
-  await moved.bridgeChooseFolder.handlers.click();
-  assert.match(moved.bridgeControlError.textContent,/已选择 Bridge 文件夹/);
-  assert.equal(storage.get("bridgeFolderToken"),"grant-4");
-  assert.equal(launches.length,4);
-});
-
-test("A ComfyUI-managed Bridge supplies the local port and hides standalone controls", async () => {
+test("A ComfyUI-managed Bridge supplies the local port without standalone controls", async () => {
   let online = true;
   const comfy = "http://127.0.0.1:8200";
   const api = async (url, init) => {
@@ -574,7 +459,7 @@ test("A ComfyUI-managed Bridge supplies the local port and hides standalone cont
     if (path === "/jobs") return {ok:true,json:async()=>({ids:[]})};
     assert.fail(path);
   };
-  const uxp = {host:{version:"24.7"},storage:bridgeStorageFixture(),
+  const uxp = {host:{version:"24.7"},
     shell:{openPath:async()=>assert.fail("The panel must not launch the managed Bridge")}};
   const host = {app:{version:"24.7",documents:{length:0}},action:{}};
   const panel = mountPanel(host,api,{uxp,"./zh-cn.json":require("../dist/plugin/zh-cn.json")});
@@ -582,142 +467,39 @@ test("A ComfyUI-managed Bridge supplies the local port and hides standalone cont
   await panel.mainConnect.handlers.click();
   assert.equal(panel.serverUrl.value,"127.0.0.1:8200");
   assert.equal(panel.serverUrl.disabled,true);
-  assert.equal(panel.bridgeRestart.disabled,true);
-  assert.equal(panel.bridgeChooseFolder.style.display,"none");
+  const html = readFileSync("dist/plugin/index.html", "utf8");
+  assert.doesNotMatch(html, /id="bridge(?:Controls|Start|Stop|Restart|ChooseFolder)"/);
+  assert.equal(require("../dist/plugin/manifest.json").requiredPermissions.launchProcess.extensions, undefined);
   online = false;
   await panel.connect.handlers.click();
   assert.match(panel.connectionError.textContent,/已安装 Bridge 扩展/);
 });
 
-test("connection settings can start, stop and restart the Bridge separately", async () => {
+test("license and project source open separate HTTPS pages only when clicked", async () => {
   const host = {app:{version:"24.7",documents:{length:0}},action:{}};
-  const requests = [];
-  const priorAddress = "127.0.0.1:12345";
-  const localCatalog = {...catalog, comfy:"http://" + priorAddress};
-  let running = false, stopping = false, refuseStop = false, launches = 0, shutdowns = 0;
-  let lostReply = "";
-  const reply = data => ({ok:true,json:async()=>data});
-  const api = async (url, init) => {
-    const path = new URL(url).pathname;
-    requests.push(path);
-    if (!running) throw Error("Connection refused");
-    switch (path) {
-      case "/health":
-        return reply({comfy:localCatalog.comfy,managed_shutdown:true,stopping});
-      case "/connect":
-        assert.equal(JSON.parse(init.body).server_url, priorAddress);
-        return reply(localCatalog);
-      case "/jobs": return reply({ids:[]});
-      case "/shutdown":
-        assert.equal(init.method, "POST");
-        assert.equal(init.headers["X-Photoshop-AI"], "1");
-        if (refuseStop) return {ok:false,status:409,text:async()=>"正在处理请求"};
-        if (lostReply === "before-request") throw Error("Network request failed");
-        shutdowns++;
-        stopping = true;
-        if (lostReply === "after-exit") {
-          running = stopping = false;
-          throw Error("Network request failed");
-        }
-        setTimeout(() => { running = stopping = false; }, 60);
-        if (lostReply === "while-stopping") throw Error("Network request failed");
-        return reply({stopping:true});
-      default: assert.fail(path);
-    }
-  };
-  const storage=bridgeStorageFixture();
-  let launcherMoved=false;
-  const folder=bridgeFolderFixture();
-  const originalEntry=folder.getEntry;
-  folder.getEntry=async name=>{
-    if(launcherMoved)throw Error("Moved");
-    return originalEntry(name);
-  };
-  storage.localFileSystem.getFolder=async()=>launcherMoved ? null : folder;
-  const uxp = {host:{version:"24.7"},storage,shell:{openPath:async () => {
-    assert.equal(running, false);
-    launches++;
-    running = true;
-    return "";
+  const opened = [];
+  let failure = "";
+  const uxp = {host:{version:"24.7"},shell:{async openExternal(url, label) {
+    opened.push({url,label});
+    return failure;
   }}};
-  const panel = mountPanel(host, api, {uxp});
+  const panel = mountPanel(host,async () => { throw Error("Offline"); },
+    {uxp,"./zh-cn.json":require("../dist/plugin/zh-cn.json")});
   await wait(0);
-  assert.equal(panel.bridgeStatus.textContent, "未运行");
-  assert.equal(panel.bridgeStart.disabled, false);
-  assert.equal(panel.bridgeStop.disabled, true);
-  await panel.bridgeStart.handlers.click();
-  assert.equal(panel.bridgeStatus.textContent, "运行中");
-  assert.equal(panel.bridgeRestart.disabled, false);
-  assert.equal(launches, 1);
-  assert.ok(!requests.includes("/connect"));
-  panel.serverUrl.value = priorAddress;
-  await panel.connect.handlers.click();
-  assert.match(panel.connection.textContent, /已连接/);
-  launcherMoved=true;
-  await panel.bridgeRestart.handlers.click();
-  assert.match(panel.bridgeControlError.textContent,/已取消选择/);
-  assert.equal(shutdowns,0);
-  assert.equal(panel.bridgeStatus.textContent,"运行中");
-  launcherMoved=false;
-  panel.serverUrl.value = "127.0.0.1:23456";
-  refuseStop = true;
-  await panel.bridgeRestart.handlers.click();
-  assert.match(panel.bridgeControlError.textContent, /HTTP 409/);
-  assert.match(panel.connection.textContent, /已连接/);
-  assert.equal(launches, 1);
-  refuseStop = false;
-  lostReply = "before-request";
-  await panel.bridgeStop.handlers.click();
-  assert.match(panel.bridgeControlError.textContent, /仍在运行/);
-  assert.equal(panel.bridgeStatus.textContent, "运行中");
-  assert.equal(shutdowns, 0);
-  lostReply = "while-stopping";
-  const restarting = panel.bridgeRestart.handlers.click();
-  assert.equal(panel.bridgeStatus.textContent, "正在重启…");
-  await restarting;
-  assert.equal(shutdowns, 1);
-  assert.equal(launches, 2);
-  assert.match(panel.connection.textContent, /已连接.*12345/);
-  assert.equal(panel.serverUrl.value, "127.0.0.1:23456");
-  lostReply = "after-exit";
-  await panel.bridgeStop.handlers.click();
-  assert.equal(shutdowns, 2);
-  assert.equal(launches, 2);
-  assert.equal(panel.bridgeStatus.textContent, "未运行");
-  assert.equal(panel.bridgeRestart.disabled, true);
-  assert.equal(panel.bridgeStart.disabled, false);
-  assert.equal(panel.connectionNotice.style.display, "flex");
-  assert.equal(panel.bridgeControlError.textContent, "");
+  assert.deepEqual(opened, []);
+  assert.equal(panel.copyLicenseLinks, undefined);
+  await panel.openLicense.handlers.click();
+  await panel.openSource.handlers.click();
+  assert.deepEqual(opened, [
+    {url:"https://www.gnu.org/licenses/gpl-3.0.html",label:"查看许可证"},
+    {url:"https://github.com/NemuriCo/PhotoshopAIDiffusion",label:"查看项目源码"},
+  ]);
+  failure = "Browser denied";
+  await panel.openLicense.handlers.click();
+  assert.match(panel.preferenceError.textContent, /无法打开链接.*Browser denied/);
 });
 
-test("confirmed listener closure stops the panel even if UXP health requests would hang",async()=>{
-  const host={app:{version:"24.7",documents:{length:0}},action:{}};
-  const reply=data=>({ok:true,json:async()=>data});
-  let stopped=false, probesAfterStop=0;
-  const fetch=async url=>{
-    const path=new URL(url).pathname;
-    if(path==="/health"){
-      if(stopped){probesAfterStop++;return new Promise(()=>{});}
-      return reply({managed_shutdown:true});
-    }
-    if(path==="/connect")return reply(catalog);
-    if(path==="/jobs")return reply({ids:[]});
-    if(path==="/shutdown"){
-      stopped=true;
-      return reply({stopping:true,listener_closed:true});
-    }
-    assert.fail(url);
-  };
-  const panel=mountPanel(host,fetch);
-  await wait(0);
-  assert.equal(panel.bridgeStatus.textContent,"运行中");
-  await panel.bridgeStop.handlers.click();
-  assert.equal(panel.bridgeStatus.textContent,"未运行");
-  assert.equal(panel.bridgeControlError.textContent,"");
-  assert.equal(probesAfterStop,0);
-});
-
-test("starting only the Bridge enables settings in an already open dialog",async()=>{
+test("connecting after ComfyUI starts enables settings in an already open dialog",async()=>{
   const host={app:{version:"24.7",documents:{length:0}},action:{}};
   const requests=[];
   let running=false;
@@ -726,29 +508,31 @@ test("starting only the Bridge enables settings in an already open dialog",async
     const path=new URL(url).pathname;
     requests.push(path);
     if(!running)throw Error("Network request failed");
-    if(path==="/health")return reply({bridge:"0.13.2",preferences:true,managed_shutdown:true});
+    if(path==="/health")return reply({bridge:"0.14.0",preferences:true,managed_by_comfy:true,comfy:catalog.comfy});
     if(path==="/preferences")return reply({values:{language:"zh-cn",selection_feather:18,
       show_builtin_styles:true,tag_files:[],history_storage:20,recent_styles_count:4},defaults:{}});
-    assert.fail("ComfyUI must not be needed to edit project preferences: "+path);
+    if(path==="/connect")return reply(catalog);
+    if(path==="/jobs")return reply({ids:[]});
+    assert.fail(path);
   };
-  const uxp={host:{version:"24.7"},storage:bridgeStorageFixture(),shell:{openPath:async()=>{running=true;return "";}}};
-  const panel=mountPanel(host,fetch,{uxp});
+  const panel=mountPanel(host,fetch);
   await wait(0);
   panel.settingsToggle.handlers.click();
   panel.diffusionTab.handlers.click();
   const feather=()=>panel.diffusionPreferences.children[0].children[1];
   assert.equal(feather().disabled,true);
-  assert.match(panel.preferenceStatus.textContent,/启动 Bridge/);
+  assert.match(panel.preferenceStatus.textContent,/启动 ComfyUI/);
   assert.equal(panel.detectModels.disabled,true);
   panel.connectionTab.handlers.click();
-  await panel.bridgeStart.handlers.click();
+  running = true;
+  await panel.connect.handlers.click();
   panel.diffusionTab.handlers.click();
   assert.equal(panel.preferenceStatus.textContent,"");
   assert.equal(feather().value,"18");
   assert.equal(feather().disabled,false);
   assert.equal(panel.detectModels.disabled,false);
   assert.equal(requests.filter(path=>path==="/preferences").length,1);
-  assert.equal(requests.includes("/connect"),false);
+  assert.equal(requests.includes("/connect"),true);
   panel.settingsDialog.close();
 });
 
@@ -829,7 +613,7 @@ test("prompt translation shows both modes and keeps confirmation, results and co
 
 test("a hidden panel renews Bridge activity until destroyed and reconnects after the process exits",async()=>{
   const host={app:{version:"24.7",documents:{length:0}},action:{}};
-  let diffusion, heartbeat, healthy=true, probes=0, launches=0;
+  let diffusion, heartbeat, healthy=true, probes=0;
   const handle=Symbol("heartbeat");
   const timers={
     setTimeout(fn,delay) {
@@ -842,8 +626,7 @@ test("a hidden panel renews Bridge activity until destroyed and reconnects after
       else clearTimeout(timer);
     },
   };
-  const uxp={host:{version:"24.7"},storage:bridgeStorageFixture(),entrypoints:{setup(config){diffusion=config.panels.diffusion;}},
-    shell:{openPath:async()=>{launches++;healthy=true;return "";}}};
+  const uxp={host:{version:"24.7"},entrypoints:{setup(config){diffusion=config.panels.diffusion;}}};
   const api=async url=>{
     const path=new URL(url).pathname;
     switch(path){
@@ -868,10 +651,8 @@ test("a hidden panel renews Bridge activity until destroyed and reconnects after
   assert.equal(el.connectionNoticeText.textContent,"暂未连接");
   assert.equal(el.connectionNotice.style.display,"flex");
   assert.equal(heartbeat,undefined);
-  assert.equal(launches,0);
-  await el.bridgeChooseFolder.handlers.click();
+  healthy = true;
   await el.mainConnect.handlers.click();
-  assert.equal(launches,1);
   assert.equal(el.connectionNotice.style.display,"none");
   assert.ok(heartbeat);
   await diffusion.destroy();

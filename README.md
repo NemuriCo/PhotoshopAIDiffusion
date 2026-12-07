@@ -10,7 +10,7 @@
 
 下载同一版本的 Photoshop `.ccx` 和 ComfyUI Bridge 扩展 ZIP。扩展装进 `ComfyUI/custom_nodes` 后，Bridge 随 ComfyUI 启动。在 Photoshop 打开「增效工具 → AI Diffusion → AI 图像生成」，点「连接」。[安装与 GGUF 说明](docs/RELEASE-README.md)
 
-从源码运行独立 Bridge 时，仍可使用 `scripts/setup.cmd --bridge-only` 和 `start-bridge.cmd`，或在插件设置中显式选择包含启动脚本的项目目录。[打包与分发](docs/RELEASING.md)
+[打包与分发](docs/RELEASING.md)
 
 ## 主要功能
 

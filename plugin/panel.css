@@ -77,17 +77,10 @@ input[type=text]:disabled, input[type=number]:disabled, input:not([type]):disabl
 #performanceProfile { margin-bottom: 10px; color: #eee; }
 #connectionNotice { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; color: #eee; }
 #connectionError:empty { display: none; }
-#bridgeControls { margin-top: 18px; padding: 10px 0 0; border-top: 1px solid #5b5b5b; color: #eee; }
-#bridgeControlsRow { flex-wrap: wrap; align-items: center; }
-#bridgeControlsRow > span { color: #eee; }
-#bridgeHeading { font-weight: bold; white-space: nowrap; }
-#bridgeStatus { flex: 1; min-width: 65px; margin-left: 8px; }
-#bridgeControlsRow > .panelButton { flex-shrink: 0; margin-bottom: 4px; }
-#bridgeControlHint, #bridgeControlError { font-size: 11px; color: #ddd; }
-#bridgeControlError { margin-top: 4px; white-space: pre-wrap; }
-#bridgeControlError:empty { display: none; }
 .row, footer { display: flex; flex-direction: row; align-items: center; margin-bottom: 6px; }
 .row > * { margin-right: 4px; }
+#pluginActions { flex-wrap: wrap; margin-top: 6px; }
+#pluginActions > .textButton { flex-shrink: 0; margin-bottom: 4px; }
 #styleFace, #strength, #generateFace, #apply { flex: 1; }
 #upscaler, #scaleSlider, #upStrength, #guidance { flex: 1; min-width: 30px; }
 #workspaceFace { max-width: 130px; }

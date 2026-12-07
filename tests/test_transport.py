@@ -6,6 +6,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+try:
+    from asyncio import timeout
+except ImportError:  # Python 3.10, where aiohttp already depends on async-timeout.
+    from async_timeout import timeout
+
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from PyQt5.QtCore import QCoreApplication
@@ -49,7 +54,7 @@ class TransportTest(unittest.IsolatedAsyncioTestCase):
 
                 async def wait_for_activity(at):
                     clock.return_value = at
-                    async with asyncio.timeout(2):
+                    async with timeout(2):
                         while activity.last_used != at and not idle.done():
                             await asyncio.sleep(.01)
                     self.assertFalse(idle.done())
@@ -134,21 +139,23 @@ class TransportTest(unittest.IsolatedAsyncioTestCase):
 
         with TemporaryDirectory(dir=Path.cwd() / ".runtime") as tmp:
             app = application(engine, Path(tmp))
-            async with TestClient(TestServer(app)) as client, asyncio.TaskGroup() as tasks:
+            async with TestClient(TestServer(app)) as client:
                 async def stop():
                     async with client.post("/shutdown", headers={"X-Photoshop-AI":"1"}) as response:
                         self.assertEqual(response.headers["Connection"], "close")
                         self.assertEqual(await response.json(), {"stopping": True})
 
                 with patch.object(web.Response, "write_eof", delay_ack):
-                    tasks.create_task(stop())
+                    tasks = [asyncio.create_task(stop())]
                     try:
                         await asyncio.wait_for(ack_started.wait(), 2)
-                        idle = tasks.create_task(wait_for_idle(app[ACTIVITY], engine, 600))
+                        idle = asyncio.create_task(wait_for_idle(app[ACTIVITY], engine, 600))
+                        tasks.append(idle)
                         await asyncio.sleep(0)
                         self.assertFalse(idle.done())
                     finally:
                         release_ack.set()
+                        await asyncio.wait_for(asyncio.gather(*tasks), 2)
 
     async def test_shutdown_releases_the_listening_port_before_acknowledging(self):
         engine = Engine("http://127.0.0.1:8188")
@@ -376,7 +383,7 @@ class TransportTest(unittest.IsolatedAsyncioTestCase):
             exchange = Path(directory.name)
             engine = Engine(str(remote.make_url("/")).rstrip("/"), workflow_folder=exchange/"workflows")
             async with TestClient(TestServer(application(engine, exchange)), headers={"X-Photoshop-AI": "1"}) as client:
-                async with asyncio.timeout(30):
+                async with timeout(30):
                     rgba = bytes([17, 68, 119, 255, 0, 0, 0, 0])
                     preview = await client.post("/animation/preview?w=2&h=1&c=4", data=rgba)
                     self.assertEqual(preview.status, 200)

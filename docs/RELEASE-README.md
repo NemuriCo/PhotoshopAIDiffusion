@@ -6,7 +6,7 @@
 
 1. 退出 ComfyUI。如果以前独立启动了 Bridge，也先将它停止。
 2. 将 `AI-Diffusion-*-ComfyUI-Bridge.zip` 解压到 `ComfyUI/custom_nodes`。解压后应能找到 `ComfyUI/custom_nodes/photoshop-ai-diffusion-bridge/__init__.py`。
-3. 把扩展的 `requirements.txt` 装进 **ComfyUI 自己的 Python 环境**。Windows 便携版可以在 `ComfyUI` 目录打开 PowerShell，运行下方命令。桌面版使用 ComfyUI 环境的终端，执行同样的 `-m pip install -r` 命令并换成该环境的 Python。 [ComfyUI 扩展安装说明](https://docs.comfy.org/installation/install_custom_node)
+3. 把扩展的 `requirements.txt` 装进 **ComfyUI 自己的 Python 环境**。依赖会按 Python 版本选择兼容的 PSD 解析库。Windows 便携版可以在 `ComfyUI` 目录打开 PowerShell，运行下方命令。桌面版使用 ComfyUI 环境的终端，执行同样的 `-m pip install -r` 命令并换成该环境的 Python。 [ComfyUI 扩展安装说明](https://docs.comfy.org/installation/install_custom_node)
 
    ```powershell
    & ..\python_embeded\python.exe -m pip install -r .\custom_nodes\photoshop-ai-diffusion-bridge\requirements.txt
