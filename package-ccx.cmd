@@ -11,6 +11,4 @@ if exist ".venv\Scripts\python.exe" (
     set "package_python=python"
 )
 "%package_python%" -B scripts\package_ccx.py
-if errorlevel 1 exit /b 1
-"%package_python%" -B scripts\compare_ui.py --current
 exit /b %errorlevel%

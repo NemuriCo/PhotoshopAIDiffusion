@@ -1,3 +1,4 @@
+import {createPanelButton} from "./panel-button.js";
 export type JobMetadata=Record<string,unknown>;
 export type HistoryEntry={id:string;name:string;preview:string;settings:string;timestamp?:number;seed?:number|null;
   metadata?:JobMetadata;used?:boolean;title?:string;groupKey?:string;thumbWidth?:number;thumbHeight?:number};
@@ -14,8 +15,7 @@ const div=(cls:string)=>{const e=document.createElement("div");e.className=cls;r
 const icon=(src:string,size:number)=>{const i=document.createElement("img");i.setAttribute("src","assets/"+src);
   i.setAttribute("width",String(size));i.setAttribute("height",String(size));return i;};
 function actionFace(label:string,art:string,fn:()=>void,cls:string){
-  const face=div("commandFace "+cls), display=div("commandArt"), hit=document.createElement("button");
-  hit.className="commandHit";hit.setAttribute("aria-label",label);display.appendChild(icon(art+"-dark.png",16));
+  const face=div("commandFace "+cls), display=div("commandArt"), hit=createPanelButton("commandHit");hit.setAttribute("aria-label",label);display.appendChild(icon(art+"-dark.png",16));
   if(cls==="historyApply"){const span=document.createElement("span");span.textContent=label;display.appendChild(span);}
   hit.addEventListener("click",e=>{e.stopPropagation();fn();});face.appendChild(hit);face.appendChild(display);return face;
 }
@@ -39,6 +39,7 @@ export class HistoryView<T extends HistoryEntry>{
       if(e.key==="Escape")this.close();
     });
     document.addEventListener("pointerdown",e=>{if(this.menuItem && !menu.contains(e.target as Node))this.close();});
+    root.addEventListener("scroll",()=>{if(this.menuItem)this.close();});
   }
   private set(items:T[]){
     this.selected=items;if(items[0])this.previous=items[0];
@@ -55,7 +56,7 @@ export class HistoryView<T extends HistoryEntry>{
     for(const [op,label] of menuItems){
       if(op==="save" || op==="clear")this.menu.appendChild(div("historySeparator"));
       const row=div("historyMenuRow"),caption=document.createElement("span");
-      const b=document.createElement("button");b.className="historyHit";b.textContent=this.t(label);b.setAttribute("data-history-command",op);b.disabled=!this.enabled(op,item);
+      const b=createPanelButton("historyHit");b.textContent=this.t(label);b.setAttribute("data-history-command",op);b.disabled=!this.enabled(op,item);
       caption.textContent=b.textContent;if(b.disabled)row.className+=" disabled";
       if(op==="save" && b.disabled)b.title=this.t("Save as separate image to the same folder as the document.\nMust save the document first!");
       b.addEventListener("click",()=>{const items=[...this.selected];this.close();this.command(op,items,true);});
@@ -63,9 +64,9 @@ export class HistoryView<T extends HistoryEntry>{
     }
     this.menu.style.display="flex";
     const r=face.getBoundingClientRect(),m=this.menu.getBoundingClientRect();
-    const parent=this.root.parentElement || document.body, viewport=parent.getBoundingClientRect();
+    const parent=document.getElementById("panelLayout") || document.body, viewport=parent.getBoundingClientRect();
     const left=Math.max(0,Math.min(r.left,viewport.right-m.width));
-    const top=Math.max(0,Math.min(r.bottom,(parent.clientHeight || viewport.height)-m.height));
+    const top=Math.max(0,Math.min(r.bottom,viewport.bottom-m.height));
     this.menu.style.left=left+"px";this.menu.style.top=top+"px";
     // UXP native text editors paint above ordinary overlays, even with a higher z-index.
     for(const field of Array.from(parent.querySelectorAll<HTMLElement>("input,textarea"))){
@@ -87,7 +88,7 @@ export class HistoryView<T extends HistoryEntry>{
       if(actions.style.display!==display)actions.style.display=display;
     }
   }
-  show(entries:T[],active?:T){
+  show(entries:T[],active?:T,latest=false){
     const unchanged=entries.length===this.entries.length &&
       entries.every((item,index)=>item===this.entries[index] && !!item.used===this.renderedUse.get(item));
     this.entries=entries;
@@ -99,7 +100,6 @@ export class HistoryView<T extends HistoryEntry>{
     const bottom=this.root.scrollHeight-this.root.clientHeight-this.root.scrollTop<5;
     const pos=this.root.scrollTop;
     this.root.innerHTML="";this.groupButtons.clear();
-    this.root.style.minHeight=entries.length?"126px":"0px";
     let previousKey:string|undefined;
     for(const item of entries){
       this.renderedUse.set(item,!!item.used);
@@ -112,11 +112,11 @@ export class HistoryView<T extends HistoryEntry>{
         h.title=String(data.prompt ?? "");h.appendChild(text);this.root.appendChild(h);
         previousKey=group;
       }
-      const face=div("historyThumb"), hit=document.createElement("button"), picture=document.createElement("img");
+      const face=div("historyThumb"), hit=createPanelButton("historyHit"), picture=document.createElement("img");
       const ratio=(item.thumbWidth || 1)/(item.thumbHeight || 1);
       face.style.width=Math.round(100*Math.min(ratio,1)+6)+"px";
       face.style.height=Math.round(Math.max(48,100*Math.min(1/ratio,1))+5)+"px";
-      hit.className="historyHit";hit.title=this.info(item);hit.setAttribute("aria-label",title||"<no prompt>");
+      hit.title=this.info(item);hit.setAttribute("aria-label",title||"<no prompt>");
       picture.className="historyImage";picture.setAttribute("src",item.preview);picture.setAttribute("alt",title);
       picture.style.width=Math.round(100*Math.min(ratio,1))+"px";picture.style.height=Math.round(100*Math.min(1/ratio,1))+"px";
       const tint=div("historyTint");
@@ -146,7 +146,9 @@ export class HistoryView<T extends HistoryEntry>{
       hit.addEventListener("pointerup",e=>{if(e.button===2)context(e);});
       this.root.appendChild(face);
     }
-    this.decorate();this.root.scrollTop=bottom?this.root.scrollHeight:pos;
+    this.decorate();
+    const limit=Math.max(0,this.root.scrollHeight-this.root.clientHeight);
+    this.root.scrollTop=latest || bottom ? limit : Math.min(pos,limit);
   }
   private info(item:T){
     const data=item.metadata || {},title=item.title || item.name || "<no prompt>", amount=Number(data.strength ?? 1);

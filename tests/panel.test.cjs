@@ -10,20 +10,65 @@ class Element {
   set innerHTML(value) { assert.equal(value, ""); this.children = []; this.value = ""; }
   appendChild(child) { this.children.push(child); }
   addEventListener(event, fn) { this.handlers[event] = fn; }
+  dispatchEvent(event) { return this.handlers[event.type]?.(event); }
   setAttribute(key, value) { this[key] = value; }
   getAttribute(key) { return this[key]; }
   removeAttribute(key) { delete this[key]; }
+  get classList() { return {contains: name => (this.className || "").split(" ").includes(name)}; }
   querySelectorAll(selector) {
     const tags=selector.split(",").map(tag=>tag.trim());
-    return this.children.flatMap(child=>[...(tags.includes(child.tag) ? [child] : []), ...child.querySelectorAll(selector)]);
+    return this.children.flatMap(child=>[...(tags.some(tag=>tag.startsWith(".") ? child.classList.contains(tag.slice(1)) : child.tag===tag)
+      ? [child] : []), ...child.querySelectorAll(selector)]);
   }
   focus() {}
 }
-function mountPanel(host,fetch,overrides={},storage=new Map()) {
+function panelButtons(document) {
+  const exports = {};
+  runInNewContext(readFileSync("dist/plugin/panel-button.js", "utf8"), {document, exports, Event});
+  return exports;
+}
+test("panel buttons release press feedback on pointer exit and block activation while disabled", () => {
+  const document = Object.assign(new Element(), {createElement: tag => new Element(tag)});
+  const buttons = panelButtons(document);
+  buttons.installPanelButtons();
+  const button = buttons.createPanelButton();
+  const label = Object.assign(new Element("span"), {parentElement: button});
+  let clicks = 0;
+  button.addEventListener("click", () => clicks++);
+  document.handlers.pointerdown({button: 0, target: label});
+  assert.equal(button.getAttribute("data-pressed"), "");
+  document.handlers.pointerout({target: label, relatedTarget: button});
+  assert.equal(button.getAttribute("data-pressed"), "");
+  document.handlers.pointerout({target: button, relatedTarget: null});
+  assert.equal(button.getAttribute("data-pressed"), undefined);
+  button.disabled = true;
+  document.handlers.pointerdown({button: 0, target: button});
+  assert.equal(button.getAttribute("data-pressed"), undefined);
+  const space = {key: " ", preventDefault() {}, stopPropagation() {}};
+  button.handlers.keydown(space);
+  assert.equal(clicks, 0);
+  button.disabled = false;
+  button.handlers.keydown(space);
+  assert.equal(clicks, 1);
+});
+function mountPanel(host,fetch,overrides={},storage=new Map(), timers={
+  setTimeout(fn, delay) {
+    const timer = setTimeout(fn, delay);
+    return delay >= 30_000 ? timer.unref() : timer;
+  }, clearTimeout,
+}) {
   const html = readFileSync("dist/plugin/index.html", "utf8");
-  const elements = Object.fromEntries([...html.matchAll(/id="([^"]+)"/g)].map(m => [m[1], new Element()]));
+  const elements = Object.fromEntries([...html.matchAll(/<[^>]+\bid="([^"]+)"[^>]*>/g)].map(([tag,id]) => {
+    const element = new Element();
+    for (const [, name, value] of tag.matchAll(/\b(class|aria-disabled|tabindex)="([^"]+)"/g)) {
+      element.setAttribute(name === "class" ? "className" : name, value);
+    }
+    if (element.classList.contains("panelButton")) element.value = tag.match(/\bvalue="([^"]*)"/)?.[1];
+    return [id, element];
+  }));
   const document = Object.assign(new Element(), {
-    body: new Element(), getElementById: id => elements[id], createElement: tag => new Element(tag)
+    body: new Element(), getElementById: id => elements[id], createElement: tag => new Element(tag),
+    querySelectorAll: selector => selector === ".panelButton" ? Object.values(elements).filter(item => item.classList.contains("panelButton")) : []
   });
   const settingsDialog = elements.settingsDialog;
   if (settingsDialog) settingsDialog.uxpShowModal = options => {
@@ -31,7 +76,8 @@ function mountPanel(host,fetch,overrides={},storage=new Map()) {
     return new Promise(resolve => { settingsDialog.close = resolve; });
   };
   const styleEditor = {};
-  runInNewContext(readFileSync("dist/plugin/style-editor.js", "utf8"), {document, exports: styleEditor});
+  const buttons = panelButtons(document);
+  runInNewContext(readFileSync("dist/plugin/style-editor.js", "utf8"), {document, exports: styleEditor, require: () => buttons});
   const upscale = {};
   runInNewContext(readFileSync("dist/plugin/upscale.js", "utf8"), {document, exports: upscale});
   const queue = {};
@@ -43,13 +89,13 @@ function mountPanel(host,fetch,overrides={},storage=new Map()) {
       assert.equal(typeof diffusion.hide,"function");
       assert.equal(typeof diffusion.destroy,"function");
     }}},
-    "./zh-cn.json": {translations: {}}, "./manifest.json": {version:"0.12.29"},
+    "./zh-cn.json": {translations: {}}, "./manifest.json": require("../dist/plugin/manifest.json"),
     "./bridge-launcher.json": {path:"C:\\Project Fixtures\\start-bridge.cmd"}, "./host.js": require("../dist/plugin/host.js"),
     "./png-host.js": {chooseExchange: () => assert.fail("PNG access requested during connection")},
-    "./style-editor.js": styleEditor, "./upscale.js": upscale
+    "./style-editor.js": styleEditor, "./upscale.js": upscale, "./panel-button.js": buttons
   };
   const picker = {};
-  runInNewContext(readFileSync("dist/plugin/style-picker.js","utf8"),{document,exports:picker});
+  runInNewContext(readFileSync("dist/plugin/style-picker.js","utf8"),{document,exports:picker,require:id=>modules[id]});
   modules["./style-picker.js"] = picker;
   const prompt = {};
   runInNewContext(readFileSync("dist/plugin/prompt.js","utf8"),{document,exports:prompt});
@@ -70,7 +116,7 @@ function mountPanel(host,fetch,overrides={},storage=new Map()) {
   runInNewContext(readFileSync("dist/plugin/conditioning.js", "utf8"), {document, exports: layerTools, require: id => modules[id]});
   modules["./conditioning.js"] = layerTools;
   runInNewContext(readFileSync("dist/plugin/panel.js", "utf8"), {
-    require: id => modules[id], exports: {}, document, fetch, btoa, setTimeout, clearTimeout, console,
+    require: id => modules[id], exports: {}, document, fetch, btoa, ...timers, console,
     localStorage: {getItem:key=>storage.get(key),setItem:(key,value)=>storage.set(key,value)}
   });
   return elements;
@@ -108,10 +154,12 @@ test("Connect launches the configured Bridge on demand and connects after it bec
     launched=true;
     return "";
   }}};
-  const el=mountPanel(host,api,{uxp});
+  const el=mountPanel(host,api,{uxp,"./zh-cn.json":require("../dist/plugin/zh-cn.json")});
   await wait(0);
   assert.deepEqual(requests,["/health"]);
   assert.equal(launches.length,0);
+  assert.equal(el.connectionNoticeText.textContent,"暂未连接");
+  assert.equal(el.mainConnect.textContent,"连接");
   blocked=true;
   await el.connect.handlers.click();
   assert.match(el.connectionError.textContent,/HTTP 403/);
@@ -124,16 +172,141 @@ test("Connect launches the configured Bridge on demand and connects after it bec
   assert.match(el.connectionError.textContent,/User cancelled/);
   assert.ok(!requests.includes("/connect"));
   rejectLaunch=false;
-  const request=el.connect.handlers.click();
+  const request=el.mainConnect.handlers.click();
   await wait(0);
-  assert.equal(el.connect.textContent,"正在启动…");
+  assert.equal(el.mainConnect.textContent,"正在启动…");
+  assert.equal(el.mainConnect.disabled,true);
+  assert.equal(el.settingsDialog.options,undefined);
   await el.connect.handlers.click();
   await request;
   assert.deepEqual(requests.slice(-5),["/health","/health","/health","/connect","/jobs"]);
   assert.deepEqual(launches,["C:\\Project Fixtures\\start-bridge.cmd","C:\\Project Fixtures\\start-bridge.cmd"]);
   assert.match(el.connection.textContent,/已连接/);
+  assert.equal(el.connectionNotice.style.display,"none");
   await el.connect.handlers.click();
   assert.equal(launches.length,2);
+});
+
+test("connection settings can start, stop and restart the Bridge separately", async () => {
+  const host = {app:{version:"24.7",documents:{length:0}},action:{}};
+  const requests = [];
+  const priorAddress = "127.0.0.1:12345";
+  const localCatalog = {...catalog, comfy:"http://" + priorAddress};
+  let running = false, stopping = false, refuseStop = false, launches = 0, shutdowns = 0;
+  const reply = data => ({ok:true,json:async()=>data});
+  const api = async (url, init) => {
+    const path = new URL(url).pathname;
+    requests.push(path);
+    if (!running) throw Error("Connection refused");
+    switch (path) {
+      case "/health":
+        return reply({comfy:localCatalog.comfy,managed_shutdown:true,stopping});
+      case "/connect":
+        assert.equal(JSON.parse(init.body).server_url, priorAddress);
+        return reply(localCatalog);
+      case "/jobs": return reply({ids:[]});
+      case "/shutdown":
+        assert.equal(init.method, "POST");
+        assert.equal(init.headers["X-Photoshop-AI"], "1");
+        if (refuseStop) return {ok:false,status:409,text:async()=>"正在处理请求"};
+        shutdowns++;
+        stopping = true;
+        setTimeout(() => { running = stopping = false; }, 60);
+        return reply({stopping:true});
+      default: assert.fail(path);
+    }
+  };
+  const uxp = {host:{version:"24.7"},shell:{openPath:async () => {
+    assert.equal(running, false);
+    launches++;
+    running = true;
+    return "";
+  }}};
+  const panel = mountPanel(host, api, {uxp});
+  await wait(0);
+  assert.equal(panel.bridgeStatus.textContent, "未运行");
+  assert.equal(panel.bridgeStart.disabled, false);
+  assert.equal(panel.bridgeStop.disabled, true);
+  await panel.bridgeStart.handlers.click();
+  assert.equal(panel.bridgeStatus.textContent, "运行中");
+  assert.equal(panel.bridgeRestart.disabled, false);
+  assert.equal(launches, 1);
+  assert.ok(!requests.includes("/connect"));
+  panel.serverUrl.value = priorAddress;
+  await panel.connect.handlers.click();
+  assert.match(panel.connection.textContent, /已连接/);
+  panel.serverUrl.value = "127.0.0.1:23456";
+  refuseStop = true;
+  await panel.bridgeRestart.handlers.click();
+  assert.match(panel.bridgeControlError.textContent, /HTTP 409/);
+  assert.match(panel.connection.textContent, /已连接/);
+  assert.equal(launches, 1);
+  refuseStop = false;
+  const restarting = panel.bridgeRestart.handlers.click();
+  assert.equal(panel.bridgeStatus.textContent, "正在重启…");
+  await restarting;
+  assert.equal(shutdowns, 1);
+  assert.equal(launches, 2);
+  assert.match(panel.connection.textContent, /已连接.*12345/);
+  assert.equal(panel.serverUrl.value, "127.0.0.1:23456");
+  await panel.bridgeStop.handlers.click();
+  assert.equal(shutdowns, 2);
+  assert.equal(launches, 2);
+  assert.equal(panel.bridgeStatus.textContent, "未运行");
+  assert.equal(panel.bridgeRestart.disabled, true);
+  assert.equal(panel.bridgeStart.disabled, false);
+  assert.equal(panel.connectionNotice.style.display, "flex");
+  assert.equal(panel.bridgeControlError.textContent, "");
+});
+
+test("a hidden panel renews Bridge activity until destroyed and reconnects after the process exits",async()=>{
+  const host={app:{version:"24.7",documents:{length:0}},action:{}};
+  let diffusion, heartbeat, healthy=true, probes=0, launches=0;
+  const handle=Symbol("heartbeat");
+  const timers={
+    setTimeout(fn,delay) {
+      if(delay!==30_000)return setTimeout(fn,delay);
+      heartbeat=fn;
+      return handle;
+    },
+    clearTimeout(timer) {
+      if(timer===handle)heartbeat=undefined;
+      else clearTimeout(timer);
+    },
+  };
+  const uxp={host:{version:"24.7"},entrypoints:{setup(config){diffusion=config.panels.diffusion;}},
+    shell:{openPath:async()=>{launches++;healthy=true;return "";}}};
+  const api=async url=>{
+    const path=new URL(url).pathname;
+    switch(path){
+      case "/health":
+        probes++;
+        if(!healthy)throw Error("Connection refused");
+        return {ok:true,json:async()=>({comfy:catalog.comfy,connected:false})};
+      case "/connect":return {ok:true,json:async()=>catalog};
+      case "/jobs":return {ok:true,json:async()=>({ids:[]})};
+      default:assert.fail(path);
+    }
+  };
+  const el=mountPanel(host,api,{uxp},new Map(),timers);
+  await wait(0);
+  assert.equal(probes,1);
+  await diffusion.hide();
+  await heartbeat();
+  assert.equal(probes,2);
+  assert.equal(el.connectionNotice.style.display,"none");
+  healthy=false;
+  await heartbeat();
+  assert.equal(el.connectionNoticeText.textContent,"暂未连接");
+  assert.equal(el.connectionNotice.style.display,"flex");
+  assert.equal(heartbeat,undefined);
+  assert.equal(launches,0);
+  await el.mainConnect.handlers.click();
+  assert.equal(launches,1);
+  assert.equal(el.connectionNotice.style.display,"none");
+  assert.ok(heartbeat);
+  await diffusion.destroy();
+  assert.equal(heartbeat,undefined);
 });
 
 test("settings OK saves LoRA checkboxes, retries a rejected write and restores the saved state",async()=>{
@@ -194,6 +367,57 @@ test("settings OK saves LoRA checkboxes, retries a rejected write and restores t
   assert.equal(checkbox().checked,true);
   await el.settingsOk.handlers.click();
   assert.equal(requests.length,2);
+});
+
+test("new generation results scroll history to the newest entry without scrolling controls",()=>{
+  const root=new Element(), menu=new Element(), controls=new Element(), exports={};
+  root.clientHeight=120;root.scrollTop=0;controls.scrollTop=30;
+  Object.defineProperty(root,"scrollHeight",{get:()=>root.children.length*60});
+  const document=Object.assign(new Element(),{createElement:tag=>new Element(tag)});
+  runInNewContext(readFileSync("dist/plugin/history.js","utf8"),{document,exports,require:()=>panelButtons(document)});
+  const view=new exports.HistoryView(root,menu,String,()=>{},()=>{},()=>{},()=>true,String);
+  const items=Array.from({length:5},(_,i)=>({id:String(i),name:"Result "+i,preview:"",settings:""}));
+  view.show(items);
+  root.scrollTop=20;
+  view.show(items,items[1]);
+  assert.equal(root.scrollTop,20);
+  const latest={id:"5",name:"Latest",preview:"",settings:""};
+  view.show([...items,latest],latest,true);
+  assert.equal(root.scrollTop,root.scrollHeight-root.clientHeight);
+  assert.equal(controls.scrollTop,30);
+});
+
+test("the result footer reveals actions on the first selection in generation and upscale", async () => {
+  const doc = {id: 34, width: 32, height: 32, layers: [], activeLayers: []};
+  const id = "restored";
+  const frame = {id: doc.id, docWidth: 32, docHeight: 32, width: 32, height: 32,
+    area: {left: 0, top: 0, right: 32, bottom: 32}};
+  const json = JSON.stringify({version: 1, slots: [{id, images: {0: "AAAA"}, rows: [
+    {id, name: "Saved result", frame, preview: "data:image/png;base64,AAAA", settings: ""}
+  ]}]});
+  const host = {app: {version: "24.7", documents: [doc], activeDocument: doc}, action: {
+    batchPlay: async ([command]) => command._target?.[0]?._property === "generatorSettings"
+      ? [{generatorSettings: {photoshopAIDiffusionHistory: {json}}}] : [{}]
+  }};
+  const responses = {"/health": {}, "/connect": catalog, "/jobs": {ids: []}};
+  const el = mountPanel(host, async url => ({ok: true, json: async () => responses[new URL(url).pathname]}));
+  assert.equal(el.result.getAttribute("data-has-selection"), "false");
+  for (let i = 0; i < 50 && !el.history.children.length; i++) await wait(10);
+  const click = el.history.children.find(child => child.classList.contains("historyThumb"))?.children[0].handlers.click;
+  assert.ok(click);
+  click({ctrlKey: false, shiftKey: false, detail: 1});
+  assert.equal(el.result.getAttribute("data-has-selection"), "true");
+  assert.equal(el.apply.disabled, false);
+  assert.equal(el.discard.disabled, false);
+  el.chooseUpscale.handlers.click();
+  assert.equal(el.result.getAttribute("data-has-selection"), "true");
+  const space = {key: " ", preventDefault() {}};
+  el.history.handlers.keydown(space);
+  assert.equal(el.result.getAttribute("data-has-selection"), "false");
+  assert.equal(el.apply.disabled, true);
+  assert.equal(el.discard.disabled, true);
+  el.history.handlers.keydown(space);
+  assert.equal(el.result.getAttribute("data-has-selection"), "true");
 });
 
 test("document history retains full images within the upstream disk budget and serializes changes",async()=>{
@@ -284,8 +508,10 @@ test("custom workspace opens the configured loopback ComfyUI only on a button cl
     refresh(url);
     return "";
   }}};
-  runInNewContext(readFileSync("dist/plugin/graph.js","utf8"),{exports:module,require:()=>uxp,
-    document:{getElementById:element,createElement:()=>new Element(),body:new Element()},setTimeout});
+  const document = {getElementById:element,createElement:()=>new Element(),body:new Element()};
+  const buttons = panelButtons(document);
+  runInNewContext(readFileSync("dist/plugin/graph.js","utf8"),{exports:module,require:id=>id === "./panel-button.js" ? buttons : uxp,
+    document,setTimeout});
   const graph=new module.GraphWorkspace(async path=>{
     assert.equal(path,"/workflows");
     return {json:async()=>[]};
@@ -355,7 +581,7 @@ test("offline startup, reconnect and style changes work without requesting PNG f
   assert.equal(elements.connectionError.textContent, "");
   assert.deepEqual(elements.styleMenu.children.map(o => o["data-style-id"] || o.role), ["two","separator","one"]);
   const [button,art] = elements.styleMenu.children[0].children;
-  assert.equal(button.className, "commandHit");
+  assert.equal(button.className, "panelButton commandHit");
   assert.equal(art.children[0].width, "16px");
   assert.equal(art.children[0].height, "16px");
   assert.match(elements.connection.textContent, /已连接 · http:\/\/127\.0\.0\.1:8190 · .+/);
@@ -369,6 +595,8 @@ test("offline startup, reconnect and style changes work without requesting PNG f
   assert.equal(elements.styleIcon.src,"assets/sd-version-flux-2-dark.png");
   assert.match(elements.sampling.textContent, /dpmpp_2m.*20.*CFG 7/);
   assert.equal(elements.generate.disabled, true); // no host document
+  assert.equal(elements.generate.getAttribute("aria-disabled"), "true");
+  assert.equal(elements.generate.getAttribute("tabindex"), "-1");
   elements.workspace.handlers.click();
   assert.equal(elements.workspaceMenu.style.display, "flex");
   elements.chooseUpscale.handlers.click();
@@ -437,6 +665,126 @@ test("Add Content reaches the Bridge after reading the mask and pixels inside se
   assert.deepEqual(packet.meta.mask,[1,1,2,2]);
   assert.deepEqual([...packet.pixels.subarray(64)],[255,127,191,255]);
   assert.match(el.status.textContent,/Stopped after capture for test/);
+});
+
+test("a GIF submits its own frames and switching to Upscale clears the animation progress", async () => {
+  const area={left:0,top:0,right:4,bottom:4};
+  const doc={id:41,width:4,height:4,path:"C:/Art/animation.gif",activeLayers:[],layers:[],
+    activeHistoryState:{id:1}};
+  let cursor=1, notify, upscalePacket, stopAnimation=false, animationPolls=0;
+  const positions=[], frames=[];
+  const host={app:{activeDocument:doc,documents:[doc],version:"24.7"},
+    action:{
+      async addNotificationListener(_events,listen){notify=listen;},
+      async batchPlay(commands){
+        return commands.map(command=>{
+          if(command._obj==="select" && command._target[0]._ref==="animationFrameClass"){
+            cursor=command._target[0]._index-1;
+            return {};
+          }
+          if(command._obj!=="get")return {};
+          const [{_property:property},target]=command._target;
+          if(target?._ref==="timeline")return property==="enabled"?{enabled:false}:{_obj:"error"};
+          if(target?._ref==="animationClass"){
+            if(property==="currentFrame")positions.push(cursor);
+            return {[property]:({enabled:true,frameCount:3,currentFrame:cursor,animationLoopCount:0})[property]};
+          }
+          if(target?._ref==="animationFrameClass" && property==="animationFrameDelay")return {animationFrameDelay:0.15};
+          return {};
+        });
+      }
+    },
+    core:{executeAsModal:async work=>work()},
+    imaging:{
+      async getPixels(){return {sourceBounds:area,imageData:{width:4,height:4,componentSize:8,components:3,
+        getData:async()=>new Uint8Array(48).fill(20+cursor),dispose(){}}};},
+      createImageDataFromBuffer(){},putPixels(){}
+    }};
+  const json=data=>({ok:true,json:async()=>data});
+  const fetch=async(url,init={})=>{
+    const path=new URL(url).pathname;
+    if(path==="/health")return json({});
+    if(path==="/connect")return json({...catalog,animation_sampling:true});
+    if(path==="/jobs" && init.method!=="POST")return json({ids:[]});
+    if(path==="/context")return json({target:area,context:area,invert:false});
+    if(path==="/jobs" && init.method==="POST"){
+      const body=Buffer.from(init.body), size=body.readUInt32BE();
+      const packet={meta:JSON.parse(body.subarray(4,4+size)),pixels:body.subarray(4+size)};
+      if(packet.meta.upscale){
+        upscalePacket=packet;
+        return {ok:false,status:409,text:async()=>"Stopped after upscale submission"};
+      }
+      frames.push(packet);
+      return json({id:"gif-"+frames.length});
+    }
+    if(path.startsWith("/jobs/gif-")){
+      animationPolls++;
+      return json({state:stopAnimation?"cancelled":"running",progress:0.6});
+    }
+    assert.fail(path);
+  };
+  const folder={nativePath:"C:/Art/GIF output",createFolder:async()=>folder};
+  const el=mountPanel(host,fetch,{"./png-host.js":{chooseAnimationFolder:async()=>folder},
+    "./recording.js":require("../dist/plugin/recording.js")});
+  for(let i=0;i<100 && el.generate.disabled;i++)await wait(10);
+  el.chooseAnimation.handlers.click();
+  for(let i=0;i<100 && !positions.length;i++)await wait(10);
+  assert.deepEqual(positions,[1]);
+  assert.equal(el.generateLabel.textContent,"生成动画");
+  assert.equal(el.generate.disabled,false,el.documentState.textContent);
+
+  cursor=2;
+  notify();
+  for(let i=0;i<100 && !positions.includes(2);i++)await wait(10);
+  assert.deepEqual(positions,[1,2]);
+  assert.equal(el.generate.disabled,false,el.documentState.textContent);
+  el.strengthNumber.value="50";
+  el.strengthNumber.handlers.change();
+  try {
+    await el.generate.handlers.click({ctrlKey:false});
+    assert.equal(frames.length,3,el.status.textContent);
+    assert.equal(frames[0].meta.strength,0.5);
+    assert.equal(frames[0].meta.animation_quality,"fast");
+    assert.deepEqual(frames.map(f=>f.pixels[0]),[20,21,22]);
+    assert.equal(cursor,2);
+    assert.equal(el.status.textContent,"正在生成");
+    assert.equal(el.progress.getAttribute("value"),"60");
+
+    el.factor.value="2";
+    el.refineUpscale.checked=true;
+    el.upStrength.value="30";
+    el.guidance.value="50";
+    const initialModel = el.upscaler.getAttribute("value");
+    el.upscaler.value = undefined;
+    el.upscaler.getAttribute = key => key === "value" ? initialModel : undefined;
+    el.chooseUpscale.handlers.click();
+    assert.equal(el.generateLabel.textContent,"放大");
+    assert.equal(el.generate.disabled,false,el.documentState.textContent);
+    assert.equal(el.generate.getAttribute("aria-disabled"),"false");
+    assert.equal(el.generate.getAttribute("tabindex"),"0");
+    assert.equal(el.status.textContent,"");
+    assert.equal(el.progress.getAttribute("value"),"0");
+    const polls=animationPolls;
+    for(let i=0;i<100 && animationPolls===polls;i++)await wait(10);
+    assert.ok(animationPolls>polls);
+    assert.equal(el.status.textContent,"");
+    assert.equal(el.progress.getAttribute("value"),"0");
+
+    const space={key:" ",ctrlKey:false,preventDefault(){},stopPropagation(){}};
+    el.generate.handlers.keydown({...space,repeat:true});
+    assert.equal(upscalePacket,undefined);
+    el.generate.handlers.keydown(space);
+    for(let i=0;i<100 && !upscalePacket;i++)await wait(10);
+    assert.equal(el.generate.getAttribute("data-pressed"),undefined);
+    assert.match(el.status.textContent,/Stopped after upscale submission/);
+    assert.equal(upscalePacket.meta.upscale.model,"real-upscaler.pth");
+    assert.equal(upscalePacket.meta.upscale.factor,2);
+    assert.equal(upscalePacket.meta.upscale.refine,true);
+    assert.equal(upscalePacket.meta.strength,0.3);
+    assert.deepEqual([...upscalePacket.pixels],Array(48).fill(22));
+  } finally {
+    stopAnimation=true;
+  }
 });
 
 test("large whole-canvas refine sends a scaled sample while keeping the original output size", async () => {
@@ -724,7 +1072,7 @@ test("styles follow the active document and recent stars follow accepted work", 
   const document = Object.assign(new Element(),{getElementById:id=>nodes[id],createElement:()=>new Element()});
   const values = new Map(), exports = {};
   const localStorage = {getItem:key=>values.get(key) ?? null,setItem:(key,value)=>values.set(key,value)};
-  runInNewContext(readFileSync("dist/plugin/style-picker.js","utf8"),{document,exports,localStorage});
+  runInNewContext(readFileSync("dist/plugin/style-picker.js","utf8"),{document,exports,localStorage,require:()=>panelButtons(document)});
   const picker = new exports.StylePicker(()=>{});
   const styles = ["one","two","three"].map(id=>({id,name:id,icon:"sd-version-xl"}));
   const missing = {id:"missing",name:"Missing",icon:"warning"};
@@ -875,7 +1223,8 @@ test("regional thumbnails use the parent offset, preserve alpha and discard stal
 test("region capture keeps document bindings, layer offsets, alpha and stacking order", async () => {
   const ids = Object.fromEntries(["conditioning","addControl","addRegion","newRegionLayer","regionalPositive","regionAbove","prompts","positive","positiveField","negativeField","showNegative","promptGrip"].map(id=>[id,new Element()]));
   const document = {getElementById: id => ids[id], createElement: () => new Element()};
-  const modules = {"./host.js": require("../dist/plugin/host.js"), "./png-host.js": {}, "./region-thumbnails.js":require("../dist/plugin/region-thumbnails.js")}, exports = {};
+  const modules = {"./host.js": require("../dist/plugin/host.js"), "./png-host.js": {}, "./region-thumbnails.js":require("../dist/plugin/region-thumbnails.js"),
+    "./panel-button.js":panelButtons(document)}, exports = {};
   runInNewContext(readFileSync("dist/plugin/conditioning.js","utf8"), {document,exports,require: id => modules[id]});
   const box = {left:4,top:3,right:8,bottom:5};
   const layers = [7,11].map(id => ({id, name:"layer " + id, kind:"pixel",bounds:box}));
@@ -907,7 +1256,8 @@ test("preprocessing binds the returned layer and respects a newer layer choice",
   const ids = Object.fromEntries(["conditioning","addControl","addRegion","newRegionLayer","regionalPositive","regionAbove","prompts","positive","positiveField","negativeField","showNegative","promptGrip"].map(id=>[id,new Element()]));
   const document = {getElementById: id => ids[id], createElement: () => new Element()};
   const exports = {};
-  runInNewContext(readFileSync("dist/plugin/conditioning.js","utf8"), {document,exports,require: id => require("../dist/plugin/"+id)});
+  const buttons = panelButtons(document);
+  runInNewContext(readFileSync("dist/plugin/conditioning.js","utf8"), {document,exports,require: id => id === "./panel-button.js" ? buttons : require("../dist/plugin/"+id)});
   const doc = {id:91, layers:[{id:2,name:"Sketch"},{id:4,name:"Ink"}]};
   doc.activeLayers = [doc.layers[0]];
   const requests = [];

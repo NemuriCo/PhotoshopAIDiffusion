@@ -3,9 +3,12 @@ const ps = require("photoshop");
 const result = {host:require("uxp").host.version,version:config.version,archive:config.archive,panelWidth:config.panelWidth,requests:[],passed:false};
 const sleep = ms => new Promise(ok=>setTimeout(ok,ms));
 const el = id => document.getElementById(id);
+const hasBottomPreview = () => Array.from(el("resultSection").children)
+  .some(node=>node.tagName.toLowerCase()==="img" && node.getBoundingClientRect().height>0);
 let externalWorkflow=true;
 let simulateOffline=false;
 let bridgeLaunches=0;
+let bridgeStops=0;
 let captureAddContent=false;
 let liveJob;
 let styleFixture;
@@ -28,6 +31,12 @@ async function renderExport(query,body){
 const readBridge = (url, options={}) => {
   const route = (options.method || "GET") + " " + url;
   if(simulateOffline && url.endsWith("/health"))throw Error("连接测试：服务暂不可用");
+  if(config.scene==="connection" && options.method==="POST" && url.endsWith("/shutdown")){
+    bridgeStops++;
+    simulateOffline=true;
+    result.requests.push(route);
+    return Promise.resolve({ok:true,json:async()=>({stopping:true})});
+  }
   if(styleFixture && url.endsWith("/styles")){
     const reply=data=>Promise.resolve({ok:true,json:async()=>data});
     if(options.method!=="POST"){
@@ -99,6 +108,8 @@ const readBridge = (url, options={}) => {
   }
   if (!Object.prototype.hasOwnProperty.call(config.catalogResponses,route)) throw Error("Unexpected panel request: "+route);
   result.requests.push(route);
+  if(config.scene==="connection" && url.endsWith("/health"))
+    return Promise.resolve({ok:true,json:async()=>({...config.catalogResponses[route],managed_shutdown:true})});
   if(!externalWorkflow && route.endsWith("/workflows"))return Promise.resolve({ok:true,json:async()=>[]});
   if(!externalWorkflow && route.endsWith("/workflows/describe")){
     const spec=JSON.parse(options.body);
@@ -184,14 +195,14 @@ try {
   if (action.disabled || !result.startStyle) throw Error("面板未就绪："+result.status+" "+el("documentState").textContent);
   if (result.strengthLabel!=="强度: ") throw Error("宿主默认语言错误："+result.strengthLabel);
   const click=async button=>{button.dispatchEvent(new Event("click",{bubbles:true})); await sleep(100);};
-  const modeButtons=()=>Array.from(el("modeMenu").querySelectorAll("button"));
+  const modeButtons=()=>Array.from(el("modeMenu").querySelectorAll(".panelButton"));
   const modeButton=name=>Array.from(el("modeMenu").children)
-    .find(row=>row.querySelector("img")?.getAttribute("src")==="assets/"+name+"-dark.png")?.querySelector("button");
+    .find(row=>row.querySelector("img")?.getAttribute("src")==="assets/"+name+"-dark.png")?.querySelector(".panelButton");
   await click(style);
   result.open=style.getAttribute("aria-expanded");
   const item=Array.from(el("styleMenu").children).find(i=>i.getAttribute("data-style-id")==="built-in/digital-artwork-xl.json");
   if (!item) throw Error("原版风格未出现在宿主列表中");
-  await click(item.querySelector("button") || item);
+  await click(item.querySelector(".panelButton") || item);
   result.selected=style.getAttribute("data-selected-style");
   await click(el("generateStrengthDown"));
   result.strength=Number(el("strengthNumber").value);
@@ -240,7 +251,7 @@ try {
     const expanded=()=>more().getAttribute("aria-expanded");
     if(expanded()!=="false" || box.querySelector(".controlAdvanced"))throw Error("高级设置应默认收拢");
     await click(more());
-    const from=Array.from(box.querySelectorAll("button")).find(b=>b.title==="Generate segmentation control layer from current regions");
+    const from=Array.from(box.querySelectorAll(".panelButton")).find(b=>b.title==="Generate segmentation control layer from current regions");
     if(!from || from.disabled || menus()[2].value!==String(doc.activeLayers[0].id))throw Error("区域分割控制层的按钮或作用范围不符");
     const rect=node=>{const r=node.getBoundingClientRect();return [r.x,r.y,r.width,r.height].map(Math.round);};
     result.regionUI={prompt:el("regionalPositive").value,mode:menus()[0].value,scope:menus()[2].value,
@@ -332,6 +343,12 @@ try {
   }
   if(historyScene){
     const history=el("history"),fixture=config.historyFixture;
+    const icons=[el("generateIcon"),el("queueIcon")],writes=[0,0];
+    const originals=icons.map(icon=>icon.setAttribute);
+    icons.forEach((icon,i)=>{icon.setAttribute=function(name,value){
+      if(name==="src" && this.getAttribute(name)===value)writes[i]++;
+      return originals[i].call(this,name,value);
+    };});
     const active=doc.activeLayers[0].id;
     const canvasLayer=()=>Array.from(doc.layers).find(l=>l.name.startsWith("[预览]"));
     const waitForPreview=async expected=>{
@@ -343,9 +360,17 @@ try {
     };
     el("positive").value=fixture.metadata.prompt;el("negative").value=fixture.metadata.negative_prompt;
     for(let i=0;i<2;i++){
+      if(i===1)history.scrollTop=0;
       await click(action);
       for(let n=0;n<40 && history.querySelectorAll(".historyThumb").length<=i;n++)await sleep(100);
     }
+    await sleep(100);
+    if(Math.abs(Math.max(0,history.scrollHeight-history.clientHeight)-history.scrollTop)>2)
+      throw Error("结果返回后历史没有滚到末尾："+[history.scrollHeight,history.clientHeight,history.scrollTop]);
+    result.historyFollowsResult=true;
+    icons.forEach((icon,i)=>{icon.setAttribute=originals[i];});
+    if(writes.some(Boolean))throw Error("生成期间重复写入未变化的图标："+writes);
+    result.duplicateIconWrites=writes;
     await waitForPreview(true);
     await sleep(150);
     if(doc.activeLayers[0].id!==active || !canvasLayer().allLocked)
@@ -374,7 +399,7 @@ try {
     const origin=history.getBoundingClientRect();
     result.historyGeometry=Array.from(history.querySelectorAll(".historyHeader,.historyThumb"),node=>{
       const r=node.getBoundingClientRect();
-      return [r.left-origin.left,r.top-origin.top,r.width,r.height].map(Math.round);
+      return [r.left-origin.left,r.top-origin.top+history.scrollTop,r.width,r.height].map(Math.round);
     });
     result.header=history.querySelector(".historyHeader")?.textContent;
     if(result.thumbnails!==2 || result.header!==fixture.header)throw Error("历史记录不符："+status.textContent);
@@ -383,12 +408,13 @@ try {
     const selected=history.querySelector(".historySelected");
     if(!selected)throw Error("宿主未标记选中项："+JSON.stringify({status:status.textContent,
       buttons:Array.from(history.querySelectorAll(".historyHit"),b=>b.getAttribute("aria-pressed")),
-      layers:Array.from(doc.layers,l=>[l.name,l.allLocked]),result:el("result").style.display,
-      preview:el("preview").style.display}));
+      layers:Array.from(doc.layers,l=>[l.name,l.allLocked]),result:el("result").style.display}));
+    if(hasBottomPreview())
+      throw Error("生成历史下方仍有额外的预览区域");
     const context=selected.querySelector(".historyContext");
     if(!context)throw Error("缩略图缺少菜单按钮："+selected.style.width+" / "+status.textContent);
     await click(context.children[0]);
-    result.historyActions=Array.from(menu.querySelectorAll("button"),b=>[b.textContent,!b.disabled]);
+    result.historyActions=Array.from(menu.querySelectorAll(".panelButton"),b=>[b.textContent,!b.disabled]);
     if(JSON.stringify(result.historyActions)!==JSON.stringify(fixture.actions))throw Error("历史菜单不符："+JSON.stringify(result.historyActions));
     await click(menu.querySelector('[data-history-command="seed"]'));
     if(!el("fixedSeed").checked || Number(el("seed").value)!==43)throw Error("复制种子未恢复 43");
@@ -476,6 +502,29 @@ try {
         await click(el("connect"));
         if(bridgeLaunches!==1 || !el("connection").textContent.startsWith("已连接") || el("serverUrl").disabled)throw Error("在线重连不应再启动中转服务");
         result.bridgeStart={launches:bridgeLaunches,automaticConnect:true};
+        const until = async (check, message) => {
+          for(let i=0;i<60;i++){
+            if(check())return;
+            await sleep(100);
+          }
+          throw Error(message+"："+el("bridgeControlError").textContent);
+        };
+        if(el("bridgeStatus").textContent!=="运行中" || el("bridgeStop").disabled || el("bridgeRestart").disabled)
+          throw Error("连接页未显示运行中的 Bridge 控件");
+        await click(el("bridgeStop"));
+        await until(()=>!el("bridgeStart").disabled && el("bridgeStatus").textContent==="未运行","Bridge 未停止");
+        const connectCount=()=>result.requests.filter(r=>r.endsWith("/connect")).length;
+        const earlierConnects=connectCount();
+        await click(el("bridgeStart"));
+        await until(()=>!el("bridgeRestart").disabled && el("bridgeStatus").textContent==="运行中","Bridge 未独立启动");
+        if(bridgeLaunches!==2 || connectCount()!==earlierConnects ||
+           el("connection").textContent.startsWith("已连接"))throw Error("独立启动不应连接 ComfyUI");
+        await click(el("connect"));
+        await until(()=>!el("bridgeRestart").disabled && el("connection").textContent.startsWith("已连接"),"连接 ComfyUI 失败");
+        await click(el("bridgeRestart"));
+        await until(()=>!el("bridgeRestart").disabled && el("connection").textContent.startsWith("已连接"),"重启后未恢复连接");
+        if(bridgeLaunches!==3 || bridgeStops!==2)throw Error("Bridge 启停按钮调用次数不符");
+        result.bridgeManagement={starts:bridgeLaunches,stops:bridgeStops,restartReconnected:true};
       }else if(config.scene==="style-settings"){
         await click(el("editStyles"));
         for(let i=0;i<40 && !el("styleEditor").querySelector("select");i++)await sleep(100);
@@ -546,7 +595,7 @@ try {
           open.rows.some(row=>row.h!==26))
         throw Error("风格菜单尺寸或与提示词的位置不符："+JSON.stringify(open));
       const choice=menu.querySelector("[data-style-id=\x27built-in/digital-artwork-xl.json\x27]");
-      await click(choice.querySelector("button") || choice);
+      await click(choice.querySelector(".panelButton") || choice);
       if(menu.style.display!=="none" || prompt.value!=="雨后小路" || rect(prompt).h!==height)
         throw Error("关闭风格后未保留提示词和高度："+JSON.stringify({display:menu.style.display,text:prompt.value,height,after:rect(prompt).h}));
       await click(style);
@@ -595,7 +644,7 @@ try {
         const rows=Array.from(el("modeMenu").children);
         result.modeRows=rows.map(row=>{
           const box=row.getBoundingClientRect(), icon=row.querySelector("img").getBoundingClientRect();
-          return {label:row.querySelector("button").getAttribute("aria-label"),height:box.height,
+          return {label:row.querySelector(".panelButton").getAttribute("aria-label"),height:box.height,
             icon:[icon.width,icon.height],offset:icon.left-box.left};
         });
         if(result.modeRows.length!==8 || result.modeRows.some(r=>r.height!==26 || r.icon.join()!=="16,16" || r.offset>14))
@@ -645,9 +694,18 @@ try {
     "interface-settings":"interfaceSettings", "performance-settings":"performanceSettings", "plugin-settings":"pluginSettings", styles:"styleMenu", "styles-narrow":"styleMenu", modes:"modeMenu",queue:"queueOptions",
     history:"history", "history-menu":"historyMenu"};
   if(views[config.scene])controls.push(views[config.scene]);
-  if(result.settingsWindow)controls.splice(0,controls.length,"settingsNav","settingsFooter",views[config.scene]);
+  if(result.settingsWindow)controls.splice(0,controls.length,"settingsLayout","settingsNav","settingsFooter",views[config.scene]);
+  if(config.scene==="connection")controls.push("bridgeStatus","bridgeStart","bridgeStop","bridgeRestart");
+  if(config.scene==="interface-settings"){
+    if(el("lang").disabled || el("showNegative").disabled)throw Error("界面设置应该可用");
+    controls.push("languageLabel","lang","negativeLabel","showNegative");
+  }
+  if(config.scene==="diffusion-settings"){
+    if(el("source").disabled)throw Error("图像来源下拉应该可用");
+    controls.push("sourceLabel","source");
+  }
   if(config.scene==="live")controls.splice(0,controls.length,"workspace","livePlay","liveStrength","positive");
-  if(config.scene==="upscale")controls.splice(0,controls.length,"workspace","upscaler","upscaleOptions","generate");
+  if(config.scene==="upscale")controls.splice(0,controls.length,"workspace","upscaler","upscaleOptions","generate","progress");
   for (const id of controls) {
     const r=el(id).getBoundingClientRect();
     if (!(r.width>0 && r.height>0)) throw Error("控件不可见："+id);
@@ -751,11 +809,19 @@ try {
       const host=document.createElement("div");
       host.className="panelHost";
       host.style.width="301px";host.style.height="349px";host.style.flexShrink="0";
-      dialog.insertBefore(host,viewport);host.appendChild(viewport);
+      const layout=el("panelLayout");
+      dialog.insertBefore(host,layout);host.appendChild(layout);
       simulateOffline=true;
       await click(el("connect"));
       const error=el("connectionError");
-      if(!error.textContent.includes("服务暂不可用") || el("connectionNotice").style.display!=="flex")throw Error("面板未显示连接失败");
+      const reconnect=el("mainConnect");
+      const notice=el("connectionNotice");
+      for(let n=0;n<30 && (!error.textContent || reconnect.disabled);n++)await sleep(100);
+      const offline={error:error.textContent,display:notice.style.display,text:el("connectionNoticeText").textContent,
+        button:reconnect.textContent,disabled:reconnect.disabled};
+      if(!offline.error.includes("服务暂不可用") || offline.display!=="flex" ||
+         offline.text!=="暂未连接" || offline.button!=="连接" || offline.disabled)
+        throw Error("主面板的连接提示或按钮不符："+JSON.stringify(offline));
       el("positiveField").style.minHeight="280px";
       el("positive").style.height="280px";
       await sleep(100);
@@ -776,8 +842,11 @@ try {
         throw Error("滚动后强度或生成仍被遮住："+JSON.stringify(result.compactScroll));
       await shot("compact-after");
       simulateOffline=false;
-      await click(el("connect"));
-      if(error.textContent || el("connectionNotice").style.display!=="none")throw Error("重连后仍显示旧错误");
+      await click(reconnect);
+      for(let n=0;n<30 && (notice.style.display!=="none" || reconnect.disabled);n++)await sleep(100);
+      if(error.textContent || notice.style.display!=="none" || !el("connection").textContent.startsWith("已连接"))
+        throw Error("点击主面板连接后未恢复在线状态");
+      result.mainConnect={offlineText:offline.text,button:offline.button,connected:true};
     }
     dialog.close();await opened;opened=undefined;
     const folder=await require("uxp").storage.localFileSystem.getEntryWithUrl(config.testFolder);
@@ -834,6 +903,18 @@ try {
     result.reopenedGeneration=restored;
   }
   if(config.scene==="history"){
+    const history=el("history"),controlsViewport=el("panelScroll");
+    const spacer=document.createElement("div");
+    spacer.style.flex="0 0 100%";spacer.style.height="1000px";
+    const controlsTop=controlsViewport.scrollTop;
+    const previousTop=history.scrollTop;
+    history.appendChild(spacer);await sleep(100);
+    history.scrollTop=history.scrollHeight-history.clientHeight;
+    await sleep(100);
+    if(history.scrollTop<50 || Math.abs(history.scrollHeight-history.clientHeight-history.scrollTop)>2 || controlsViewport.scrollTop!==controlsTop)
+      throw Error("历史滚动区没有独立滚动："+JSON.stringify([history.scrollHeight,history.clientHeight,history.scrollTop]));
+    spacer.remove();history.scrollTop=previousTop;
+    result.historyScrolling={independent:true};
     dialog.close();await opened;opened=undefined;
     const folder=await require("uxp").storage.localFileSystem.getEntryWithUrl(config.testFolder);
     const testFile=await folder.createFile("历史导出.psd",{overwrite:false});
@@ -861,6 +942,30 @@ try {
     const thumbs=el("history").querySelectorAll(".historyThumb");
     if(doc.id===original || thumbs.length!==2 || el("history").querySelector(".historySelected"))throw Error("重新打开后未恢复两项历史："+status.textContent);
     if(Array.from(doc.layers).some(l=>l.name.startsWith("[预览]")))throw Error("重开 PSD 后仍有临时预览图层");
+    await click(el("workspace"));await click(el("chooseUpscale"));
+    if(el("workspace").value!=="upscale")throw Error("没有切换到放大工作区");
+    simulateOffline=true;
+    await click(el("connect"));
+    await click(thumbs[1].children[0]);
+    const previewLayer=()=>Array.from(doc.layers).find(l=>l.name.startsWith("[预览]"));
+    if(!status.textContent.includes("再预览文档中的生成历史") || previewLayer())
+      throw Error("重开 PSD 后离线预览缺少连接提示："+status.textContent);
+    simulateOffline=false;
+    await click(el("mainConnect"));
+    for(let n=0;n<60 && !previewLayer()?.allLocked;n++)await sleep(100);
+    if(!previewLayer()?.allLocked || hasBottomPreview())
+      throw Error("重连后放大工作区未恢复画布预览，或显示了额外的预览区域："+status.textContent);
+    const adapter=bundled("./host.js"), {frame}=await adapter.frameBounds(ps);
+    const {pixels}=await adapter.readHostPixels(ps,frame,{left:0,top:0,right:512,bottom:512},previewLayer().id);
+    const at=4*(256*512+256);
+    const center=Array.from(pixels.slice(at,at+3));
+    result.reopenedPreview={workspace:"upscale",afterReconnect:true,center};
+    await sleep(350);
+    await click(thumbs[1].children[0]);
+    for(let n=0;n<40 && previewLayer();n++)await sleep(100);
+    if(previewLayer() || el("history").querySelector(".historySelected"))throw Error("重开后再次点击不能关闭画布预览");
+    result.reopenedPreview.toggleOff=true;
+    await sleep(350);
     await click(thumbs[1].children[0]);
     const layers=Array.from(doc.layers).filter(l=>!l.name.startsWith("[预览]")).length;
     const chosen=el("history").querySelector(".historySelected");
@@ -869,7 +974,6 @@ try {
     for(let n=0;n<80 && (!doc.layers.length || doc.layers.length===layers || !(await savedSlots())[1]?.rows[0]?.used);n++)await sleep(100);
     const stored=await savedSlots(), applied=doc.activeLayers[0];
     if(doc.layers.length!==layers+1 || !stored[1]?.rows[0]?.used)throw Error("重开 PSD 后历史应用失败："+status.textContent);
-    const adapter=bundled("./host.js"), {frame}=await adapter.frameBounds(ps);
     const raw=await adapter.readHostPixels(ps,frame,{left:0,top:0,right:512,bottom:512},applied.id);
     {const {pixels:data,components:channels}=raw;
       if(data.length!==512*512*4 || channels!==4)throw Error("恢复图层的尺寸或透明通道不正确");

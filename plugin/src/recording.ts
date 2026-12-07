@@ -8,12 +8,52 @@ export type Recording = {
 };
 type Timecode = {hours?:number; minutes?:number; seconds?:number; frame?:number};
 const property = (key:string) => ({_obj:"get",_target:[{_property:key},{_ref:"timeline"}]});
+const animation = {_ref:"animationClass",_enum:"ordinal",_value:"targetEnum"};
+const frameTarget = {_ref:"animationFrameClass",_enum:"ordinal",_value:"targetEnum"};
+const animationProperty = (key:string, target=animation) => ({_obj:"get",_target:[{_property:key},target]});
+const selectFrame = (index:number) => ({_obj:"select",_target:[{_ref:"animationFrameClass",_index:index+1}]});
+
+async function checkedActions(host:PngHost, commands:Record<string,unknown>[]) {
+  const result = await host.action.batchPlay(commands,{});
+  const error = result.find(r=>r._obj==="error");
+  if (error || result.length!==commands.length) throw new Error(String(error?.message || "Photoshop 时间轴操作失败"));
+  return result;
+}
+
+export async function frameAnimation(host:PngHost) {
+  const [video,enabled] = await host.action.batchPlay([property("enabled"),animationProperty("enabled")],{});
+  if (video?.enabled===true || enabled?.enabled!==true) return undefined;
+  const [frames,position,loop] = await host.action.batchPlay(
+    ["frameCount","currentFrame","animationLoopCount"].map(key=>animationProperty(key)),{});
+  const count = frames?.frameCount;
+  if (typeof count!=="number" || !Number.isSafeInteger(count) || count<1) return undefined;
+  const current = position?.currentFrame, loopCount=loop?.animationLoopCount;
+  if (typeof current!=="number" || !Number.isSafeInteger(current) || current<0 || current>=count ||
+      typeof loopCount!=="number" || !Number.isSafeInteger(loopCount) || loopCount<0)
+    throw new Error("无法读取 Photoshop 帧动画的位置或循环次数");
+  return {count,current,loopCount};
+}
+
+export async function frameDelay(host:PngHost) {
+  const [result] = await checkedActions(host,[animationProperty("animationFrameDelay",frameTarget)]);
+  const delay = result?.animationFrameDelay;
+  if (typeof delay!=="number" || !Number.isFinite(delay) || delay<0) throw new Error("无法读取当前帧的停留时间");
+  return delay;
+}
+
+export async function seekFrameAnimation(host:PngHost, documentId:number, from:number, to:number) {
+  if (from===to) return;
+  await host.core.executeAsModal(async()=>{
+    if (host.app.activeDocument.id!==documentId || (await frameAnimation(host))?.current!==from)
+      throw new Error("动画文档或播放位置已改变");
+    await checkedActions(host,[selectFrame(to)]);
+  },{commandName:"切换动画帧"});
+}
+
 export async function timeline(host:PngHost) {
   const [enabled]=await host.action.batchPlay([property("enabled")],{});
   if (enabled?.enabled!==true) {
-    const [frame]=await host.action.batchPlay([{_obj:"get",_target:[
-      {_ref:"animationFrameClass",_enum:"ordinal",_value:"targetEnum"}]}],{});
-    if (frame && frame._obj!=="error") throw new Error("请将现有帧动画转换为视频时间轴");
+    if (await frameAnimation(host)) throw new Error("请将现有帧动画转换为视频时间轴");
     return {first:0,last:0,current:0,fps:0};
   }
   const [rate,count,at,start,end]=await host.action.batchPlay(
@@ -48,15 +88,50 @@ export async function importRecording(host:PngHost, take:Recording) {
 
 export type TimelineFrame={file:Entry; index:number; duration?:number};
 type Destination={document:number; path?:string; width:number; height:number};
+type AnimationFrame={file:Entry; delay:number};
+
+export async function importFrameAnimation(host:PngHost, size:{width:number;height:number}, name:string,
+    frames:AnimationFrame[], loopCount:number) {
+  if (!frames.length) throw new Error("没有可导入的帧");
+  return host.core.executeAsModal(async context=>{
+    const created = await host.app.createDocument({width:size.width,height:size.height,name,fill:host.constants.DocumentFill.TRANSPARENT});
+    try {
+      const doc = host.app.activeDocument;
+      if (doc.id!==created.id) throw new Error("无法打开生成的动画文档");
+      const initial = doc.activeLayers[0];
+      const importLayer = pngLayerImporter(host,doc);
+      const layers:Layer[] = [];
+      for (const {file} of frames) {
+        if (context.isCancelled) throw new Error("已取消导入动画帧");
+        const layer = await importLayer(file);
+        layer.name = "帧 " + (layers.length+1);
+        layer.visible = !layers.length;
+        layers.push(layer);
+      }
+      if (initial) await initial.delete();
+      await checkedActions(host,[{_obj:"makeFrameAnimation"}]);
+      for (const [index,{delay}] of frames.entries()) {
+        if (context.isCancelled) throw new Error("已取消导入动画帧");
+        if (index) {
+          await checkedActions(host,[{_obj:"duplicate",_target:[frameTarget]}]);
+          layers[index-1]!.visible = false;
+          layers[index]!.visible = true;
+        }
+        await checkedActions(host,[{_obj:"set",_target:[frameTarget],to:{_obj:"animationFrameClass",animationFrameDelay:delay}}]);
+      }
+      await checkedActions(host,[{_obj:"set",_target:[animation],to:{_obj:"animationClass",animationLoopCount:loopCount}},
+        selectFrame(0)]);
+    } catch (error) {
+      await created.closeWithoutSaving();
+      throw error;
+    }
+  },{commandName:name});
+}
+
 export async function importTimelineFrames(host:PngHost,take:Destination,name:string,files:TimelineFrame[],
     single?:{target:Layer;frame:number}, expectedFps?:number) {
   if (!files.length) throw new Error("没有可导入的帧");
-  const action = async (commands:Record<string,unknown>[]) => {
-    const result = await host.action.batchPlay(commands, {});
-    const error = result.find(r=>r._obj==="error");
-    if (error || result.length!==commands.length) throw new Error(String(error?.message || "Photoshop 时间轴操作失败"));
-    return result;
-  };
+  const action = (commands:Record<string,unknown>[])=>checkedActions(host,commands);
   return host.core.executeAsModal(async context=>{
     const doc = host.app.activeDocument;
     if (doc.id!==take.document || (take.path!==undefined && doc.path!==take.path) || doc.width!==take.width || doc.height!==take.height)
@@ -81,9 +156,7 @@ export async function importTimelineFrames(host:PngHost,take:Destination,name:st
       // Without a timeline the property query returns an unavailable-command descriptor.
       const [state] = await host.action.batchPlay([property("enabled")],{});
       if (state?.enabled!==true) {
-        const [frame] = await host.action.batchPlay([{_obj:"get",_target:[
-          {_ref:"animationFrameClass",_enum:"ordinal",_value:"targetEnum"}]}],{});
-        if (frame && frame._obj!=="error") throw new Error("请将现有帧动画转换为视频时间轴后重试，录制帧已保留");
+      if (await frameAnimation(host)) throw new Error("请将现有帧动画转换为视频时间轴后重试，录制帧已保留");
         await action([{_obj:"makeTimeline"}]);
       }
       const [rate] = await action([property("frameRate")]);

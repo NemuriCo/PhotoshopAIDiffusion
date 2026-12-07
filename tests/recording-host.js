@@ -57,12 +57,126 @@ try {
   if (!animationGroup.layers.find(l=>l.name==="单帧测试") || sample({x:4,y:4}).join()!=="255,0,0")
     throw Error("Single frame was not inserted at time 4");
   result.singleFrame=true;
+  if (modules["animation.js"]) {
+    const fields=document.createElement("div");
+    fields.innerHTML='<input id="workspace" value="animation"><input id="animationBatch" type="radio"><input id="animationSingle" type="radio">'
+      +'<label id="batchModeLabel"><span id="batchCaption"></span></label><label id="frameModeLabel"><span id="singleCaption"></span></label>'
+      +'<select id="animationQuality"><option id="fastOption" value="fast"></option><option id="qualityOption" value="quality"></option></select>'
+      +'<button id="generate"></button><span id="generateLabel"></span><select id="animationTarget"></select><div id="animationDisplay"><img id="animationImage"></div>';
+    document.body.appendChild(fields);
+    try {
+      const errors=[], find=id=>document.getElementById(id);
+      const {AnimationWorkspace}=modules["animation.js"];
+      let uploaded=false, plan;
+      const workspace=new AnimationWorkspace(ps,async(route,method,body)=>{
+        if(route!=="/animation/keyframes" || method!=="POST" || typeof body==="string" || uploaded)
+          throw Error("时间轴快照没有通过二进制请求提交");
+        uploaded=true;
+        const request=await folder.createFile("animation-request.bin",{overwrite:false});
+        await request.write(body,{format:require("uxp").storage.formats.binary});
+        await (await folder.createFile("animation-request.ready",{overwrite:false})).write("1");
+        for(let i=0;i<120 && !plan;i++){
+          const response=(await folder.getEntries()).find(entry=>entry.name==="animation-plan.json");
+          if(response)plan=JSON.parse(await response.read());
+          else await new Promise(resolve=>setTimeout(resolve,100));
+        }
+        if(!plan)throw Error("未收到实际 Photoshop 快照的关键帧解析结果");
+        return {json:async()=>plan};
+      },zh=>zh,()=>{},error=>errors.push(error),()=>"");
+      workspace.refresh(doc.id,"directory",async()=>null);
+      find("frameModeLabel").dispatchEvent(new Event("click"));
+      workspace.refresh(doc.id,"directory",async()=>null);
+      find("animationTarget").value=String(animationGroup.id);
+      find("animationTarget").dispatchEvent(new Event("change"));
+      const png=await frames[1].file.read({format:require("uxp").storage.formats.binary});
+      const output=modules["png-host.js"].chooseAnimationFolder;
+      const transport={limit:128*1024**2,shared:async()=>{throw Error("验收不应再次请求项目交换目录");}};
+      const collect=async()=>({submit:async()=>({download:Promise.resolve(png),saved:async()=>{},cancel:async()=>{}})});
+      await workspace.generate(output,false,true,42,[],"输出目录测试",collect,transport);
+      const imported=()=>animationGroup.layers.some(layer=>layer.name.endsWith("输出目录测试"));
+      for(let i=0;i<70 && !imported() && !errors.length;i++)await new Promise(resolve=>setTimeout(resolve,100));
+      if(!imported() || uploaded || sample({x:4,y:4}).join()!=="0,0,255")throw Error("从自选目录导入动画单帧失败："+errors.join("\n"));
+      result.animationOutput={separateFolder:true,onTimeline:true};
+
+      const [selected]=await ps.action.batchPlay([{_obj:"select",_target:[{_ref:"layer",_id:animationGroup.id}],makeVisible:false}],{});
+      if(selected._obj==="error")throw Error(selected.message);
+      find("batchModeLabel").dispatchEvent(new Event("click"));
+      workspace.refresh(doc.id,"batch",async()=>null);
+      const captures=[];
+      await workspace.generate(output,true,false,42,[],"自选目录关键帧",async(request,directory)=>{
+        if(request.source?.id!==animationGroup.id || !directory.nativePath.startsWith(folder.nativePath))
+          throw Error("完整动画的源图层或帧输出目录不符");
+        captures.push((await recording.timeline(ps)).current);
+        return collect();
+      },transport);
+      const batch=()=>doc.layers.find(layer=>layer.kind==="group" && layer.name.endsWith("自选目录关键帧"));
+      for(let i=0;i<100 && !batch() && !errors.length;i++)await new Promise(resolve=>setTimeout(resolve,100));
+      if(!uploaded || !batch() || batch().layers.length!==plan.frames.length || captures.join()!==plan.frames.join())
+        throw Error("完整动画未从自选目录读取关键帧并写回时间轴："+errors.join("\n"));
+      result.animationOutput.keyframes=captures;
+      if((await folder.getEntries()).some(entry=>/^timeline-.*\.psd$/.test(entry.name)))throw Error("时间轴临时快照没有清理");
+      const gif = await ps.app.open(await folder.getEntry("animation-source.gif"));
+      let generatedGif;
+      try {
+        const beforeGif = await recording.frameAnimation(ps);
+        if(beforeGif?.count!==config.gif.colors.length || beforeGif.loopCount!==config.gif.plays)
+          throw Error("Photoshop 未打开完整的 GIF 帧动画 · "+JSON.stringify(beforeGif));
+        await recording.seekFrameAnimation(ps,gif.id,beforeGif.current,4);
+        const gifErrors=[], submissions=[];
+        let gifImported=false;
+        const gifWorkspace=new AnimationWorkspace(ps,async()=>{throw Error("GIF 无需 PSD 快照");},
+          zh=>zh,()=>{gifImported=true;},error=>gifErrors.push(error),()=>"");
+        gifWorkspace.refresh(gif.id,"gif",async()=>null);
+        const sampleGif=async()=>{
+          const {frame}=await modules["host.js"].frameBounds(ps,true);
+          const data=await modules["host.js"].capture(ps,true,false,async()=>frame.area,true);
+          return Array.from(data.pixels.slice(0,3));
+        };
+        await gifWorkspace.generate(output,true,false,42,[],"GIF 帧动画测试",async request=>{
+          const {current}=await recording.frameAnimation(ps);
+          if(request.source || current!==submissions.length || (await sampleGif()).join()!==config.gif.colors[current].join())
+            throw Error("GIF 源帧顺序或合成像素不符 · "+current);
+          let resolve;
+          const download=new Promise(ok=>{resolve=ok;});
+          submissions.push(resolve);
+          return {submit:async()=>({download,saved:async()=>{},cancel:async()=>{}})};
+        },transport);
+        if(submissions.length!==config.gif.colors.length || (await recording.frameAnimation(ps)).current!==4)
+          throw Error("没有处理全部 GIF 帧或没有恢复源文档播放位置");
+        for(let i=submissions.length-1;i>=0;i--)
+          submissions[i](await (await folder.getEntry("expected-"+i+".png")).read({format:require("uxp").storage.formats.binary}));
+        for(let i=0;i<200 && !gifErrors.length;i++){
+          const active=ps.app.activeDocument;
+          if(gifImported && active.id!==gif.id && active.name==="生成的帧动画" &&
+              (await recording.frameAnimation(ps))?.count===submissions.length){
+            generatedGif=active;break;
+          }
+          await new Promise(resolve=>setTimeout(resolve,100));
+        }
+        if(gifErrors.length || !generatedGif)throw Error("生成的 GIF 时间轴导入失败 · "+gifErrors.join("\n"));
+        const outcome=await recording.frameAnimation(ps), delays=[];
+        if(outcome.loopCount!==beforeGif.loopCount || outcome.current!==0)
+          throw Error("生成的 GIF 循环或起始帧不符 · "+JSON.stringify(outcome));
+        for(let i=0;i<outcome.count;i++){
+          await recording.seekFrameAnimation(ps,generatedGif.id,Math.max(0,i-1),i);
+          delays.push(Math.round(await recording.frameDelay(ps)*1000));
+          if((await sampleGif()).join()!==config.gif.result[i].join())
+            throw Error("生成帧顺序或图层可见性不符 · "+i);
+        }
+        if(delays.join()!==config.gif.durations.join())throw Error("GIF 每帧时长不符 · "+delays.join());
+        result.gif={frames:outcome.count,loop:outcome.loopCount,delaysMs:delays,sourceFrameRestored:true,verifiedPixels:true};
+      } finally {
+        if(generatedGif)await generatedGif.closeWithoutSaving();
+        await gif.closeWithoutSaving();
+      }
+    } finally { fields.remove(); }
+  }
   doc.activeHistoryState=before;
   if (doc.layers.length!==1 || doc.layers[0].kind==="group") throw Error("Undo did not restore the source layers");
   result.undo=true;
   const frameFile=await (await folder.getEntry(config.frames[0].folder)).getEntry(config.frames[0].file);
   const bytes=await frameFile.read({format:require("uxp").storage.formats.binary});
-  const target={id:doc.id,docWidth:8,docHeight:8};
+  const {frame:target}=await modules["host.js"].frameBounds(ps,true);
   const layerId=await modules["png-host.js"].applyPng(ps,target,bytes,"录制帧回写",folder);
   const layer=doc.layers.find(l=>l.id===layerId);
   result.png={name:layer.name,center:sample({x:4,y:4}),border:sample({x:0,y:0})};

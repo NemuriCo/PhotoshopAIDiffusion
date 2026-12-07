@@ -1,5 +1,6 @@
 """Build tiny timeline metadata sections without starting Photoshop or a diffusion model."""
 from io import BytesIO
+import json
 from pathlib import Path
 from struct import pack
 from tempfile import TemporaryDirectory
@@ -10,9 +11,12 @@ from psd_tools.psd.descriptor import Bool, Descriptor, DescriptorBlock, Integer,
 from psd_tools.psd.header import FileHeader
 from psd_tools.psd.layer_and_mask import LayerRecord, LayerRecords
 from psd_tools.psd.tagged_blocks import MetadataSetting
+from aiohttp.test_utils import TestClient, TestServer
+from PyQt5.QtCore import QCoreApplication
 
 from bridge.animation import keyframes
-from bridge.server import unpack
+from bridge.engine import Engine
+from bridge.server import application, unpack
 from test_bridge import packet
 
 
@@ -67,3 +71,31 @@ class AnimationTests(unittest.TestCase):
                       {"animation_quality":"quality","batches":2},{"animation_quality":"fast","mask":[0,0,1,1]}]:
             with self.assertRaises(ValueError):
                 unpack(packet(meta|extra))
+
+
+class AnimationUploadTests(unittest.IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.qt = QCoreApplication.instance() or QCoreApplication([])
+
+    async def test_uploaded_snapshot_is_scanned_without_a_shared_source_path(self):
+        records = LayerRecords([timed_layer(5,2,4,keys=(0,2))])
+        body = BytesIO()
+        body.write(pack(">h", len(records)))
+        records.write(body)
+        section = pack(">I", len(body.getvalue())) + body.getvalue()
+        snapshot = BytesIO()
+        FileHeader(depth=8).write(snapshot)
+        snapshot.write(bytes(8) + pack(">I", len(section)) + section)
+        query = json.dumps(dict(layers=[5], start=0, end=6, fps=30)).encode()
+        with TemporaryDirectory(dir=Path(__file__).resolve().parents[1] / ".runtime") as name:
+            exchange = Path(name)
+            async with TestClient(TestServer(application(Engine("http://127.0.0.1:8188"), exchange)),
+                                  headers={"X-Photoshop-AI": "1"}) as client:
+                path = "/animation/keyframes"
+                async with client.post(path, data=pack(">I", len(query)) + query + snapshot.getvalue()) as response:
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(await response.json(), {"animated":True,"frames":[2,4]})
+                async with client.post(path, data=pack(">I", len(query)) + query + b"truncated") as response:
+                    self.assertEqual(response.status, 400)
+                self.assertEqual(list(exchange.iterdir()), [])

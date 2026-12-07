@@ -44,18 +44,25 @@ def layer_records(stream):
 
 
 def keyframes(exchange, query):
-    if not isinstance(query,dict):
-        raise ValueError("时间轴请求无效")
-    name, layers = query.get("snapshot"), query.get("layers")
-    first, last, fps = (query.get(k) for k in ("start","end","fps"))
-    if (not isinstance(name,str) or not re.fullmatch(r"timeline-[0-9a-f]{32}\.ps[db]",name)
-            or not isinstance(layers,list) or not layers or any(type(i) is not int or i <= 0 for i in layers)
-            or type(first) is not int or type(last) is not int or not 0 <= first <= last
-            or type(fps) not in (float,int) or not math.isfinite(fps) or fps <= 0):
-        raise ValueError("时间轴快照、图层或播放范围无效")
+    name = query.get("snapshot") if isinstance(query, dict) else None
+    if not isinstance(name, str) or not re.fullmatch(r"timeline-[0-9a-f]{32}\.ps[db]", name):
+        raise ValueError("时间轴快照文件名无效")
     path = exchange / name
     if path.resolve() != path or not path.is_file():
         raise ValueError("找不到项目交换目录中的时间轴快照")
+    with path.open("rb") as stream:
+        return scan_keyframes(stream, query)
+
+
+def scan_keyframes(stream, query):
+    if not isinstance(query, dict):
+        raise ValueError("时间轴请求无效")
+    layers = query.get("layers")
+    first, last, fps = (query.get(k) for k in ("start","end","fps"))
+    if (not isinstance(layers,list) or not layers or any(type(i) is not int or i <= 0 for i in layers)
+            or type(first) is not int or type(last) is not int or not 0 <= first <= last
+            or type(fps) not in (float,int) or not math.isfinite(fps) or fps <= 0):
+        raise ValueError("时间轴图层或播放范围无效")
     rate = Fraction(str(fps))
 
     def time(value):
@@ -63,31 +70,30 @@ def keyframes(exchange, query):
 
     wanted, found, keys, exposures = set(layers), set(), set(), set()
     active_scope = None
-    with path.open("rb") as stream:
-        for layer in layer_records(stream):
-            identifier = layer.tagged_blocks.get_data(Tag.LAYER_ID)
-            if identifier not in wanted:
+    for layer in layer_records(stream):
+        identifier = layer.tagged_blocks.get_data(Tag.LAYER_ID)
+        if identifier not in wanted:
+            continue
+        found.add(identifier)
+        for meta in layer.tagged_blocks.get_data(Tag.METADATA_SETTING, []):
+            if meta.key != b"tmln":
                 continue
-            found.add(identifier)
-            for meta in layer.tagged_blocks.get_data(Tag.METADATA_SETTING, []):
-                if meta.key != b"tmln":
+            scope = meta.data[b"timeScope"]
+            offset = time(scope[b"Strt"])
+            begin = round((offset + time(scope[b"inTime"])) * rate)
+            end = round((offset + time(scope[b"outTime"])) * rate)
+            if identifier == layers[0]:
+                active_scope = (begin,end)
+            elif begin < end:
+                exposures.add((begin,end))
+            for track in meta.data.get(b"trackList", []):
+                if not track.get(b"enab",True):
                     continue
-                scope = meta.data[b"timeScope"]
-                offset = time(scope[b"Strt"])
-                begin = round((offset + time(scope[b"inTime"])) * rate)
-                end = round((offset + time(scope[b"outTime"])) * rate)
-                if identifier == layers[0]:
-                    active_scope = (begin,end)
-                elif begin < end:
-                    exposures.add((begin,end))
-                for track in meta.data.get(b"trackList", []):
-                    if not track.get(b"enab",True):
-                        continue
-                    for group in (track,track.get(b"effectParams",{})):
-                        for key in group.get(b"keyList",[]):
-                            frame = round((offset + time(key[b"time"])) * rate)
-                            if begin <= frame < end:
-                                keys.add(frame)
+                for group in (track,track.get(b"effectParams",{})):
+                    for key in group.get(b"keyList",[]):
+                        frame = round((offset + time(key[b"time"])) * rate)
+                        if begin <= frame < end:
+                            keys.add(frame)
     if found != wanted:
         raise ValueError("读取快照时图层已改变")
     if len(exposures) > 1:

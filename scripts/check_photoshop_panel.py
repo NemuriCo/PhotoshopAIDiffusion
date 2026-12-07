@@ -111,6 +111,21 @@ def publish(directory, archive, scene):
     if original.isNull() or raw.isNull():
         raise ValueError("Missing original Qt or native Photoshop capture")
     if data.get("settingsWindow"):
+        label_ids = {"interface-settings": ("languageLabel", "negativeLabel"),
+                     "diffusion-settings": ("sourceLabel",)}.get(scene, ())
+        if label_ids:
+            scale = raw.width() / data["rects"]["settingsLayout"][2]
+            data["settingsLabelPixels"] = {}
+            for label in label_ids:
+                x, y, w, h = data["rects"][label]
+                # A native label can stretch across its row. Measure only the left text area.
+                bounds = [round(value * scale) for value in (x, y, min(w, 140), h)]
+                text = raw.copy(*bounds)
+                light = sum(min(text.pixelColor(col, row).getRgb()[:3]) >= 180
+                            for row in range(text.height()) for col in range(text.width()))
+                if light < 8:
+                    raise ValueError(f"设置标签 {label} 在实机截图中对比度过低，仅有 {light} 个浅色像素")
+                data["settingsLabelPixels"][label] = light
         target = ROOT / "docs/ui" / data["version"]
         if target.resolve() != target:
             raise ValueError("Unexpected output directory")
@@ -225,7 +240,12 @@ def publish(directory, archive, scene):
             left, top, control_width, control_height = data["rects"][key]
             if [left-x, top-y, control_width, control_height] != rect:
                 raise ValueError(f"工作流控件与原版坐标不符：{key}")
-    height = min(round(crop_height) if crop_id else original.height(), int(raw.height()/scale)-round(y))
+    if scene == "upscale":
+        _, progress_y, _, progress_h = data["rects"]["progress"]
+        crop_height = progress_y + progress_h - y + 2
+    elif not crop_id:
+        crop_height = original.height()
+    height = min(round(crop_height), int(raw.height()/scale)-round(y))
     x,y,width,height = map(round,(x,y,width,height))
     right = raw.copy(round(x*scale), round(y*scale), round(width*scale), round(height*scale))
     right = right.scaled(width, height, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
@@ -317,7 +337,7 @@ def main(scene):
                                 or scene in ("live","upscale","custom") else 360)
         if scene == "styles-narrow":
             config["panelWidth"] = 301
-        config["dialogHeight"] = (620 if scene.startswith("control-values") else 520 if config["regionScene"]
+        config["dialogHeight"] = (620 if scene.startswith("control-values") else 520 if config["regionScene"] or scene in ("history", "history-menu")
                                   else 600 if scene in EXTRA_SCENES else 400)
         if config["regionScene"]:
             config["thumbnailFixture"]=json.loads((ROOT/".runtime/ui-review/krita-1.53.0/region-thumbnail-fixture.json").read_bytes())
@@ -391,7 +411,8 @@ def main(scene):
                 from ai_diffusion.image import Image
                 decoded=Image.from_bytes(bytes(full_image(1).to_bytes(settings.history_format)))
                 expected=list(decoded._qimage.pixelColor(256,256).getRgb()[:3])
-                if data["reopenedHistory"]["center"]!=expected:raise ValueError("重开 PSD 并应用后图层像素与内嵌图像不符")
+                if data["reopenedPreview"]["center"]!=expected or data["reopenedHistory"]["center"]!=expected:
+                    raise ValueError("重开 PSD 的画布预览或应用图层像素与内嵌图像不符")
                 data["exportPixels"]={"size":[512,512],"resultCenter":"#cf9c88","canvasCorner":"#ffffff"}
                 report.write_text(json.dumps(data,ensure_ascii=False),"utf-8")
             publish(directory, archive, scene)

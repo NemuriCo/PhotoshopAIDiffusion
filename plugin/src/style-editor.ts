@@ -1,3 +1,4 @@
+import {createPanelButton} from "./panel-button.js";
 type Lora = { name: string; strength: number; enabled?: boolean };
 type Style = {
   id: string; revision: string; builtin: boolean; name: string; checkpoints: string[]; linked_edit_style: string;
@@ -21,7 +22,7 @@ export function bindStyleEditor(panel: HTMLElement, api: Api, tr: Translate,
   panel.appendChild(message);
   panel.appendChild(form);
   function button(parent: HTMLElement, title: string, fn: () => void) {
-    const b = document.createElement("button");
+    const b = createPanelButton();
     b.textContent = title;
     b.addEventListener("click", () => { if (!pending) fn(); });
     parent.appendChild(b);
@@ -151,7 +152,7 @@ export function bindStyleEditor(panel: HTMLElement, api: Api, tr: Translate,
     form.appendChild(samplerLabel);
     if (preset.builtin) {
       for (const input of [name,checkpoint,editStyle,positive,negative,loraMenu,add]) input.disabled = true;
-      for (const child of Array.from(loraList.querySelectorAll<HTMLInputElement>("input, button"))) child.disabled = true;
+      for (const child of Array.from(loraList.querySelectorAll<HTMLInputElement>("input, .panelButton"))) child.disabled = true;
     }
     function sampling(label: string, sampler: string, steps: number, cfg: number) {
       const header = row(form);
@@ -191,7 +192,7 @@ export function bindStyleEditor(panel: HTMLElement, api: Api, tr: Translate,
         action === "new" ? {name: tr("新风格", "New Style"), checkpoints: [checkpoint.value]} :
         action === "delete" ? {} : {...values, name: action === "copy" ? values.name + " (Copy)" : values.name}});
       return request(async () => {
-        const controls=Array.from(form.querySelectorAll<HTMLInputElement>("input, select, textarea, button"))
+        const controls=Array.from(form.querySelectorAll<HTMLInputElement>("input, select, textarea, .panelButton"))
           .filter(control=>!control.disabled);
         controls.forEach(control=>{control.disabled=true;});
         try {

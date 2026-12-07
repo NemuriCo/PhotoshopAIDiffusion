@@ -1,3 +1,4 @@
+import {createPanelButton} from "./panel-button.js";
 import type {Bounds, Host} from "./host.js";
 import {DocumentSettings} from "./graph-document.js";
 
@@ -137,7 +138,8 @@ export class GenerationModes {
     }
     const active = editing && base?.edit_style ? styles.find(s=>s.id===base.edit_style) || base : base;
     const canToggle=!!base?.edit_style && !base.edit;
-    const regionView=this.hasRegions && document.body?.getAttribute("data-workspace")==="generation";
+    const workspace=document.body?.getAttribute("data-workspace");
+    const regionView=this.hasRegions && workspace==="generation";
     const regionOnly=regionView && this.linked && !!this.state.regionOnly;
     field("regionMaskFace").style.display=regionView?"flex":"none";
     field("regionMask").disabled=!this.linked;
@@ -161,8 +163,7 @@ export class GenerationModes {
         row.className="commandFace modeOption";
         art.className="commandArt";
         art.setAttribute("aria-hidden","true");
-        const button=document.createElement("button"), icon=document.createElement("img");
-        button.className="commandHit";
+        const button=createPanelButton("commandHit"), icon=document.createElement("img");
         const label=document.createElement("span");
         label.textContent=this.tr(item.key,item.key);
         button.setAttribute("aria-label",label.textContent);
@@ -200,12 +201,13 @@ export class GenerationModes {
       field("focusOption").style.display=active?.can_focus?"flex":"none";
     }
     field("modeMenu").style.display=show && this.open?"flex":"none";
-    if (!upscale) {
+    if (!upscale && workspace!=="custom" && workspace!=="animation") {
       const mode=this.resolved(selection);
       const label=editing?"Edit":refine?"Refine":regionOnly?"Generate":!selection?"Generate":mode==="custom"?"Generate":operations[mode]!;
       field("generateLabel").textContent=this.tr(label,label)+(regionOnly?" "+this.tr("Region","Region"):"")+(custom?" "+this.tr("（自定义）","(Custom)"):"");
-      field("generateIcon").setAttribute("src","assets/"+(custom?"inpaint-custom":editing?"edit":regionOnly?(refine?"refine-region":"generate-region"):refine?"refine":
-        selection?"inpaint-"+mode:"workspace-generation")+"-dark.png");
+      const icon=field("generateIcon"), src="assets/"+(custom?"inpaint-custom":editing?"edit":regionOnly?(refine?"refine-region":"generate-region"):refine?"refine":
+        selection?"inpaint-"+mode:"workspace-generation")+"-dark.png";
+      if(icon.getAttribute("src")!==src)icon.setAttribute("src",src);
     }
   }
   private setMenu(id:string, options:string[][], current:string, layers:ContextLayer[] = []) {

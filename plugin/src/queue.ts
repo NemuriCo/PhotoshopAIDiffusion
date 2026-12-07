@@ -72,7 +72,8 @@ export class QueueOptions {
     input("queueToggle").title = hint;
     input("queueCount").textContent = String(local.length);
     input("queueCounts").textContent = tr("任务数","Jobs") + "　" + tr("当前文档:","Document:") + " " + local.length + " · " + tr("总计:","Total:") + " " + all.length;
-    input("queueIcon").setAttribute("src","assets/queue-" + (running ? "active" : queued ? "waiting" : "inactive") + "-dark.png");
+    const icon = input("queueIcon"), src = "assets/queue-" + (running ? "active" : queued ? "waiting" : "inactive") + "-dark.png";
+    if (icon.getAttribute("src") !== src) icon.setAttribute("src", src);
     input("cancelActive").disabled = !running; input("cancelQueued").disabled = !queued; input("cancelAll").disabled = !local.length;
   }
   settings(id: number, supportsBatch: boolean, all: QueueItem[]) {

@@ -320,11 +320,15 @@ class Engine:
         self.jobs: dict[str, Job] = {}
         self.workflows = WorkflowLibrary(workflow_folder or Path(__file__).resolve().parents[1] / ".runtime/data/workflows", {})
 
+    @property
+    def has_pending_jobs(self):
+        return any(job.state in ("queued", "running") for job in self.jobs.values())
+
     async def connect(self, url=None):
         async with self.lock:
             target = url or self.url
             changing = target != self.url
-            if changing and any(job.state in ("queued", "running") for job in self.jobs.values()):
+            if changing and self.has_pending_jobs:
                 raise ValueError("请等待队列中的任务结束再切换服务器")
             if not changing and self.client and self.connected.is_set():
                 return

@@ -7,6 +7,8 @@ import re
 import struct
 from contextlib import suppress
 from pathlib import Path
+from tempfile import SpooledTemporaryFile
+from time import monotonic
 
 from aiohttp import web
 from PyQt5.QtCore import QCoreApplication
@@ -16,7 +18,7 @@ from .engine import (
     encode_live_preview, full_canvas_plan, generation_style, image_from_pixels, result_pixels,
 )
 from .recording import save_frame
-from .animation import keyframes
+from .animation import keyframes, scan_keyframes
 from . import custom_workflows, history
 from .style_editor import describe, update_style
 from .conditioning import MAX_LAYER_BYTES, segmentation_image, split_layers
@@ -31,6 +33,18 @@ from ai_diffusion.image import Bounds, Extent, Image
 
 MAX_HEADER = 65536
 MAX_BODY = 5 * MAX_PIXELS + MAX_HEADER + 4 + MAX_LAYER_BYTES
+MAX_ANIMATION_SNAPSHOT = 128 * 1024**2
+IDLE_TIMEOUT = 10 * 60
+
+
+class BridgeActivity:
+    def __init__(self):
+        self.last_used = monotonic()
+        self.requests = 0
+        self.stopping = False
+
+
+ACTIVITY = web.AppKey("bridge_activity", BridgeActivity)
 
 
 def selection_bounds(value, width, height):
@@ -231,9 +245,24 @@ def local_comfy_url(value):
 
 
 def application(engine, exchange=None):
-    app = web.Application(middlewares=[local_api], client_max_size=MAX_BODY + 1)
+    activity = BridgeActivity()
+
+    @web.middleware
+    async def track_activity(request, handler):
+        if activity.stopping and request.path != "/health":
+            raise web.HTTPServiceUnavailable(text="Bridge 正在停止")
+        activity.requests += 1
+        try:
+            return await handler(request)
+        finally:
+            activity.requests -= 1
+            activity.last_used = monotonic()
+
+    app = web.Application(middlewares=[local_api, track_activity], client_max_size=MAX_BODY + 1)
+    app[ACTIVITY] = activity
     recording_lock = asyncio.Lock()
     submission_lock = asyncio.Lock()
+    animation_lock = asyncio.Lock()
     exchange = exchange or Path(__file__).resolve().parents[1] / ".runtime/exchange"
     if exchange.resolve() != exchange:
         raise ValueError("Exchange directory must be inside the project")
@@ -241,7 +270,16 @@ def application(engine, exchange=None):
 
     async def health(request):
         return web.json_response({"bridge": "0.12.1", "history_storage": settings.history_storage, "upstream": "1.53.0", "comfy": engine.url,
-                                  "connected": engine.connected.is_set(), "exchange": str(exchange)})
+                                  "connected": engine.connected.is_set(), "exchange": str(exchange),
+                                  "animation_snapshot_limit": MAX_ANIMATION_SNAPSHOT, "managed_shutdown": True,
+                                  "stopping": activity.stopping},
+                                 headers={"Cache-Control": "no-store"})
+
+    async def stop_bridge(request):
+        if engine.has_pending_jobs or activity.requests > 1:
+            raise web.HTTPConflict(text="Bridge 正在处理请求或生成任务，请稍后再试。")
+        activity.stopping = True
+        return web.json_response({"stopping": True})
 
     async def catalog(request):
         target = None
@@ -474,7 +512,31 @@ def application(engine, exchange=None):
 
     thumb = Extent(256, 256)
     async def animation_keys(request):
-        return web.json_response(await asyncio.to_thread(keyframes, exchange, await request.json()))
+        if request.content_type != "application/octet-stream":
+            return web.json_response(await asyncio.to_thread(keyframes, exchange, await request.json()))
+        async with animation_lock:
+            try:
+                size, = struct.unpack(">I", await request.content.readexactly(4))
+                if not 1 <= size <= MAX_HEADER:
+                    raise ValueError("时间轴请求头长度无效")
+                query = json.loads(await request.content.readexactly(size))
+            except asyncio.IncompleteReadError as exc:
+                raise ValueError("时间轴请求头不完整") from exc
+            received = 0
+            with SpooledTemporaryFile(max_size=4 * 1024**2, dir=exchange) as snapshot:
+                async for chunk in request.content.iter_chunked(1024**2):
+                    received += len(chunk)
+                    if received > MAX_ANIMATION_SNAPSHOT:
+                        raise web.HTTPRequestEntityTooLarge(max_size=MAX_ANIMATION_SNAPSHOT, actual_size=received)
+                    snapshot.write(chunk)
+                if received < 26:
+                    raise ValueError("时间轴快照不完整")
+                snapshot.seek(0)
+                try:
+                    result = await asyncio.to_thread(scan_keyframes, snapshot, query)
+                except (AssertionError, EOFError, struct.error) as exc:
+                    raise ValueError("无法读取时间轴快照") from exc
+            return web.json_response(result)
 
     async def workflows(request):
         library = engine.workflows
@@ -525,6 +587,7 @@ def application(engine, exchange=None):
     app.router.add_post("/jobs/{id}/record", record)
     app.router.add_post("/context", context)
     app.router.add_get("/health", health)
+    app.router.add_post("/shutdown", stop_bridge)
     app.router.add_post("/connect", catalog)
     app.router.add_get("/styles", edit_styles)
     app.router.add_post("/styles", edit_styles)
@@ -566,6 +629,29 @@ def application(engine, exchange=None):
     return app
 
 
+async def wait_for_idle(activity, engine, timeout):
+    while not activity.stopping:
+        await asyncio.sleep(min(1, timeout / 4))
+        now = monotonic()
+        if activity.requests or engine.has_pending_jobs:
+            activity.last_used = now
+        elif now - activity.last_used >= timeout:
+            return
+
+
+async def serve(engine, *, port=7823, idle_timeout=IDLE_TIMEOUT):
+    app = application(engine)
+    runner = web.AppRunner(app, handle_signals=True)
+    await runner.setup()
+    try:
+        await web.TCPSite(runner, "127.0.0.1", port).start()
+        print(f"Bridge: http://127.0.0.1:{runner.addresses[0][1]} (Ctrl+C 停止)")
+        await wait_for_idle(app[ACTIVITY], engine, idle_timeout)
+        print("Bridge 已按请求停止。" if app[ACTIVITY].stopping else "Bridge 空闲超时，正常退出。")
+    finally:
+        await runner.cleanup()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--comfy-port", type=int, default=8188)
@@ -574,7 +660,10 @@ def main():
         parser.error("ComfyUI port must be 1..65535")
     if settings.default_path.is_file() and settings.default_path.resolve() == settings.default_path:
         settings.load()
-    web.run_app(application(Engine(f"http://127.0.0.1:{args.comfy_port}")), host="127.0.0.1", port=7823)
+    try:
+        asyncio.run(serve(Engine(f"http://127.0.0.1:{args.comfy_port}")))
+    except (KeyboardInterrupt, web.GracefulExit):
+        pass
 
 
 if __name__ == "__main__":

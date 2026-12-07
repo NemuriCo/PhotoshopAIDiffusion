@@ -71,7 +71,9 @@ def launch(directory,mode,size,archive,digest,prepare_only,canvas,png_history):
         pre=["const config="+json.dumps(config)+";","const factories={};"]
         for name in z.namelist():
             if name.endswith(".js"):pre.append("factories["+json.dumps(name)+"]=function(exports,require,fetch){\n"+z.read(name).decode()+"\n};")
-        pre.append("const modules={'zh-cn.json':"+z.read("zh-cn.json").decode()+"};")
+        packaged_json = {name: json.loads(z.read(name)) for name in
+                         ("zh-cn.json", "manifest.json", "bridge-launcher.json")}
+        pre.append("const modules=" + json.dumps(packaged_json) + ";")
     if mode=="regions":
         pre.append((ROOT/"tests/region-host.js").read_text("utf8"))
     script=directory/"gpu.psjs"

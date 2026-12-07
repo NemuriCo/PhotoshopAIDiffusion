@@ -4,6 +4,7 @@ export type Entry = {
   read(options: { format: symbol }): Promise<ArrayBuffer>;
   write(data: ArrayBuffer, options: { format: symbol }): Promise<void>;
   delete(): Promise<void>;
+  getMetadata(): Promise<{size:number}>;
 };
 export type Folder = { nativePath: string; getEntry(name:string):Promise<Entry | Folder>;
   createFolder(name:string):Promise<Folder>; createFile(name: string, options: {overwrite: false}): Promise<Entry> };
@@ -26,15 +27,43 @@ export type PngHost = Host & {
   app: { activeDocument: PngDoc; open(entry: Entry): Promise<PngDoc> };
 };
 let folder: Folder | undefined;
-function normalized(path: string) { return path.replace(/\\/g, "/").replace(/\/$/, "").toLowerCase(); }
+let animationFolder: Folder | undefined;
+function folderPath(path:string) {
+  return path.replace(/\\/g, "/").replace(/^\/\/\?\/UNC\//i,"//").replace(/^\/\/\?\//,"").replace(/\/+$/, "");
+}
+function normalized(path: string) { return folderPath(path).toLowerCase(); }
+
+export function authorizedExchange(path:string) {
+  return folder && normalized(folder.nativePath) === normalized(path) ? folder : undefined;
+}
+
+export async function chooseAnimationFolder() {
+  if (animationFolder) return animationFolder;
+  const selected = await require("uxp").storage.localFileSystem.getFolder();
+  if (!selected) throw new Error("已取消选择动画帧保存目录");
+  animationFolder = selected;
+  return selected;
+}
 
 export async function chooseExchange(path: string) {
-  if (folder && normalized(folder.nativePath) === normalized(path)) return folder;
+  const current=authorizedExchange(path);
+  if(current)return current;
   const selected = await require("uxp").storage.localFileSystem.getFolder();
-  if (!selected || normalized(selected.nativePath) !== normalized(path)) {
-    throw new Error("Select the project exchange folder / 请选择项目交换目录 " + path);
+  if (!selected) throw new Error("已取消授权项目交换目录 · " + path);
+  const base=normalized(selected.nativePath), expected=normalized(path);
+  let shared:Folder=selected;
+  if (base && expected.startsWith(base+"/")) {
+    const names=folderPath(path).slice(folderPath(selected.nativePath).length+1).split("/");
+    if(names.some(name=>!name || name==="." || name===".."))throw new Error("项目交换目录路径无效 · "+path);
+    for (const name of names) {
+      const entry=await shared.getEntry(name);
+      if (!("createFile" in entry)) throw new Error("项目交换目录不可用 · "+path);
+      shared=entry;
+    }
   }
-  folder = selected;
+  if (normalized(shared.nativePath)!==expected)
+    throw new Error("已选「"+selected.nativePath+"」。读取关键帧或交换图像需要「"+path+"」，也可以选它的上级目录。");
+  folder = shared;
   return folder;
 }
 export async function chooseHistoryFolder(path:string) {
@@ -48,6 +77,9 @@ export async function writePng(folder:Folder, name:string, pixels:ArrayBuffer) {
   catch (error) { await entry.delete(); throw error; }
   return entry;
 }
+export function readBinary(entry:Entry) {
+  return entry.read({format:require("uxp").storage.formats.binary});
+}
 async function temporary<T>(fn: (file: Entry, binary: symbol) => Promise<T>, directory = folder): Promise<T> {
   if (!directory) throw new Error("Connect and select the project exchange folder");
   const name = "ps-" + Date.now() + "-" + Math.random().toString(36).slice(2) + ".png";
@@ -57,7 +89,7 @@ async function temporary<T>(fn: (file: Entry, binary: symbol) => Promise<T>, dir
 }
 
 export async function capturePng(host: PngHost, read: boolean, layerOnly: boolean, wholeCanvas = false,
-  regionContext?: (frame:Capture)=>Promise<Bounds|undefined>, canvasPlan?:CanvasPlan) {
+  regionContext?: (frame:Capture)=>Promise<Bounds|undefined>, canvasPlan?:CanvasPlan, directory?:Folder) {
   const { frame, selected } = await frameBounds(host, wholeCanvas);
   if (!canvasPlan) checkCaptureArea(frame);
   if (selected || (read && layerOnly)) throw new Error("PNG mode requires the composite canvas without a selection / PNG 兼容模式需要无选区的合成画布");
@@ -71,7 +103,7 @@ export async function capturePng(host: PngHost, read: boolean, layerOnly: boolea
   if (!area && canvasPlan && needsCanvasPlan(frame,canvasPlan)) await planCanvas(frame,canvasPlan);
   else if (canvasPlan) checkCaptureArea(frame);
   if (read || area) {
-    frame.pixels = await temporary(async (file, binary) => {
+    frame.pixels = await temporary(async file => {
       await host.core.executeAsModal(async () => {
         if (host.app.activeDocument.id !== frame.id) throw new Error("Document changed");
         if (area || frame.inputSize) {
@@ -84,16 +116,16 @@ export async function capturePng(host: PngHost, read: boolean, layerOnly: boolea
           finally { await copy.closeWithoutSaving(); }
         } else await doc.saveAs.png(file, {}, true);
       }, {commandName: "Export Canvas Copy"});
-      return new Uint8Array(await file.read({format: binary}));
-    });
+      return new Uint8Array(await readBinary(file));
+    },directory);
     frame.encoding = "png";
   }
   return frame;
 }
 
-export async function readLayerPng(host: PngHost, frame: Capture, layerId: number, indices: number[], area: Bounds, target?:Size) {
+export async function readLayerPng(host: PngHost, frame: Capture, layerId: number, indices: number[], area: Bounds, target?:Size, directory?:Folder) {
   if (!target) checkCaptureArea(frame, {left:0,top:0,right:frame.docWidth,bottom:frame.docHeight});
-  return temporary(async (file, binary) => {
+  return temporary(async file => {
     await host.core.executeAsModal(async () => {
       const doc = host.app.activeDocument;
       if (doc.id !== frame.id || doc.width !== frame.docWidth || doc.height !== frame.docHeight)
@@ -118,8 +150,8 @@ export async function readLayerPng(host: PngHost, frame: Capture, layerId: numbe
         await copy.saveAs.png(file, {}, true);
       } finally { await copy.closeWithoutSaving(); }
     }, {commandName: "Read Photoshop conditioning layer"});
-    return new Uint8Array(await file.read({format: binary}));
-  });
+    return new Uint8Array(await readBinary(file));
+  },directory);
 }
 
 export async function openUpscaledPng(host: PngHost, frame: Capture, data: ArrayBuffer,

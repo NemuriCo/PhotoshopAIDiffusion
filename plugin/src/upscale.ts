@@ -3,15 +3,23 @@ type StyleCapability = {edit: boolean; unblur: boolean};
 const get = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const input = (id: string) => get<HTMLInputElement>(id);
 const select = (id: string) => get<HTMLSelectElement>(id);
+function selectedValue(menu: HTMLSelectElement) {
+  // Photoshop can display the default option before the native control exposes its value.
+  return menu.value || menu.selectedOptions?.[0]?.getAttribute("value") || menu.getAttribute("value") || "";
+}
 
 function choices(id: string, entries: [string, string][], fallback: string) {
-  const menu = select(id), old = menu.value;
+  const menu = select(id), old = selectedValue(menu);
+  const value = entries.some(([value]) => value === old) ? old : fallback;
   menu.innerHTML = "";
-  for (const [value, label] of entries) {
+  for (const [key, label] of entries) {
     const option = document.createElement("option");
-    option.setAttribute("value", value); option.textContent = label; menu.appendChild(option);
+    option.setAttribute("value", key);
+    if (key === value) option.setAttribute("selected", "");
+    option.textContent = label;
+    menu.appendChild(option);
   }
-  menu.setAttribute("value", entries.some(([value]) => value === old) ? old : fallback);
+  menu.setAttribute("value", value);
 }
 export function upscaleLabels(tr: Translator) {
   get("workspace").title = tr("切换工作区","Switch between workspaces: image generation, upscaling, live preview and animation.");
@@ -34,8 +42,8 @@ export function loadUpscalers(names: string[], tr: Translator, preferred?:string
 }
 export const inUpscale = () => select("workspace").value === "upscale";
 export function upscaleSettings() {
-  return {model: select("upscaler").value, factor: Number(input("factor").value),
-    refine: input("refineUpscale").checked, overlap: select("overlapMode").value === "custom" ? Number(input("overlap").value) : -1,
+  return {model: selectedValue(select("upscaler")), factor: Number(input("factor").value),
+    refine: input("refineUpscale").checked, overlap: selectedValue(select("overlapMode")) === "custom" ? Number(input("overlap").value) : -1,
     guidance: Number(input("guidance").value) / 100, use_prompt: input("usePrompt").checked};
 }
 export const upscaleStrength = () => Number(input("upStrength").value) / 100;
@@ -54,7 +62,7 @@ export function updateUpscale(preset: StyleCapability | undefined, tr: Translato
   ] as const) get(id).style.display = visible ? display : "none";
   input("upStrength").disabled = !!preset?.edit;
   input("guidance").disabled = !preset?.unblur || !!preset?.edit;
-  input("overlap").disabled = select("overlapMode").value !== "custom";
+  input("overlap").disabled = selectedValue(select("overlapMode")) !== "custom";
   get("upStrengthValue").textContent = preset?.edit ? "100%" : input("upStrength").value + "%";
   get("guidanceValue").textContent = input("guidance").disabled ? "—" : input("guidance").value + "%";
   // Match Python round() used by the upstream Extent, including half-pixel ties.
@@ -68,7 +76,7 @@ export function updateUpscale(preset: StyleCapability | undefined, tr: Translato
     tr("请使用 1–4 倍，输出最多 32 Mi 像素", "Use 1–4× with at most 32 Mi pixels");
   return valid && (!!settings.model || (settings.refine && settings.factor === 1)) && (!settings.refine || !!preset);
 }
-export function bindUpscale(changed: () => void) {
+export function bindUpscale(changed: () => void, workspaceChanged: () => void) {
   get("workspace").addEventListener("click", () => {
     const menu = get("workspaceMenu"); menu.style.display = menu.style.display === "flex" ? "none" : "flex";
   });
@@ -77,6 +85,7 @@ export function bindUpscale(changed: () => void) {
       input("workspace").value = value;
       get("workspaceIcon").setAttribute("src","assets/workspace-" + (value === "upscale" ? "upscaling" : value) + "-dark.png");
       get("workspaceMenu").style.display = "none"; changed();
+      workspaceChanged();
     });
   }
   for (const id of ["workspace", "upscaler", "refineUpscale", "upStrength", "guidance", "overlapMode", "usePrompt"])

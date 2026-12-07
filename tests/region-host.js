@@ -131,7 +131,7 @@ async function reviewRegions(folder) {
   await setLinked(baseId,true);
   await selectLayer(ids[1]);await sleep(350);
   report.activeRegion={common,switchByPreview:true,switchByLayer:true,separateControls:true};
-  const selectMode=async index=>{click(entry("mode"));click(entry("modeMenu").querySelectorAll("button")[index]);await sleep(150);};
+  const selectMode=async index=>{click(entry("mode"));click(entry("modeMenu").querySelectorAll(".panelButton")[index]);await sleep(150);};
   await selectMode(1);
   if(isRegional() || choices().length)throw Error("普通区域串入编辑模式");
   click(entry("addRegion"));change(field,"编辑区域","input");
@@ -188,7 +188,7 @@ async function reviewRegions(folder) {
   if(group?.kind!=="group" || !group.layers.length)throw Error("在已绑定图层新增区域未建立独立的绘画组");
   await selectLayer(group.layers[0].id);
   await waitFor(()=>link()?.getAttribute("data-layer")===String(group.layers[0].id) && link().disabled,5,"组内子图层未继承区域");
-  const remove=Array.from(entry("regionAbove").querySelectorAll("button")).find(b=>b.getAttribute("data-region-action")==="remove");
+  const remove=Array.from(entry("regionAbove").querySelectorAll(".panelButton")).find(b=>b.getAttribute("data-region-action")==="remove");
   click(remove);
   await saved(s=>s.normal.regions.length===2);
   if(!Array.from(source.layers).some(l=>l.id===groupId))throw Error("移除区域意外移除了绘画组");

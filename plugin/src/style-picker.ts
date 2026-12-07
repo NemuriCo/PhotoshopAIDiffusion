@@ -1,3 +1,4 @@
+import {createPanelButton} from "./panel-button.js";
 export type PickerStyle = {id:string; name:string; icon:string};
 
 const element = (id:string) => document.getElementById(id)!;
@@ -29,7 +30,7 @@ export class StylePicker {
         this.toggle(false);
         this.button.focus();
       } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-        const items = Array.from(this.menu.querySelectorAll<HTMLButtonElement>("button"));
+        const items = Array.from(this.menu.querySelectorAll<HTMLButtonElement>(".panelButton"));
         if (!items.length || this.button.disabled) return;
         event.preventDefault();
         const index = items.indexOf(event.target as HTMLButtonElement);
@@ -123,8 +124,7 @@ export class StylePicker {
       item.className = "commandFace styleOption";
       item.setAttribute("role","option"); item.setAttribute("data-style-id",s.id);
       item.setAttribute("aria-selected",String(s.id === selected.id));
-      const hit = document.createElement("button");
-      hit.className = "commandHit";
+      const hit = createPanelButton("commandHit");
       hit.setAttribute("aria-label", label(s));
       const art = document.createElement("div");
       art.className = "commandArt";

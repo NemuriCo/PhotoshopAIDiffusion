@@ -1,3 +1,4 @@
+import {createPanelButton} from "./panel-button.js";
 import type {PickerStyle} from "./style-picker.js";
 import type {GraphDocuments,GraphRef as Reference,GraphValues} from "./graph-document.js";
 
@@ -239,12 +240,13 @@ export class GraphWorkspace {
     visible("graphApplyLive",this.mode==="live");button("graphApplyLive").disabled=!hasLive;
     const label=this.mode==="animation"?"Generate Animation":this.mode==="regular"?"Generate":live?"Stop Generating":"Start Generating";
     el("generateLabel").textContent=this.t(label);
-    el("generateIcon").setAttribute("src","assets/"+(this.mode==="animation"?"workspace-animation":this.mode==="regular"?"generate":live?"pause":"play")+"-dark.png");
+    const image=el("generateIcon"), src="assets/"+(this.mode==="animation"?"workspace-animation":this.mode==="regular"?"generate":live?"pause":"play")+"-dark.png";
+    if(image.getAttribute("src")!==src)image.setAttribute("src",src);
     if(lang!==this.locale || !el("graphModeMenu").children.length){
       this.locale=lang;
       const menu=el("graphModeMenu");menu.innerHTML="";
       for(const [mode,label,art] of modes){
-        const b=document.createElement("button");b.appendChild(icon(art,16));const span=document.createElement("span");span.textContent=this.t(label);b.appendChild(span);
+        const b=createPanelButton();b.appendChild(icon(art,16));const span=document.createElement("span");span.textContent=this.t(label);b.appendChild(span);
         b.addEventListener("click",()=>{this.state.mode=mode;this.menu=false;this.changed();this.persist();});menu.appendChild(b);
       }
     }
@@ -256,7 +258,7 @@ export class GraphWorkspace {
       this.outputKey=outputKey;
       const root=el("graphOutputs");root.innerHTML="";
       if(Object.keys(outputs).length){
-        const toggle=document.createElement("button");toggle.textContent=(this.outputOpen?"▾ ":"▸ ")+this.t("Text Output");
+        const toggle=createPanelButton();toggle.textContent=(this.outputOpen?"▾ ":"▸ ")+this.t("Text Output");
         toggle.addEventListener("click",()=>{this.outputOpen=!this.outputOpen;this.changed();});root.appendChild(toggle);
         if(this.outputOpen)for(const out of Object.values(outputs)){
           const name=document.createElement("label");name.textContent=out.name;root.appendChild(name);
@@ -280,14 +282,14 @@ export class GraphWorkspace {
     };
     const header=(group?:string)=>{
       const row=document.createElement("div");row.className="graphHeader";
-      const name=document.createElement(group?"button":"span");const stateKey=JSON.stringify([this.doc,refKey,group]);
+      const name=group ? createPanelButton() : document.createElement("span");const stateKey=JSON.stringify([this.doc,refKey,group]);
       const groupEnd=def.parameters.findIndex((p,i)=>p.group===group && def.parameters[i+1]?.group!==group)+1;
       const collapsed=this.collapsed.get(stateKey) ?? groupEnd>=7;
       name.textContent=group ? (collapsed?"▸ ":"▾ ")+group : this.t("Workflow Parameters");row.appendChild(name);
       if(group)name.addEventListener("click",()=>{this.collapsed.set(stateKey,!collapsed);this.renderForm();});
       if(!group || !collapsed){
         const face=document.createElement("div");face.className="commandFace";
-        const b=document.createElement("button");b.className="commandHit graphReset";
+        const b=createPanelButton("commandHit graphReset");
         const art=document.createElement("div");art.className="commandArt";art.setAttribute("aria-hidden","true");art.appendChild(icon("reset",16));
         tip(b,this.t(group?"Reset all parameters in this group":"Reset all parameters to their default values"));
         b.addEventListener("click",()=>reset(group));face.appendChild(b);face.appendChild(art);row.appendChild(face);
@@ -339,7 +341,7 @@ export class GraphWorkspace {
         const stepper=document.createElement("div");stepper.className="stepButtons";
         for(const direction of [1,-1]){
           const face=document.createElement("div");face.className="commandFace stepFace";
-          const arrow=document.createElement("button");arrow.className="commandHit";
+          const arrow=createPanelButton("commandHit");
           const art=document.createElement("div");art.className="commandArt";art.setAttribute("aria-hidden","true");
           const glyph=document.createElement("span");glyph.className="stepGlyph";
           glyph.textContent=direction===1?"▴":"▾";art.appendChild(glyph);

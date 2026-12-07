@@ -1,5 +1,6 @@
+import {createPanelButton} from "./panel-button.js";
 import { Bounds, Capture, inputBounds, readHostPixels, Layer } from "./host.js";
-import { PngHost, readLayerPng } from "./png-host.js";
+import { Folder, PngHost, readLayerPng } from "./png-host.js";
 
 import {RegionThumbnails} from "./region-thumbnails.js";
 import type {DocumentSettings} from "./graph-document.js";
@@ -409,7 +410,7 @@ export class ConditioningLayers {
       }); parent.appendChild(input);
     };
     const remove = (parent: HTMLElement, fn: () => void) => {
-      const button = document.createElement("button"); button.textContent = "×"; button.title = tr("移除绑定", "Remove binding");
+      const button = createPanelButton(); button.textContent = "×"; button.title = tr("移除绑定", "Remove binding");
       button.addEventListener("click", () => { fn(); this.persist(docId); this.draw(); }); parent.appendChild(button);
     };
     const layerMenu = (parent: HTMLElement, link: Region | Control) => {
@@ -438,12 +439,11 @@ export class ConditioningLayers {
       prompt.addEventListener("input", () => {region.prompt = prompt.value;this.persist(docId);}); box.appendChild(prompt);
     }
     const action = (parent: HTMLElement, icon: string, title: string, fn: () => void, caption = "") => {
-      const button = document.createElement("button");
+      const button = createPanelButton("commandHit");
       const face = document.createElement("div"), art = document.createElement("div");
       face.className = "commandFace " + (caption ? "controlActionText" : "controlAction");
       art.className = "commandArt";
       art.setAttribute("aria-hidden","true");
-      button.className = "commandHit";
       button.title = title;
       button.setAttribute("aria-label", title);
       const image = document.createElement("img");
@@ -477,7 +477,7 @@ export class ConditioningLayers {
         const button=action(parent,region?"region-prompt":"root",region?name(region):tr("Text which is common to all regions","Text which is common to all regions"),()=>{void this.activate(region);},caption);
         const face=button.parentElement!;
         face.className="commandFace regionPreview";
-        button.className="commandHit regionChoice";
+        button.className += " regionChoice";
         button.setAttribute("data-region",String(region?.layer || 0));
         button.setAttribute("aria-label",caption);
         if(!content)face.setAttribute("data-empty","true");
@@ -745,7 +745,7 @@ export class ConditioningLayers {
       ? this.documentStack(doc).map(({layer,name})=>({id:layer.id,name,bounds:layer.bounds}))
       : [];
   }
-  async capture(frame: Capture, native: boolean, regionsOnly = false, prompt?: string, scope?:number): Promise<Attachment[]> {
+  async capture(frame: Capture, native: boolean, regionsOnly = false, prompt?: string, scope?:number, directory?:Folder): Promise<Attachment[]> {
     const bindings = this.activeDocuments.get(frame.id);
     if (!bindings || (!this.hasLayers(frame.id) && !prompt?.match(/<layer:[^>]+>/i))) return [];
     const source = this.host.app.activeDocument;
@@ -781,7 +781,7 @@ export class ConditioningLayers {
           bytes = alpha; components = 1;
         }
       } else {
-        bytes = await readLayerPng(this.host,frame,item.layer.id,item.path,bounds,target);
+        bytes = await readLayerPng(this.host,frame,item.layer.id,item.path,bounds,target,directory);
         components = mask ? 1 : 4;
       }
       const offset=mask?{x:scaled.left-inputArea.left,y:scaled.top-inputArea.top}:{};

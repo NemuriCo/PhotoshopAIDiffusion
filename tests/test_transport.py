@@ -4,13 +4,14 @@ import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from PyQt5.QtCore import QCoreApplication
 from bridge.engine import Engine, Job, MAX_PIXELS, image_from_pixels, result_pixels
 from ai_diffusion.image import Bounds, Extent, Image
-from bridge.server import application
+from bridge.server import ACTIVITY, application, serve, wait_for_idle
 from test_bridge import packet
 
 
@@ -18,6 +19,107 @@ class TransportTest(unittest.IsolatedAsyncioTestCase):
     @classmethod
     def setUpClass(cls):
         cls.qt = QCoreApplication.instance() or QCoreApplication([])
+
+    async def test_idle_counts_plugin_requests_and_waits_for_jobs(self):
+        engine = Engine("http://127.0.0.1:8188")
+        with TemporaryDirectory(dir=Path.cwd() / ".runtime") as tmp, patch("bridge.server.monotonic", return_value=0) as clock:
+            app = application(engine, Path(tmp))
+            activity = app[ACTIVITY]
+            started, release = asyncio.Event(), asyncio.Event()
+
+            async def slow_request(_request):
+                started.set()
+                await release.wait()
+                return web.Response()
+
+            app.router.add_get("/slow", slow_request)
+            async with TestClient(TestServer(app)) as client:
+                clock.return_value = 10
+                async with client.get("/health") as response:
+                    self.assertEqual(response.status, 403)
+                self.assertEqual(activity.last_used, 0)
+                headers = {"X-Photoshop-AI": "1"}
+                async with client.get("/health", headers=headers) as response:
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(response.headers["Cache-Control"], "no-store")
+                self.assertEqual(activity.last_used, 10)
+                inflight = asyncio.create_task(client.get("/slow", headers=headers))
+                await asyncio.wait_for(started.wait(), 2)
+                idle = asyncio.create_task(wait_for_idle(activity, engine, .1))
+
+                async def wait_for_activity(at):
+                    clock.return_value = at
+                    async with asyncio.timeout(2):
+                        while activity.last_used != at and not idle.done():
+                            await asyncio.sleep(.01)
+                    self.assertFalse(idle.done())
+
+                try:
+                    await wait_for_activity(20)
+                    job = engine.jobs["generation"] = Job(512, 512)
+                    release.set()
+                    async with await inflight as response:
+                        self.assertEqual(response.status, 200)
+                    await wait_for_activity(30)
+                    job.state = "running"
+                    await wait_for_activity(40)
+                    job.state = "done"
+                    clock.return_value = 40.05
+                    await asyncio.sleep(.05)
+                    self.assertFalse(idle.done())
+                    clock.return_value = 40.11
+                    await asyncio.wait_for(idle, 2)
+                finally:
+                    release.set()
+                    await asyncio.gather(inflight, return_exceptions=True)
+                    idle.cancel()
+                    await asyncio.gather(idle, return_exceptions=True)
+
+    async def test_idle_exit_closes_the_http_runner_and_engine(self):
+        engine = Engine("http://127.0.0.1:8188")
+        with patch.object(engine, "close", wraps=engine.close) as close:
+            await asyncio.wait_for(serve(engine, port=0, idle_timeout=.05), 2)
+        close.assert_awaited_once()
+
+    async def test_stop_requires_plugin_header_and_idle_bridge(self):
+        engine = Engine("http://127.0.0.1:8188")
+        with TemporaryDirectory(dir=Path.cwd() / ".runtime") as tmp:
+            app = application(engine, Path(tmp))
+            activity = app[ACTIVITY]
+            started, release = asyncio.Event(), asyncio.Event()
+
+            async def slow_request(_request):
+                started.set()
+                await release.wait()
+                return web.Response()
+
+            app.router.add_get("/slow", slow_request)
+            headers = {"X-Photoshop-AI": "1"}
+            async with TestClient(TestServer(app)) as client:
+                self.assertEqual((await client.post("/shutdown")).status, 403)
+                job = engine.jobs["generation"] = Job(32, 32)
+                for state in ("queued", "running"):
+                    job.state = state
+                    self.assertEqual((await client.post("/shutdown", headers=headers)).status, 409)
+                    self.assertFalse(activity.stopping)
+                job.state = "done"
+                inflight = asyncio.create_task(client.get("/slow", headers=headers))
+                try:
+                    await asyncio.wait_for(started.wait(), 2)
+                    self.assertEqual((await client.post("/shutdown", headers=headers)).status, 409)
+                    self.assertFalse(activity.stopping)
+                finally:
+                    release.set()
+                    await inflight
+                health = await (await client.get("/health", headers=headers)).json()
+                self.assertTrue(health["managed_shutdown"])
+                self.assertFalse(health["stopping"])
+                response = await client.post("/shutdown", headers=headers)
+                self.assertEqual(response.status, 200)
+                self.assertEqual(await response.json(), {"stopping": True})
+                self.assertTrue((await (await client.get("/health", headers=headers)).json())["stopping"])
+                self.assertEqual((await client.get("/jobs", headers=headers)).status, 503)
+                await asyncio.wait_for(wait_for_idle(activity, engine, 600), 1)
 
     def test_png_history_decodes_after_reading_header(self):
         from bridge.history import render

@@ -1,11 +1,14 @@
 import {Layer} from "./host.js";
-import {Entry, Folder, PngHost, writePng} from "./png-host.js";
-import {importTimelineFrames, timeline, TimelineFrame} from "./recording.js";
+import {Entry, Folder, PngHost, readBinary, writePng} from "./png-host.js";
+import {frameAnimation, frameDelay, importFrameAnimation, importTimelineFrames, seekFrameAnimation,
+  timeline, TimelineFrame} from "./recording.js";
 
 type Translate=(zh:string,en:string)=>string;
 type Api=(path:string,method?:string,body?:ArrayBuffer|string)=>Promise<Response>;
 export type FrameRequest={seed:number;quality:"fast"|"quality";source?:{id:number;path:number[]};replace:string[]};
 type Job={download:Promise<ArrayBuffer>;saved:()=>Promise<void>;cancel:()=>Promise<void>};
+type SnapshotTransport={limit:number;shared:(oversized:boolean)=>Promise<Folder>};
+type KeyframeQuery={layers:number[];start:number;end:number;fps:number};
 const input=(id:string)=>document.getElementById(id) as HTMLInputElement;
 export const inAnimation=()=>input("workspace").value==="animation";
 type Preferences={batch:boolean;quality:FrameRequest["quality"];target:number};
@@ -107,13 +110,43 @@ export class AnimationWorkspace {
       if (!r || r._obj==="error") throw new Error(String(r?.message || "切换动画帧失败"));
     },{commandName:"切换动画帧"});
   }
+  private async readKeyframes(output:Folder, name:string, query:KeyframeQuery, save:(file:Entry)=>Promise<void>, transport:SnapshotTransport) {
+    const endpoint="/animation/keyframes";
+    if(transport.limit>0){
+      const file=await output.createFile(name,{overwrite:false});
+      try {
+        await save(file);
+        if((await file.getMetadata()).size<=transport.limit){
+          const data=await readBinary(file);
+          if(data.byteLength<=transport.limit){
+            const header=Uint8Array.from(JSON.stringify(query),char=>char.charCodeAt(0));
+            const body=new Uint8Array(4+header.length+data.byteLength);
+            new DataView(body.buffer).setUint32(0,header.length);
+            body.set(header,4);body.set(new Uint8Array(data),4+header.length);
+            return (await this.api(endpoint,"POST",body.buffer)).json() as Promise<{animated:boolean;frames:number[]}>;
+          }
+        }
+      } finally {await file.delete();}
+    }
+    const shared=await transport.shared(transport.limit>0);
+    const file=await shared.createFile(name,{overwrite:false});
+    try {
+      await save(file);
+      return (await this.api(endpoint,"POST",JSON.stringify({snapshot:name,...query}))).json() as Promise<{animated:boolean;frames:number[]}>;
+    } finally {await file.delete();}
+  }
+
   async generate(directory:()=>Promise<Folder>,needsImage:boolean,fullStrength:boolean,seed:number,replace:string[],prompt:string,
-      capture:(request:FrameRequest)=>Promise<{submit:()=>Promise<Job>}>) {
+      capture:(request:FrameRequest,folder:Folder)=>Promise<{submit:()=>Promise<Job>}>, transport:SnapshotTransport,
+      finished?:()=>void) {
     const host=this.host,doc=host.app.activeDocument, id=doc.id;
     const {batch,quality,target}=this.prefs, prefs=this.prefs;
     const selected=doc.activeLayers[0];
+    const gif=await frameAnimation(host);
+    if (gif && !batch)
+      throw new Error(this.tr("帧动画请使用「完整动画」。","Use Full Animation for a frame animation."));
     let path:string|undefined;
-    if (batch) {
+    if (batch && !gif) {
       try { path=doc.path; } catch { /* Unsaved document. */ }
       if (!path || (!doc.cloudDocument && !/[\\/]/.test(path))) {
         throw new Error(this.tr("生成动画前必须保存文档。","Document must be saved before generating an animation."));
@@ -123,59 +156,74 @@ export class AnimationWorkspace {
     const targetLayer=layers.find(e=>e.layer.id===target)?.layer;
     if (!batch && !targetLayer) throw new Error(this.tr("未找到目标层","Target layer not found"));
     const extent={document:id,width:doc.width,height:doc.height,path};
-    const state=await timeline(host), {current,first,last,fps}=state;
+    const {current,first,last,fps}=gif ? {current:gif.current,first:0,last:gif.count-1,fps:0} : await timeline(host);
+    const position=async()=>{
+      if (!gif) return (await timeline(host)).current;
+      const state=await frameAnimation(host);
+      return state?.count===gif.count ? state.current : undefined;
+    };
+    const seek=(from:number,to:number)=>gif ? seekFrameAnimation(host,id,from,to) : this.seek(id,from,to,fps);
+    const source=!gif && batch && needsImage && selected ? layers.find(e=>e.layer.id===selected.id) : undefined;
     const checked=async(at:number)=>{
       if (!host.app.documents.length || host.app.activeDocument.id!==id || doc.width!==extent.width || doc.height!==extent.height ||
-          (batch && needsImage && doc.activeLayers[0]?.id!==selected?.id) || (await timeline(host)).current!==at)
+          (source && doc.activeLayers[0]?.id!==selected?.id) || await position()!==at)
         throw new Error("读取动画时文档、图层或播放位置已改变");
     };
-    const exchange=await directory();
+    if (!gif && batch && needsImage && (!source || !fps))
+      throw new Error(this.tr("活动图层不包含动画。","The active layer does not contain an animation."));
+    const output=await directory();
     await checked(current);
     let keys:number[]|undefined;
-    const source=batch && needsImage && selected ? layers.find(e=>e.layer.id===selected.id) : undefined;
     const token=nonce();
-    if (batch && needsImage) {
-      if (!source || !fps) throw new Error(this.tr("活动图层不包含动画。","The active layer does not contain an animation."));
-      const snapshot="timeline-"+token+".psd", file=await exchange.createFile(snapshot,{overwrite:false});
-      try {
-        await host.core.executeAsModal(async()=>{await checked(current);await doc.saveAs.psd(file,{},true);},{commandName:"读取动画关键帧"});
-        const ids=[selected!.id,...animationLayers(selected!.kind==="group"?selected!.layers || []:[]).map(e=>e.layer.id)];
-        const plan=await (await this.api("/animation/keyframes","POST",JSON.stringify({snapshot,layers:ids,start:first,end:last,fps}))).json();
-        if (!plan.animated) throw new Error(this.tr("活动图层不包含动画。","The active layer does not contain an animation."));
-        if (!fullStrength) keys=plan.frames as number[];
-        if (keys?.length===0) throw new Error("播放范围内没有关键帧");
-      } finally { await file.delete(); }
+    if (source) {
+      const {layer}=source;
+      const ids=[layer.id,...animationLayers(layer.kind==="group" ? layer.layers || [] : []).map(e=>e.layer.id)];
+      const save=(file:Entry)=>host.core.executeAsModal(async()=>{await checked(current);await doc.saveAs.psd(file,{},true);},{commandName:"读取动画关键帧"});
+      const plan=await this.readKeyframes(output,"timeline-"+token+".psd",{layers:ids,start:first,end:last,fps},save,transport);
+      if (!plan.animated) throw new Error(this.tr("活动图层不包含动画。","The active layer does not contain an animation."));
+      if (!fullStrength) keys=plan.frames;
+      if (keys?.length===0) throw new Error("播放范围内没有关键帧");
     }
-    const folder=await exchange.createFolder("animation-"+token);
-    const jobs:Promise<{file?:Entry;index:number;error?:string}>[]=[];
+    const folder=await output.createFolder("animation-"+token);
+    const jobs:Promise<{file?:Entry;index:number;delay:number;error?:string}>[]=[];
     const submitted:Job[]=[];
     let at=current;
     try {
       const count=batch?(keys?.length ?? last-first+1):1;
       for (let i=0;i<count;i++) {
         const index=batch?(keys?.[i] ?? first+i):current;
-        await this.seek(id,at,index,fps);at=index;
+        await seek(at,index);at=index;
         await checked(index);
-        const packet=await capture({seed,quality,source:source?{id:source.layer.id,path:source.path}:undefined,replace:i===0?replace:[]});
+        const delay=gif ? await frameDelay(host) : 0;
+        const packet=await capture({seed,quality,source:source?{id:source.layer.id,path:source.path}:undefined,replace:i===0?replace:[]},folder);
         await checked(index);
         const job=await packet.submit();
         submitted.push(job);
         jobs.push(job.download.then(async png=>{
           const file=await writePng(folder,"frame-"+index+".png",png);
           try { await job.saved(); } catch (error) { this.error(String(error)); }
-          return {index,file};
+          return {index,file,delay};
         })
-          .catch(e=>({index,error:String(e)})));
+          .catch(e=>({index,delay,error:String(e)})));
       }
     } catch (error) {
       await Promise.allSettled(submitted.map(job=>job.cancel()));
       throw new Error(String(error)+" · "+folder.nativePath);
     } finally {
-      if (at!==current && host.app.documents.length && host.app.activeDocument.id===id && (await timeline(host)).current===at)
-        await this.seek(id,at,current,fps);
+      if (at!==current && host.app.documents.length && host.app.activeDocument.id===id && await position()===at)
+        await seek(at,current);
     }
     // Wait outside both the modal section and the panel's submission lock.
     void Promise.all(jobs).then(async rows=>{
+      if (gif) {
+        const frames=rows.map(({file,delay,error})=>{
+          if (!file) throw new Error(error || "动画帧未返回");
+          return {file,delay};
+        });
+        await importFrameAnimation(host,extent,this.tr("生成的帧动画","Generated Frame Animation"),frames,gif.loopCount);
+        this.changed();
+        return;
+      }
       const files:TimelineFrame[]=rows.map((r,i)=>{
         if (!r.file) throw new Error(r.error || "动画帧未返回");
         return {file:r.file,index:r.index,duration:batch?(rows[i+1]?.index ?? last+1)-r.index:1};
@@ -185,7 +233,7 @@ export class AnimationWorkspace {
       const targetId=await importTimelineFrames(host,extent,name,files,single,fps);
       if (batch) prefs.target=targetId;
       this.changed();
-    }).catch(e=>this.error(String(e)+" · "+folder.nativePath));
+    }).catch(e=>this.error(String(e)+" · "+folder.nativePath)).finally(finished);
   }
   preview(id:number,url:string) {this.previews.set(id,url);this.changed();}
   batchPreview(id:number,url:string) { if (this.docs.get(id)?.batch) this.preview(id,url); }

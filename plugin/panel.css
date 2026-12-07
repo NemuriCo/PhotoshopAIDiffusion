@@ -12,6 +12,7 @@ input[type=text], input[type=number], input:not([type]) {
 input[type=text]:focus, input[type=number]:focus, input:not([type]):focus { border-color: #76a1b9; }
 input[type=text]:disabled, input[type=number]:disabled, input:not([type]):disabled { color: #a0a0a0; }
 .panelHost { display: flex; flex-direction: column; box-sizing: border-box; overflow: hidden; }
+#panelLayout { display: flex; flex-direction: column; flex: 1 1 auto; height: 100%; min-height: 0; min-width: 0; overflow: hidden; }
 #panelScroll { flex: 1 1 auto; min-height: 0; min-width: 0; overflow: auto; }
 #panelContent { flex-shrink: 0; min-width: 0; }
  #serverConfiguration, #serverUrlLabel, #serverUrlHint,
@@ -22,15 +23,16 @@ input[type=text]:disabled, input[type=number]:disabled, input:not([type]):disabl
 #settingsNav { display: flex; flex-direction: column; flex: 0 0 120px; background-color: #373737; margin-right: 12px; }
 #settingsNav .settingsNavItem { height: 24px; min-height: 24px; flex-shrink: 0; margin: 0; border: 0; border-radius: 0; }
 #settingsNav .commandArt { justify-content: flex-start; padding: 0 4px; color: #eee; }
-#settingsNav .commandHit[aria-current=true] + .commandArt { background-color: #516d82; }
+#settingsNav .commandHit[aria-current=true] + .commandArt { --command-fill: #516d82; --command-hover: #59778d; --command-pressed: #445e72; }
 #settingsMain { display: flex; flex: 1; min-width: 0; flex-direction: column; }
 #settingsScroll { flex: 1; min-height: 0; overflow: auto; }
 #settingsScroll .settingsPage { display: none; padding: 8px 10px; background-color: #444; color: #eee; }
+#settingsScroll .settingsPage label, #settingsScroll .settingsPage label > span { color: #eee; }
 .settingsHeading { font-size: 16px; margin-bottom: 22px; color: #eee; }
 #settingsFooter { display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; padding-top: 8px; color: #eee; }
 #settingsFooter .settingsFooterButton { width: 85px; height: 26px; min-height: 26px; }
 #settingsFooter #settingsRestoreFace { width: 100px; }
-#settingsFooter .commandArt { justify-content: center; color: #eee; background-color: #555; border: 1px solid #363636; border-radius: 2px; }
+#settingsFooter .commandArt { justify-content: center; color: #eee; --command-fill: #555; --command-hover: #606060; border: 1px solid #363636; border-radius: 2px; }
 #version { color: #aaa; font-style: italic; }
 #serverMode { width: 130px; background-color: #555; color: #eee; padding: 6px 9px; margin-bottom: 12px; }
 #serverUrlLabel { display: block; font-weight: bold; margin-bottom: 4px; }
@@ -41,6 +43,15 @@ input[type=text]:disabled, input[type=number]:disabled, input:not([type]):disabl
 #performanceProfile { margin-bottom: 10px; color: #eee; }
 #connectionNotice { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; color: #eee; }
 #connectionError:empty { display: none; }
+#bridgeControls { margin-top: 18px; padding: 10px 0 0; border-top: 1px solid #5b5b5b; color: #eee; }
+#bridgeControlsRow { flex-wrap: wrap; align-items: center; }
+#bridgeControlsRow > span { color: #eee; }
+#bridgeHeading { font-weight: bold; white-space: nowrap; }
+#bridgeStatus { flex: 1; min-width: 65px; margin-left: 8px; }
+#bridgeControlsRow > .panelButton { flex-shrink: 0; margin-bottom: 4px; }
+#bridgeControlHint, #bridgeControlError { font-size: 11px; color: #ddd; }
+#bridgeControlError { margin-top: 4px; white-space: pre-wrap; }
+#bridgeControlError:empty { display: none; }
 .row, footer { display: flex; flex-direction: row; align-items: center; margin-bottom: 6px; }
 .row > * { margin-right: 4px; }
 #styleFace, #strength, #generateFace, #apply { flex: 1; }
@@ -85,7 +96,6 @@ textarea { width: 100%; margin-bottom: 4px; }
 #toolbar select { min-width: 0; }
 #negative { min-height: 40px; }
 #progress { width: 100%; height: 6px; }
-#preview { object-fit: contain; max-height: 220px; width: 100%; margin-top: 8px; }
 #status { white-space: pre-wrap; margin: 6px 0; }
 footer { justify-content: space-between; margin-top: 12px; opacity: .85; }
 [hidden] { display: none; }
@@ -93,8 +103,7 @@ footer { justify-content: space-between; margin-top: 12px; opacity: .85; }
 #modeMenu { flex-direction: column; flex-shrink: 0; background-color: #464646; border: 1px solid #303030; }
 #modeMenu .modeOption { flex: 0 0 26px; height: 26px; }
 #modeMenu .commandArt { justify-content: flex-start; padding: 0 8px; }
-#modeMenu .modeOption[data-selected=true] .commandArt { background-color: #5a829e; }
-#modeMenu .modeOption:hover .commandArt, #modeMenu .commandHit:focus + .commandArt { background-color: #626262; }
+#modeMenu .modeOption[data-selected=true] .commandArt { --command-fill: #5a829e; --command-hover: #658ba6; --command-pressed: #4d7089; }
 #modeMenu img { flex: 0 0 16px; width: 16px; height: 16px; margin-right: 6px; }
 #modeMenu span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 #modeFace { min-width: 22px; padding: 2px; }
@@ -105,8 +114,7 @@ footer { justify-content: space-between; margin-top: 12px; opacity: .85; }
   overflow-y: auto; overflow-x: hidden; margin-bottom: 6px; background-color: #464646; border: 1px solid #303030; }
 #styleMenu .styleOption { flex: 0 0 26px; height: 26px; border: 0; border-radius: 0; }
 #styleMenu .styleOption .commandArt { justify-content: flex-start; padding: 0 10px; color: #eee; }
-#styleMenu .styleOption[aria-selected=true] .commandArt { background-color: #5a829e; }
-#styleMenu .styleOption:hover .commandArt, #styleMenu .commandHit:focus + .commandArt { background-color: #626262; }
+#styleMenu .styleOption[aria-selected=true] .commandArt { --command-fill: #5a829e; --command-hover: #658ba6; --command-pressed: #4d7089; }
 #styleMenu img { flex: 0 0 16px; width: 16px; height: 16px; margin-right: 8px; }
 #styleMenu span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 #styleMenu [role=separator] { height: 1px; flex-shrink: 0; background-color: #666; }
@@ -125,8 +133,6 @@ footer { justify-content: space-between; margin-top: 12px; opacity: .85; }
   width: 26px; height: 25px; flex-shrink: 0;
 }
 .iconCommand .commandArt { border-radius: 2px; }
-.iconCommand .commandHit:not(:disabled):hover + .commandArt,
-#liveLayerActions .commandHit:not(:disabled):hover + .commandArt { background-color: #626262; }
 .iconCommand img { width: 16px; height: 16px; flex-shrink: 0; }
 #liveActions { flex-shrink: 0; }
 #liveParams { flex-wrap: nowrap; min-height: 26px; color: #eee; }
@@ -147,8 +153,7 @@ footer { justify-content: space-between; margin-top: 12px; opacity: .85; }
 .stepButtons { display: flex; flex-direction: column; width: 14px; flex-shrink: 0; }
 .liveNumber > .stepButtons { margin-left: auto; }
 .stepButtons .stepFace { flex: 0 0 11px; width: 14px; height: 11px; }
-.stepButtons .commandArt { background-color: #565656; }
-.stepButtons .commandHit:not(:disabled):hover + .commandArt { background-color: #666; }
+.stepButtons .commandArt { --command-fill: #565656; --command-hover: #626262; }
 .stepGlyph { color: #ddd; font-size: 10px; line-height: 10px; }
 #liveSeed { flex: 1; width: 75px; }
 #liveStrength { flex: 1 1 58px; min-width: 25px; height: 24px; position: relative; touch-action: none; }
@@ -172,7 +177,6 @@ body[data-workspace=live] #toolbar { height: 26px; margin: 0 0 7px; }
 body[data-workspace=live] #toolbar > #workspaceFace { width: 38px; margin: 0 6px 0 0; }
 body[data-workspace=live] #stylePicker { margin-right: 6px; }
 body[data-workspace=live] #styleFace { height: 26px; }
-body[data-workspace=live] #styleFace .commandArt { border: 1px solid #303030; border-radius: 3px; background-image: linear-gradient(#606060, #515151); }
 @media (max-width:330px) {
   #liveParams { flex-wrap: wrap; }
   #liveParams > * { margin-bottom: 3px; }
@@ -204,25 +208,77 @@ body[data-workspace=generation] #queueToggleFace { width: 62px; height: 28px; al
 .queueArrow { margin-left: auto; padding-right: 3px; }
 body[data-workspace=generation] #workspaceFace, body[data-workspace=generation] #settingsToggleFace { background: transparent; border: 0; }
 body[data-workspace=generation] #progress { box-sizing: border-box; border: 1px solid #303030; border-radius: 3px; }
-body[data-workspace=generation] #styleFace .commandArt, body[data-workspace=generation] #generateFace .commandArt,
-body[data-workspace=generation] #regionMaskFace .commandArt, body[data-workspace=generation] #modeFace .commandArt { border: 1px solid #303030; border-radius: 3px;
-  background-color: #575757; background-image: linear-gradient(#606060, #515151); }
-body[data-workspace=generation] #styleFace:hover .commandArt, body[data-workspace=generation] #generateFace:hover .commandArt,
-body[data-workspace=generation] #modeFace:hover .commandArt { background-color: #626262; background-image: none; }
-
 .commandFace { position: relative; box-sizing: border-box; min-width: 0; height: 24px; }
 .commandArt, .commandFace > .commandHit { position: absolute; left: 0; top: 0; box-sizing: border-box; width: 100%; height: 100%; margin: 0; }
-.commandArt { display: flex; flex-direction: row; align-items: center; justify-content: center; color: #eeeeee; }
+.commandArt {
+  display: flex; flex-direction: row; align-items: center; justify-content: center; color: #eee;
+  background-color: var(--command-fill, transparent);
+  background-image: var(--command-gradient, none);
+}
 .commandArt img { flex-shrink:0; object-fit:contain; }
 #settingsToggleFace img { width:16px; height:16px; }
 #addControlFace img, #addRegionFace img { width:20px; height:20px; }
 .commandFace > .commandHit { min-width: 0; min-height: 0; padding: 0; border: 0; opacity: 0; z-index: 1; }
-.commandHit:focus + .commandArt { border: 1px solid #76a1b9; }
-.commandHit:disabled + .commandArt { opacity: .55; }
+.panelButton:not([aria-disabled=true]) { cursor: pointer; }
+.panelButton[aria-disabled=true] { cursor: default; }
+.panelButton > span, .panelButton > img { cursor: inherit; }
+.textButton {
+  --button-outline: var(--uxp-host-text-color, #dedede);
+  --button-hover-text: var(--uxp-host-background-color, #505050);
+  display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box;
+  min-width: 48px; min-height: 24px; padding: 1px 12px; border: 2px solid var(--button-outline);
+  border-radius: 12px; color: var(--button-outline); font-size: 12px; font-weight: 600;
+}
+@media (prefers-color-scheme: dark) {
+  .textButton { --button-outline: #dedede; --button-hover-text: #242424; }
+}
+.textButton:not([aria-disabled=true]):hover { background-color: var(--button-outline); color: var(--button-hover-text); }
+.textButton[aria-disabled=true] { opacity: .55; }
+.textButton:focus { border-color: #76a1b9; }
+.commandHit:not([aria-disabled=true]):hover + .commandArt, .commandHit.commandArt:not([aria-disabled=true]):hover {
+  background-color: var(--command-hover, #565656);
+  background-image: var(--command-hover-gradient, none);
+}
+.commandHit:not([aria-disabled=true])[data-pressed] + .commandArt,
+.commandHit.commandArt:not([aria-disabled=true])[data-pressed], .textButton:not([aria-disabled=true])[data-pressed] {
+  background-color: var(--command-pressed, #3b3b3b);
+  background-image: linear-gradient(var(--command-pressed, #3b3b3b), var(--command-pressed, #3b3b3b));
+}
+.textButton:not([aria-disabled=true])[data-pressed] { color: #eee; }
+.commandHit:focus + .commandArt, .commandHit.commandArt:focus { --command-border: #76a1b9; border: 1px solid #76a1b9; }
+.commandHit[aria-disabled=true] + .commandArt { opacity: .55; }
+#generate.commandHit {
+  --command-fill: #575757;
+  --command-gradient: linear-gradient(#606060, #515151);
+  --command-hover: #5a5a5a;
+  --command-hover-gradient: linear-gradient(#636363, #545454);
+  border: 1px solid var(--command-border, #303030);
+  border-radius: 3px;
+  opacity: 1;
+}
+#generate.commandHit[aria-disabled=true] { opacity: .55; cursor: default; }
+body[data-workspace=generation] #styleFace .commandArt, body[data-workspace=upscale] #styleFace .commandArt,
+body[data-workspace=live] #styleFace .commandArt, body[data-workspace=animation] #styleFace .commandArt,
+#modeFace .commandArt, body[data-workspace=generation] #regionMaskFace .commandArt {
+  --command-fill: #575757;
+  --command-hover: #626262;
+  --command-gradient: linear-gradient(#606060, #515151);
+  border: 1px solid var(--command-border, #303030);
+  border-radius: 3px;
+}
 #styleFace .commandArt { padding: 1px 5px; }
 #queueToggleFace .commandArt { justify-content: flex-start; padding: 0 2px; }
 #queueIcon { width:23px; height:23px; margin-right:2px; }
 #settingsToggleFace { flex-shrink: 0; }
+
+body[data-workspace=upscale] #tileStyleSlot > #styleRow { margin-bottom: 6px; }
+body[data-workspace=upscale] #styleFace { height: 26px; }
+body[data-workspace=upscale] #stylePicker { margin-right: 6px; }
+body[data-workspace=upscale] #generateRow { height: 35px; margin-bottom: 6px; }
+body[data-workspace=upscale] #generateFace { height: 35px; margin: 0; }
+body[data-workspace=upscale] #queueToggleFace { width: 62px; margin: 0 0 0 6px; }
+#upscaleOptions, #tileOptions, #upscaleOptions label, #tileOptions label,
+#upscaleOptions span, #tileOptions span { color: #eee; }
 
 #animationQuality, #animationModes, #animationDisplay { display: none; }
 body[data-workspace=animation] { padding: 2px 4px 0 0; font-size:13px; display:flex; flex-direction:column; height:100vh; box-sizing:border-box; }
@@ -249,16 +305,13 @@ body[data-workspace=animation] #animationModes { display: flex; flex-direction: 
 body[data-workspace=animation] #animationDisplay { display: flex; margin-top:6px; flex-direction: column; flex:1 0 0; min-height:0; }
 #animationImage { width:100%; height:0; min-height:0; flex:1; object-fit:contain; object-position:top left; }
 body[data-workspace=animation] #generateFace { height:31px; margin:0; }
-body[data-workspace=animation] #generateFace .commandArt, body[data-workspace=animation] #styleFace .commandArt { border: 1px solid #303030; background-color: #575757; border-radius: 3px; }
 body[data-workspace=animation] #addRegionFace, body[data-workspace=animation] #modeFace,
 body[data-workspace=animation] #generateIcon, body[data-workspace=animation] #history,
-body[data-workspace=animation] #modeMenu, body[data-workspace=animation] #customInpaint,
-body[data-workspace=animation] #preview, body[data-workspace=animation] #result { display:none !important; }
+body[data-workspace=animation] #modeMenu, body[data-workspace=animation] #customInpaint { display:none !important; }
 
 #animationModes label:first-child { margin-right:6px; }
 #animationModes input { width:14px; height:14px; margin:0 5px 0 0; accent-color:#969696; }
-body[data-workspace=animation] #animationQuality, body[data-workspace=animation] #animationTarget,
-body[data-workspace=animation] #generateFace .commandArt, body[data-workspace=animation] #styleFace .commandArt {
+body[data-workspace=animation] #animationQuality, body[data-workspace=animation] #animationTarget {
   border-radius:3px; background-color:#575757; background-image:linear-gradient(#606060,#515151);
 }
 body[data-workspace=animation] #progress { box-sizing:border-box; border:1px solid #303030; border-radius:3px; }
@@ -277,11 +330,11 @@ body[data-workspace=custom] #toolbar > #workspaceFace { width:38px; min-height:2
 #graphParams { overflow-y:auto; overflow-x:hidden; min-height:26px; max-height:65vh; }
 #graphParams .graphHeader, #graphParams .graphParam { display:flex; align-items:center; flex-direction:row; margin:0 2px 6px 0; }
 .graphHeader { height:20px; min-height:20px; justify-content:space-between; color:#eee; }
-.graphHeader > span, .graphHeader > button { color:#eee; }
+.graphHeader > span, .graphHeader > .panelButton { color:#eee; }
 .graphHeader .commandFace { width:20px; height:20px; flex:0 0 20px; }
-.graphHeader button, #graphModeMenu button, #graphOutputs button { background:transparent; border:0; color:#eee; margin:0; text-align:left; }
-.graphHeader button { padding:0; min-height:20px; }
-.graphHeader button.graphReset { width:20px; min-width:20px; }
+.graphHeader .panelButton, #graphModeMenu .panelButton, #graphOutputs .panelButton { background-color:transparent; border:0; border-radius:0; color:#eee; margin:0; text-align:left; }
+.graphHeader .panelButton { padding:0; min-height:20px; }
+.graphHeader .graphReset { width:20px; min-width:20px; }
 .graphParam label { flex:0 0 66px; margin:0 6px 0 0; color:#eee; }
 .graphParam.grouped { padding-left:16px; }
 .graphParam.grouped label { flex-basis:50px; }
@@ -295,29 +348,43 @@ body[data-workspace=custom] #toolbar > #workspaceFace { width:38px; min-height:2
 .graphParam input[type=checkbox] { flex:0 0 20px; }
 #graphSplitter { height:4px; margin:0 0 9px; cursor:ns-resize; background-color:#555; }
 #graphModeMenu { flex-direction:column; margin:0 9px; }
-#graphModeMenu button { display:flex; align-items:center; height:26px; }
+#graphModeMenu .panelButton { display:flex; align-items:center; justify-content:flex-start; height:26px; }
 #graphModeMenu img { margin-right:6px; }
 body[data-workspace=custom] #strengthRow, body[data-workspace=custom] #customInpaint, body[data-workspace=custom] #modeMenu,
 body[data-workspace=custom] #conditioning, body[data-workspace=custom] #graphStyleSlot #settingsToggleFace { display:none !important; }
 body[data-workspace=custom] #generateRow { height:35px; margin:0 9px 6px; }
 body[data-workspace=custom] #generateFace { height:35px; margin:0; }
-body[data-workspace=custom] #generateFace .commandArt { border:1px solid #303030; border-radius:3px; background-color:#575757; background-image:linear-gradient(#606060,#515151); }
 body[data-workspace=custom] #generateIcon { width:24px; height:24px; margin-right:4px; }
 body[data-workspace=custom] #modeFace { width:24px; height:35px; margin:0; border:0; }
-body[data-workspace=custom] #modeFace .commandArt { border:1px solid #303030; border-radius:3px; background-color:#575757; }
+body[data-workspace=custom] #modeFace .commandArt { --command-gradient: none; }
 body[data-workspace=custom] #queueToggleFace { height:28px; margin:3px 0 0 4px; align-self:flex-start; }
 body[data-workspace=custom] #progress { margin:0 9px; width:auto; box-sizing:border-box; border:1px solid #303030; border-radius:3px; }
 body[data-workspace=custom] #graphApplyLive { padding:2px; margin:0; }
 body[data-workspace=custom] #status:empty, body[data-workspace=custom] #documentState:empty {display:none;}
 
-#history { align-content:flex-start; align-items:flex-start; flex-shrink:0; overflow-y:auto; max-height:70vh; }
+#resultSection { display:none; flex:1 0 112px; min-height:0; flex-direction:column; overflow:hidden; }
+body:not([data-workspace=animation]) #panelLayout[data-has-history=true] > #panelScroll { flex:0 1 auto; }
+body:not([data-workspace=animation]) #panelLayout[data-has-history=true] > #resultSection { display:flex; }
+#panelLayout[data-graph-preview=true] > #panelScroll { flex:0 1 auto; }
+#panelLayout[data-graph-preview=true] > #resultSection { display:flex; }
+body[data-workspace=custom] #panelLayout[data-graph-preview=false] > #resultSection { display:none; }
+#history { align-content:flex-start; align-items:flex-start; flex:1 1 auto; min-height:110px; overflow:auto; }
 body[data-workspace=generation] #toolbar, body[data-workspace=generation] #livePromptRow,
 body[data-workspace=generation] #strengthRow, body[data-workspace=generation] #generateRow,
 body[data-workspace=generation] #progress, body[data-workspace=generation] #status,
 body[data-workspace=generation] #documentState { flex-shrink:0; }
-body[data-workspace=generation] #preview { flex:1 1 120px; min-height:0; }
+#graphPreview { flex:0 1 160px; height:160px; min-height:0; width:100%; object-fit:contain; margin-top:8px; }
+#result {
+  display:none; flex:0 0 36px; height:36px; box-sizing:border-box; margin:0; padding:4px;
+  background-color:var(--uxp-host-background-color, #505050);
+}
+body[data-workspace=generation] #result,
+body[data-workspace=upscale] #result,
+body[data-workspace=custom] #panelLayout:not([data-graph-preview]) > #result { display:flex; }
+#result[data-has-selection=false] > .panelButton { display:none; }
+#result > :last-child { margin-right:0; }
 #historyMenu { position:fixed; width:192px; z-index:12; flex-direction:column; background-color:#464646; border:1px solid #303030; padding:2px 0; }
-#historyMenu button, #history .historyHeader { color:#eee; text-align:left; min-height:0; padding:2px 8px; margin:0; border:0; background-color:transparent; }
+#historyMenu .panelButton, #history .historyHeader { color:#eee; text-align:left; min-height:0; padding:2px 8px; margin:0; border:0; background-color:transparent; }
 .historyMenuRow { display:flex; flex-direction:row; align-items:center; justify-content:flex-start; position:relative; height:25px; padding-left:27px; color:#eee; }
 .historyMenuRow.disabled span { color:#949494; }
 .historyMenuRow:hover { background-color:#586f82; }
@@ -327,6 +394,9 @@ body[data-workspace=generation] #preview { flex:1 1 120px; min-height:0; }
 .historyThumb { position:relative; box-sizing:border-box; flex-shrink:0; border:1px solid transparent; }
 .historyThumb.historySelected { border-color:#969696; }
 .historyHit { position:absolute; top:0; bottom:0; left:0; right:0; width:100%; height:100%; opacity:0; min-width:0; min-height:0; z-index:1; margin:0; padding:0; }
+.historyHit:not([aria-disabled=true])[data-pressed], #historyMenu .historyHit:not([aria-disabled=true])[data-pressed] {
+  opacity:1; color:transparent; background-color:rgba(0,0,0,.35);
+}
 .historyImage { position:absolute; top:0; left:2px; width:calc(100% - 4px); height:calc(100% - 3px); object-fit:contain; }
 .historyTint { position:absolute; top:0; left:2px; display:none; background-color:rgba(90,130,158,.30); pointer-events:none; }
 .historySelected .historyTint { display:block; }
@@ -335,7 +405,6 @@ body[data-workspace=generation] #preview { flex:1 1 120px; min-height:0; }
 .historyActions .commandFace { height:24px; background-color:rgba(64,64,64,.85); border:1px solid #999; }
 .historyApply { flex:1; min-width:0; }
 .historyContext { width:24px; margin-left:2px; }
-body[data-workspace=generation] #result, body[data-workspace=custom] #result { display:none !important; }
 
 .controlBar { flex-wrap: nowrap; align-items: center; margin: 0 0 2px; min-height: 26px; }
 .controlBar select { flex: 2; min-width: 0; margin: 0 3px 0 0; }
