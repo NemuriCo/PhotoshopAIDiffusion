@@ -14,7 +14,7 @@ from prepare_core import PIN, REF
 
 
 PROJECT_PATHS = (
-    ".gitignore", "LICENSE", "NOTICE.md", "README.md", "docs/RELEASING.md", "bridge", "plugin", "scripts",
+    ".gitignore", "LICENSE", "NOTICE.md", "README.md", "docs/RELEASING.md", "docs/RELEASE-README.md", "bridge", "comfy_extension", "plugin", "scripts",
     "tests", "requirements.txt", "package.json", "package-lock.json", "start-bridge.cmd", "package-ccx.cmd",
     "install-ccx.cmd",
 )

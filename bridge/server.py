@@ -250,7 +250,7 @@ def local_comfy_url(value):
     return f"http://127.0.0.1:{port}"
 
 
-def application(engine, exchange=None):
+def application(engine, exchange=None, *, managed_by_comfy=False):
     activity = BridgeActivity()
 
     @web.middleware
@@ -278,11 +278,14 @@ def application(engine, exchange=None):
         return web.json_response({"bridge": BRIDGE_VERSION, "history_storage": settings.history_storage, "upstream": "1.53.0", "comfy": engine.url,
                                   "connected": engine.connected.is_set(), "exchange": str(exchange), "preferences": True,
                                   "historyBytes": engine.history_bytes,
-                                  "animation_snapshot_limit": MAX_ANIMATION_SNAPSHOT, "managed_shutdown": True,
+                                  "animation_snapshot_limit": MAX_ANIMATION_SNAPSHOT,
+                                  "managed_shutdown": not managed_by_comfy, "managed_by_comfy": managed_by_comfy,
                                   "stopping": activity.stopping},
                                  headers={"Cache-Control": "no-store"})
 
     async def stop_bridge(request):
+        if managed_by_comfy:
+            raise web.HTTPConflict(text="此 Bridge 由 ComfyUI 管理，请在 ComfyUI 中重启。")
         if engine.has_pending_jobs or activity.requests > 1:
             raise web.HTTPConflict(text="Bridge 正在处理请求或生成任务，请稍后再试。")
         activity.stopping = True
@@ -315,6 +318,8 @@ def application(engine, exchange=None):
             if not isinstance(payload, dict):
                 raise ValueError("需要服务器网址")
             target = local_comfy_url(payload.get("server_url"))
+            if managed_by_comfy and target != engine.url:
+                raise ValueError("请选择启动此 Bridge 的 ComfyUI 地址。")
         async with submission_lock:
             await engine.connect(target)
         styles = Styles.list()
@@ -769,15 +774,19 @@ async def serve(engine, *, port=7823, idle_timeout=IDLE_TIMEOUT):
     print("Bridge 已按请求停止。" if app[ACTIVITY].stopping else "Bridge 空闲超时，正常退出。")
 
 
+def load_settings():
+    settings.language = "zh-cn"
+    if settings.default_path.is_file() and settings.default_path.resolve() == settings.default_path:
+        settings.load()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--comfy-port", type=int, default=8188)
     args = parser.parse_args()
     if not 1 <= args.comfy_port <= 65535:
         parser.error("ComfyUI port must be 1..65535")
-    settings.language = "zh-cn"
-    if settings.default_path.is_file() and settings.default_path.resolve() == settings.default_path:
-        settings.load()
+    load_settings()
     try:
         asyncio.run(serve(Engine(f"http://127.0.0.1:{args.comfy_port}")))
     except (KeyboardInterrupt, web.GracefulExit):

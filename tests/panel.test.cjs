@@ -453,7 +453,7 @@ function bridgeFolderFixture(path = "C:\\Project Fixtures") {
 const bridgeStorageFixture = () => ({localFileSystem:{async getFolder(){return bridgeFolderFixture();},
   async createPersistentToken(){return "fixture-token";}}});
 
-test("Connect chooses a Bridge folder once, restores it after reload, and reselects if moved",async()=>{
+test("Connect uses an explicitly selected legacy Bridge folder and restores it after reload",async()=>{
   const host={app:{version:"24.7",documents:{length:0}},action:{}};
   const requests=[], launches=[];
   let launched=false, blocked=false, rejectLaunch=false, permissionError=false, probes=0;
@@ -505,9 +505,13 @@ test("Connect chooses a Bridge folder once, restores it after reload, and resele
   permissionError=false;rejectLaunch=true;
   chosenFolder={isFolder:true,async getEntry(){throw Error("File not found");}};
   await el.connect.handlers.click();
-  assert.match(el.status.textContent,/找不到 start-bridge.cmd/);
+  assert.match(el.connectionError.textContent,/已安装 Bridge 扩展/);
+  assert.equal(selections,0);
+  await el.bridgeChooseFolder.handlers.click();
+  assert.match(el.bridgeControlError.textContent,/找不到 start-bridge.cmd/);
   assert.equal(storage.size,0);
   chosenFolder=bridgeFolderFixture();
+  await el.bridgeChooseFolder.handlers.click();
   await el.connect.handlers.click();
   assert.match(el.connectionError.textContent,/User cancelled/);
   assert.ok(!requests.includes("/connect"));
@@ -552,6 +556,37 @@ test("Connect chooses a Bridge folder once, restores it after reload, and resele
   assert.match(moved.bridgeControlError.textContent,/已选择 Bridge 文件夹/);
   assert.equal(storage.get("bridgeFolderToken"),"grant-4");
   assert.equal(launches.length,4);
+});
+
+test("A ComfyUI-managed Bridge supplies the local port and hides standalone controls", async () => {
+  let online = true;
+  const comfy = "http://127.0.0.1:8200";
+  const api = async (url, init) => {
+    const path = new URL(url).pathname;
+    if (path === "/health") {
+      if (!online) throw Error("Connection refused");
+      return {ok:true,json:async()=>({managed_by_comfy:true,comfy})};
+    }
+    if (path === "/connect") {
+      assert.equal(JSON.parse(init.body).server_url,"127.0.0.1:8200");
+      return {ok:true,json:async()=>({...catalog,comfy})};
+    }
+    if (path === "/jobs") return {ok:true,json:async()=>({ids:[]})};
+    assert.fail(path);
+  };
+  const uxp = {host:{version:"24.7"},storage:bridgeStorageFixture(),
+    shell:{openPath:async()=>assert.fail("The panel must not launch the managed Bridge")}};
+  const host = {app:{version:"24.7",documents:{length:0}},action:{}};
+  const panel = mountPanel(host,api,{uxp,"./zh-cn.json":require("../dist/plugin/zh-cn.json")});
+  await wait(0);
+  await panel.mainConnect.handlers.click();
+  assert.equal(panel.serverUrl.value,"127.0.0.1:8200");
+  assert.equal(panel.serverUrl.disabled,true);
+  assert.equal(panel.bridgeRestart.disabled,true);
+  assert.equal(panel.bridgeChooseFolder.style.display,"none");
+  online = false;
+  await panel.connect.handlers.click();
+  assert.match(panel.connectionError.textContent,/已安装 Bridge 扩展/);
 });
 
 test("connection settings can start, stop and restart the Bridge separately", async () => {
@@ -834,6 +869,7 @@ test("a hidden panel renews Bridge activity until destroyed and reconnects after
   assert.equal(el.connectionNotice.style.display,"flex");
   assert.equal(heartbeat,undefined);
   assert.equal(launches,0);
+  await el.bridgeChooseFolder.handlers.click();
   await el.mainConnect.handlers.click();
   assert.equal(launches,1);
   assert.equal(el.connectionNotice.style.display,"none");

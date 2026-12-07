@@ -1,0 +1,73 @@
+"""Assemble the tested CCX, ComfyUI extension, source and installation guide."""
+
+from pathlib import Path
+from shutil import copy2
+from tempfile import TemporaryDirectory
+from zipfile import ZIP_DEFLATED, ZipFile
+
+from package_ccx import PACKAGES, ROOT, package_path, validate_build
+from prepare_core import REF, prepare
+
+
+EXTENSION = "photoshop-ai-diffusion-bridge"
+
+
+def collect_files(base, destination, suffixes):
+    result = {}
+    for path in sorted(base.rglob("*")):
+        if path.is_symlink() or path.resolve() != path:
+            raise ValueError(f"Unexpected link in release input: {path}")
+        if path.is_file() and path.suffix in suffixes and "__pycache__" not in path.parts:
+            name = path.relative_to(base).as_posix()
+            result[f"{destination}/{name}"] = path
+    return result
+
+
+def build_extension(version, release):
+    with TemporaryDirectory(dir=release, prefix="extension-") as temporary:
+        path = Path(temporary)
+        runtime = path / ".runtime"
+        prepare(runtime)
+        files = {
+            "__init__.py": ROOT / "comfy_extension/__init__.py",
+            "requirements.txt": ROOT / "requirements.txt",
+            "plugin/manifest.json": ROOT / "plugin/manifest.json",
+            "LICENSE": ROOT / "LICENSE",
+            "NOTICE.md": ROOT / "NOTICE.md",
+            "README.md": ROOT / "docs/RELEASE-README.md",
+        }
+        files.update(collect_files(ROOT / "bridge", "bridge", {".py"}))
+        files.update(collect_files(runtime / "core", ".runtime/core", {
+            "", ".csv", ".json", ".md", ".py", ".pyi", ".txt", ".typed",
+        }))
+        files.update(collect_files(REF / "ai_diffusion/tags", "reference/krita-ai-diffusion/ai_diffusion/tags", {".csv", ".md"}))
+        output = path / f"AI-Diffusion-{version}-ComfyUI-Bridge.zip"
+        with ZipFile(output, "w", compression=ZIP_DEFLATED) as archive:
+            for name, source in sorted(files.items()):
+                archive.write(source, f"{EXTENSION}/{name}")
+        with ZipFile(output) as archive:
+            if set(archive.namelist()) != {f"{EXTENSION}/{name}" for name in files} or archive.testzip():
+                raise ValueError("Extension archive verification failed")
+        output.replace(release / output.name)
+
+
+def main():
+    version = validate_build()
+    release = ROOT / "dist/releases" / f"v{version}"
+    if release.resolve() != release:
+        raise ValueError("Release output must remain within the project")
+    release.mkdir(parents=True, exist_ok=True)
+    build_extension(version, release)
+    for source, name in (
+        (package_path(version), f"AI-Diffusion-{version}.ccx"),
+        (PACKAGES / f"AI-Diffusion-{version}-source.zip", f"AI-Diffusion-{version}-source.zip"),
+        (ROOT / "docs/RELEASE-README.md", "README.md"),
+    ):
+        if (release / name).resolve() != release / name:
+            raise ValueError(f"Linked release output: {name}")
+        copy2(source, release / name)
+    print(release)
+
+
+if __name__ == "__main__":
+    main()

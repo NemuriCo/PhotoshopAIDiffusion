@@ -8,13 +8,9 @@
 
 ## 安装与连接
 
-准备同一版本的 `.ccx` 安装包和 `-source.zip` 源码包。Bridge 可以放在任意目录。[打包与分发](docs/RELEASING.md)
+下载同一版本的 Photoshop `.ccx` 和 ComfyUI Bridge 扩展 ZIP。扩展装进 `ComfyUI/custom_nodes` 后，Bridge 随 ComfyUI 启动。在 Photoshop 打开「增效工具 → AI Diffusion → AI 图像生成」，点「连接」。[安装与 GGUF 说明](docs/RELEASE-README.md)
 
-1. **准备 Bridge。** 解压源码包，在解压目录中运行 `.\scripts\setup.cmd --bridge-only`。需要 Python 3.11 或 3.12。
-2. **安装并打开插件。** 安装 `.ccx` 后重启 Photoshop，在「增效工具 → AI Diffusion → AI 图像生成」打开面板。
-3. **连接本地 ComfyUI。** 启动 ComfyUI，再点面板上的「连接」。首次启动 Bridge 时，选择包含 `start-bridge.cmd` 的项目目录，并在 Adobe 的提示中允许启动。
-
-ComfyUI 默认地址为 `127.0.0.1:8188`。在「设置 → 连接」可以改地址、重新选择 Bridge 文件夹、管理 Bridge，以及检测模型和缺失资源。也可双击 `start-bridge.cmd` 手动启动，运行日志在 `.runtime/logs`。
+从源码运行独立 Bridge 时，仍可使用 `scripts/setup.cmd --bridge-only` 和 `start-bridge.cmd`，或在插件设置中显式选择包含启动脚本的项目目录。[打包与分发](docs/RELEASING.md)
 
 ## 主要功能
 

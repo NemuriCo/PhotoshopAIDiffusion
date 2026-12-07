@@ -63,6 +63,7 @@ let bridgeStarting = false;
 type BridgeAction = "start" | "stop" | "restart";
 let bridgeAction: BridgeAction | undefined;
 let bridgeManaged = false;
+let bridgeHostedByComfy = false;
 let bridgeProvidesSettings = false;
 type Sampling = {sampler:string; scheduler:string; steps:number; cfg:number; snap?:(number|null)[]};
 type Preset = ModeStyle & PickerStyle & Sampling & { checkpoint: string; live_sampling:Sampling & {snap?:(number|null)[]}; edit: boolean; unblur: boolean; controls: Modes };
@@ -552,7 +553,7 @@ function controls() {
     preferences.value<number>("resolution_multiplier",1));
   generate.disabled = busy || link !== "catalog" || (upscale ? !canUpscale : !preset) || !documentId || !!documentError;
   connect.disabled = mainConnect.disabled = busy;
-  serverUrl.disabled = busy;
+  serverUrl.disabled = busy || bridgeHostedByComfy;
   updateBridgeControls();
   resultControls();
   generation.refresh(documentId,preset,presets,selectionMode,Number(strength.value)<100,upscale,conditioning.contextLayers(),lang.value);
@@ -1126,6 +1127,7 @@ type BridgeHealth = {
   animation_snapshot_limit?: number;
   history_storage?: number;
   managed_shutdown?: boolean;
+  managed_by_comfy?: boolean;
   stopping?: boolean;
 };
 
@@ -1153,6 +1155,7 @@ function applyBridgeHealth(health: BridgeHealth) {
   }
   if (typeof health.historyBytes==="number") retainedHistory=health.historyBytes;
   bridgeManaged = health.managed_shutdown === true;
+  bridgeHostedByComfy = health.managed_by_comfy === true;
   bridgeProvidesSettings = health.preferences === true;
   if (!bridgeProvidesSettings) preferences.unavailable();
   if (typeof health.exchange === "string") exchange = health.exchange;
@@ -1173,13 +1176,15 @@ function updateBridgeControls() {
     : bridgeAction === "stop" ? tr("正在停止…", "Stopping…")
     : bridgeAction === "start" || bridgeStarting ? tr("正在启动…", "Starting…")
     : running ? tr("运行中", "Running") : checking ? tr("正在检查…", "Checking…") : tr("未运行", "Stopped");
-  el<HTMLButtonElement>("bridgeStart").disabled = busy || checking || running;
+  el<HTMLButtonElement>("bridgeStart").disabled = busy || checking || running || bridgeHostedByComfy;
   el<HTMLButtonElement>("bridgeStop").disabled = el<HTMLButtonElement>("bridgeRestart").disabled =
     busy || !running || !bridgeManaged;
   const chooseFolder = el<HTMLButtonElement>("bridgeChooseFolder");
-  chooseFolder.style.display = bridgeCanLaunch ? "" : "none";
+  chooseFolder.style.display = bridgeCanLaunch && !bridgeHostedByComfy ? "" : "none";
   chooseFolder.disabled = busy;
-  el("bridgeControlHint").textContent = running && !bridgeManaged
+  el("bridgeControlHint").textContent = bridgeHostedByComfy
+    ? tr("Bridge 随 ComfyUI 启动和退出。", "Bridge starts and stops with ComfyUI.")
+    : running && !bridgeManaged
     ? tr("当前 Bridge 需要手动重启一次，才能使用面板里的停止和重启。", "Restart this Bridge manually once to enable the Stop and Restart controls.")
     : tr("停止或重启会清除仅保存在 Bridge 会话中的结果。", "Stopping or restarting clears results stored only in the Bridge session.");
   el("preferenceStatus").textContent = preferences.available ? ""
@@ -1202,7 +1207,8 @@ function bridgeOffline(error: unknown) {
   const reason = (error as Error | undefined)?.message || String(error);
   const hint = reason.includes("Manifest entry not found")
     ? tr("Photoshop 拒绝了插件访问本地中转服务。请确认当前安装包的网络权限。", "Photoshop denied access to the local bridge. Check the installed plugin's network permissions.")
-    : tr("无法访问本地中转服务。", "The local bridge is unavailable.");
+    : tr("无法访问本地中转服务。请启动已安装 Bridge 扩展的 ComfyUI，再点「连接」。",
+         "The local bridge is unavailable. Start ComfyUI with the Bridge extension installed and connect again.");
   el("connectionError").textContent = hint + "\n" + reason;
 }
 
@@ -1296,7 +1302,8 @@ async function readyBridge(manual: boolean, restartLauncher?: string) {
       if (!manual) throw new BridgeResponseError(tr("Bridge 正在停止。", "Bridge is stopping."));
       await waitForBridgeStop(true);
     } catch (error) {
-      if (!manual || !missingBridge(error) || !bridgeCanLaunch)
+      if (!manual || !missingBridge(error) || !bridgeCanLaunch || bridgeHostedByComfy ||
+          !(bridgeFolder || localStorage.getItem(bridgeFolderKey)))
         throw error;
     }
   }
@@ -1342,7 +1349,12 @@ async function connectToComfy(preferred?: string, manual = false, reconnectAddre
     const health = await readyBridge(manual,restartLauncher);
     applyBridgeHealth(health);
     await loadBridgePreferences();
-    if (!manual && !savedServerUrl && health.comfy) serverUrl.value = health.comfy.replace(/^http:\/\//, "");
+    if (health.managed_by_comfy && health.comfy) {
+      requested = comfyAddress(health.comfy);
+      serverUrl.value = requested;
+    } else if (!manual && !savedServerUrl && health.comfy) {
+      serverUrl.value = health.comfy.replace(/^http:\/\//, "");
+    }
   } catch (e) {
     bridgeOffline(e);
     say(e instanceof BridgeLauncherError ? e.message : "");
@@ -1371,8 +1383,10 @@ async function connectToComfy(preferred?: string, manual = false, reconnectAddre
   }
   if (manual && reconnectAddress === undefined) {
     connectionCheckedAt = new Date().toLocaleTimeString();
-    serverUrl.value = savedServerUrl = requested;
-    try { localStorage.setItem(serverUrlKey, savedServerUrl); } catch { /* Keep the address for this session. */ }
+    if (!bridgeHostedByComfy) {
+      serverUrl.value = savedServerUrl = requested;
+      try { localStorage.setItem(serverUrlKey, savedServerUrl); } catch { /* Keep the address for this session. */ }
+    }
   }
   canLargeCanvas=data.large_canvas===true;
   canGenerateRegion=data.generation_region===true;
@@ -1457,7 +1471,9 @@ function manageBridge(action: BridgeAction) {
     updateBridgeControls();
     try {
       let restartLauncher: string | undefined;
-      if (action !== "start") {
+      if (action === "start" && !bridgeFolder && !localStorage.getItem(bridgeFolderKey)) {
+        await bridgeLauncher(true);
+      } else if (action !== "start") {
         if (outstanding.size || observing.size || live.active || graphLive.active || recording || startingRecord || importing.size)
           throw new Error(tr("请先结束生成、实时预览或录制，再停止或重启 Bridge。", "Finish generation, live preview or recording before stopping or restarting the bridge."));
         if (action === "restart") restartLauncher = await bridgeLauncher();

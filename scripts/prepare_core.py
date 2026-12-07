@@ -26,7 +26,7 @@ from ..util import PluginError, client_logger as log
     (dst / "model/control.py").write_text(imports + "\n" + presets,
                                          encoding="utf-8")
 
-def prepare():
+def prepare(runtime=ROOT / ".runtime"):
     if (REF / ".git").exists():
         revision = check_output(["git", "-C", str(REF), "rev-parse", "HEAD"], text=True).strip()
     else:
@@ -34,7 +34,7 @@ def prepare():
     if revision != PIN:
         raise RuntimeError(f"Expected v1.53.0 ({PIN}), found {revision}")
     src = REF / "ai_diffusion"
-    dst = ROOT / ".runtime/core/ai_diffusion"
+    dst = runtime / "core/ai_diffusion"
     dst.mkdir(parents=True, exist_ok=True)
     for name in ("backend", "presets", "styles", "language", "websockets/src"):
         copytree(src / name, dst / name, dirs_exist_ok=True,
