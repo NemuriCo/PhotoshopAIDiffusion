@@ -1,4 +1,5 @@
 import {createPanelButton} from "./panel-button.js";
+import {PopupMenu,labeledPopupButton,popupItem} from "./popup-menu.js";
 import { Bounds, Capture, inputBounds, readHostPixels, Layer } from "./host.js";
 import { Folder, PngHost, readLayerPng } from "./png-host.js";
 
@@ -158,6 +159,7 @@ function intersection(a: Bounds, b: Bounds) {
 function hasArea(b: Bounds) { return b.right > b.left && b.bottom > b.top; }
 
 export class ConditioningLayers {
+  private controlMenus = new Map<Control,{popup:PopupMenu;trigger:HTMLElement}>();
   private documents = new Map<number, Bindings>();
   private editDocuments = new Map<number, Bindings>();
   private loaded = new Set<number>();
@@ -344,6 +346,8 @@ export class ConditioningLayers {
     this.locale = locale; this.modes = modes || {}; this.draw();
   }
   private draw() {
+    for (const {popup} of this.controlMenus.values()) popup.dispose();
+    this.controlMenus.clear();
     const tr = this.tr, bound = this.bindings(), docId=this.id;
     const addControl = this.el("addControl") as HTMLButtonElement, addRegion = this.el("addRegion") as HTMLButtonElement;
     addControl.setAttribute("data-tooltip", tr("添加控制层\n用选中的图层引导生成，可选择涂鸦、参考等模式。", "Add Control Layer\nGuide generation using the selected layer, with modes such as scribble and reference."));
@@ -560,10 +564,27 @@ export class ConditioningLayers {
       const advanced = document.createElement("div");
       advanced.className = "controlAdvanced";
       const actions = row(advanced);
-      const specs = Object.entries(this.modes);
-      const options: [string, string][] = specs.map(([id, s]) => [id, tr(s.label, s.label)]);
+      const options: [string, string][] = Object.entries(this.modes).map(([id, s]) => [id, tr(s.label, s.label)]);
       if (!options.some(([id]) => id===control.mode)) options.push([control.mode, control.mode]);
-      menu(line, options, control.mode, v => { control.mode = v; this.lastControlMode.set(control.region || bound,v); this.draw(); });
+      const caption=spec ? tr(spec.label,spec.label) : control.mode;
+      const glyph=(id:string)=>this.modes[id] ? "control-"+id : undefined;
+      const trigger=labeledPopupButton("controlModePicker",caption,glyph(control.mode));
+      trigger.title=caption;
+      const arrow=document.createElement("span");
+      arrow.className="controlModeArrow";arrow.textContent="▾";arrow.setAttribute("aria-hidden","true");
+      trigger.appendChild(arrow);
+      const choices=document.createElement("div");
+      choices.className="controlModeMenu";choices.style.display="none";
+      choices.setAttribute("role","listbox");choices.setAttribute("aria-label",tr("控制模式","Control Mode"));
+      line.appendChild(trigger);line.appendChild(choices);
+      const popup=new PopupMenu(trigger,choices,{minWidth:180,showAll:true});
+      this.controlMenus.set(control,{popup,trigger});
+      for (const [id,label] of options) choices.appendChild(popupItem(label,glyph(id),id===control.mode,()=>{
+        popup.close(true);
+        if (id===control.mode) return;
+        control.mode=id;this.lastControlMode.set(control.region || bound,id);this.persist(docId);this.draw();
+        this.controlMenus.get(control)?.trigger.focus();
+      }));
       if (supported) layerMenu(line, control);
       if (supported) {
         const inDetails = this.narrow && adjustable;

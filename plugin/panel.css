@@ -136,7 +136,35 @@ textarea { width: 100%; margin-bottom: 4px; }
 footer { justify-content: space-between; margin-top: 12px; opacity: .85; }
 [hidden] { display: none; }
 
-#modeMenu { flex-direction: column; flex-shrink: 0; background-color: #464646; border: 1px solid #303030; }
+.panelPopup {
+  display:none; position:fixed; z-index:16; box-sizing:border-box; flex-direction:column;
+  margin:0; overflow:auto; background-color:#383838; color:#eee; border:1px solid #2c2c2c;
+}
+.panelPopupAll { overflow:hidden; }
+.panelPopupAll:not([data-columns="1"]) { flex-direction:row; }
+.popupColumn { display:flex; flex:1; min-width:0; flex-direction:column; }
+.panelPopupAll .popupItem { box-sizing:border-box; }
+.popupColumn .popupItem { padding:0 4px; font-size:12px; line-height:12px; white-space:normal; }
+.popupColumn .popupItem img { width:14px; height:14px; flex-basis:14px; margin-right:4px; }
+.popupColumn .popupItem span { white-space:normal; word-break:break-word; }
+[data-popup-covered=true] { visibility:hidden; }
+.popupEditorMirror {
+  position:fixed; z-index:15; pointer-events:none; box-sizing:border-box; overflow:hidden;
+  padding:4px; border:1px solid #393939; color:#eee; background-color:var(--uxp-host-input-background-color,#383838);
+  line-height:17px; white-space:pre-wrap; word-break:break-word;
+}
+.popupEditorMirrorNegative { background-color:#443535; border-color:#4c3232; }
+.popupEditorMirror[data-empty=true] { color:#a2a2a2; }
+.popupItem {
+  display:flex; flex:0 0 26px; height:26px; min-width:0; align-items:center;
+  margin:0; padding:0 7px; border:0; border-radius:0; color:#eee; white-space:nowrap;
+}
+.popupItem[aria-selected=true] { background-color:#506d83; }
+.popupItem:hover { background-color:#59778d; }
+.popupItem[data-pressed] { background-color:#445e72; }
+.popupItem:focus { outline:1px solid #7496ac; outline-offset:-1px; }
+.popupItem img, .controlModePicker img { width:16px; height:16px; flex:0 0 16px; margin-right:7px; }
+.popupItem span, .controlModePicker span { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; }
 #modeMenu .modeOption { flex: 0 0 26px; height: 26px; }
 #modeMenu .commandArt { justify-content: flex-start; padding: 0 8px; }
 #modeMenu .modeOption[data-selected=true] .commandArt { --command-fill: #5a829e; --command-hover: #658ba6; --command-pressed: #4d7089; }
@@ -146,8 +174,7 @@ footer { justify-content: space-between; margin-top: 12px; opacity: .85; }
 #stylePicker { flex: 1; min-width: 0; position: relative; }
 #styleFace { width: 100%; min-height: 24px; }
 #styleLabel { flex: 1; min-width: 0; text-align: left; margin: 0 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#styleMenu { flex-direction: column; flex-shrink: 0; box-sizing: border-box; max-height: 262px;
-  overflow-y: auto; overflow-x: hidden; margin-bottom: 6px; background-color: #464646; border: 1px solid #303030; }
+#styleMenu { overflow-x:hidden; }
 #styleMenu .styleOption { flex: 0 0 26px; height: 26px; border: 0; border-radius: 0; }
 #styleMenu .styleOption .commandArt { justify-content: flex-start; padding: 0 10px; color: #eee; }
 #styleMenu .styleOption[aria-selected=true] .commandArt { --command-fill: #5a829e; --command-hover: #658ba6; --command-pressed: #4d7089; }
@@ -379,7 +406,7 @@ body[data-workspace=custom] #toolbar > #workspaceFace { width:38px; min-height:2
 .graphHeader { height:20px; min-height:20px; justify-content:space-between; color:#eee; }
 .graphHeader > span, .graphHeader > .panelButton { color:#eee; }
 .graphHeader .commandFace { width:20px; height:20px; flex:0 0 20px; }
-.graphHeader .panelButton, #graphModeMenu .panelButton, #graphOutputs .panelButton { background-color:transparent; border:0; border-radius:0; color:#eee; margin:0; text-align:left; }
+.graphHeader .panelButton, #graphOutputs .panelButton { background-color:transparent; border:0; border-radius:0; color:#eee; margin:0; text-align:left; }
 .graphHeader .panelButton { padding:0; min-height:20px; }
 .graphHeader .graphReset { width:20px; min-width:20px; }
 .graphParam label { flex:0 0 66px; margin:0 6px 0 0; color:#eee; }
@@ -394,9 +421,6 @@ body[data-workspace=custom] #toolbar > #workspaceFace { width:38px; min-height:2
 .graphNumber .stepButtons .stepFace { flex-basis: 12px; height:12px; }
 .graphParam input[type=checkbox] { flex:0 0 20px; }
 #graphSplitter { height:4px; margin:0 0 9px; cursor:ns-resize; background-color:#555; }
-#graphModeMenu { flex-direction:column; margin:0 9px; }
-#graphModeMenu .panelButton { display:flex; align-items:center; justify-content:flex-start; height:26px; }
-#graphModeMenu img { margin-right:6px; }
 body[data-workspace=custom] #strengthRow, body[data-workspace=custom] #customInpaint, body[data-workspace=custom] #modeMenu,
 body[data-workspace=custom] #conditioning, body[data-workspace=custom] #graphStyleSlot #settingsToggleFace { display:none !important; }
 body[data-workspace=custom] #generateRow { height:35px; margin:0 9px 6px; }
@@ -468,7 +492,14 @@ body[data-workspace=custom] #panelLayout:not([data-graph-preview]) > #result { d
 
 .controlBar { flex-wrap: nowrap; align-items: center; margin: 0 0 2px; min-height: 26px; }
 .controlBar select { flex: 2; min-width: 0; margin: 0 3px 0 0; }
-.controlBar select:first-child { flex: 1.5; }
+.controlModePicker {
+  display:flex; flex:1.5; min-width:0; height:24px; align-items:center; margin:0 3px 0 0; padding:0 5px;
+  border:1px solid #363636; border-radius:3px; white-space:nowrap; color:#eee;
+  background-color:#424242; background-image:linear-gradient(#4a4a4a,#3b3b3b);
+}
+.controlModePicker:hover, .controlModePicker[aria-expanded=true] { border-color:#666; }
+.controlModePicker[data-pressed] { background-color:#383838; background-image:none; }
+.controlModePicker .controlModeArrow { flex:0 0 auto; margin-left:4px; }
 .controlTrack { position: relative; flex: 1; min-width: 40px; height: 23px; margin: 0 4px; }
 .controlTrack .controlPreset, .controlTrack .controlAmount { position: absolute; top: 0; left: 0; width: 100%; min-width: 0; height: 23px; margin: 0; opacity: 0; }
 .controlGroove { position: absolute; left: 0; right: 0; top: 10px; height: 4px; border: 1px solid #343434; background-color: #646464; }

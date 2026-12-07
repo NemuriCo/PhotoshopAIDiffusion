@@ -1,4 +1,5 @@
 import {createPanelButton} from "./panel-button.js";
+import {PopupMenu} from "./popup-menu.js";
 import type {Bounds, Host} from "./host.js";
 import {DocumentSettings} from "./graph-document.js";
 
@@ -61,7 +62,9 @@ export class GenerationModes {
   private key = "";
   private prompts = new Map<string,[string,string]>();
   private signature = "";
-  private open = false;
+  private modeAvailable = false;
+  private popup = new PopupMenu(field("mode"),field("modeMenu"),
+    {anchor:field("modeFace"),minWidth:172,enabled:()=>this.modeAvailable});
   private hasRegions=false;
   private linked=false;
   setRegions(hasRegions:boolean,linked:boolean){
@@ -73,7 +76,6 @@ export class GenerationModes {
   constructor(private tr:Translate, private changed:()=>void, private storage?:DocumentSettings<SavedGeneration>,
     private report:(message:string)=>void=console.error) {
     for(const id of ["positive","negative"])field(id).addEventListener("input",()=>this.save());
-    field("mode").addEventListener("click",()=>{if (field("workspace").value==="custom") return; this.open=!this.open; this.changed();});
     field("regionMask").addEventListener("click",()=>{
       if(!this.linked || !this.hasRegions || this.id===undefined)return;
       this.state.regionOnly=!this.state.regionOnly;
@@ -152,13 +154,15 @@ export class GenerationModes {
     field("regionMask").setAttribute("aria-pressed",String(!!this.state.regionOnly));
     field("regionMaskIcon").setAttribute("src","assets/region-alpha"+(regionOnly?"-active":"")+"-dark.png");
     const show=!upscale && (!!selection || regionOnly || canToggle);
+    this.modeAvailable=show && (!workspace || workspace==="generation");
+    if (!this.modeAvailable) this.popup.close();
     const custom=(!!selection || regionOnly) && this.state.mode==="custom" && !upscale;
     field("modeFace").style.display=show?"flex":"none";
     field("customInpaint").style.display=custom?"flex":"none";
     const signature=JSON.stringify([id,base?.id,active?.id,canToggle,base?.edit,active?.can_focus,active?.can_seamless,
       editing,this.state.mode,refine,selection,regionView,regionOnly,this.state.regionOnly,upscale,locale,custom?layers.map(l=>[l.id,l.name]):[]]);
     if (this.signature!==signature) {
-      this.signature=signature; this.open=false;
+      this.signature=signature; this.popup.close();
       const menu=field("modeMenu"); menu.innerHTML="";
       const choices=modeChoices(!!selection,refine,!!base?.edit,!!base?.edit_style,regionView && !!this.state.regionOnly);
       for (const item of choices) {
@@ -181,7 +185,7 @@ export class GenerationModes {
         button.addEventListener("click",()=>{
           this.state.mode=item.mode;
           if (item.editing!==undefined) this.state.editing=item.editing;
-          this.open=false; this.save(); this.changed();
+          this.popup.close(true); this.save(); this.changed();
         });
         menu.appendChild(row);
       }
@@ -203,7 +207,6 @@ export class GenerationModes {
       field("fillMethod").disabled=refine || editing; field("seamless").disabled=!active?.can_seamless;
       field("focusOption").style.display=active?.can_focus?"flex":"none";
     }
-    field("modeMenu").style.display=show && this.open?"flex":"none";
     if (!upscale && workspace!=="custom" && workspace!=="animation") {
       const mode=this.resolved(selection);
       const label=editing?"Edit":refine?"Refine":regionOnly?"Generate":!selection?"Generate":mode==="custom"?"Generate":operations[mode]!;

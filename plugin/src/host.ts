@@ -142,8 +142,11 @@ export function checkCaptureArea(frame: Capture, area = frame.area) {
   if ((area.right-area.left)*(area.bottom-area.top) > maxPixels) throw new Error("读取区域超过 8 Mi 像素，请选择较小区域");
 }
 
-export function checkResultArea(frame: Capture) {
-  checkBounds(frame,frame.area);
+export function checkResultArea(frame: Capture, {allowOutsideCanvas = false} = {}) {
+  const {left,top,right,bottom} = frame.area;
+  if (![left,top,right,bottom].every(Number.isSafeInteger) || frame.width<=0 || frame.height<=0 ||
+      right-left!==frame.width || bottom-top!==frame.height) throw Error("结果图像的回写区域无效");
+  if (!allowOutsideCanvas) checkBounds(frame,frame.area);
   if (frame.width*frame.height>32*1024*1024) throw Error("结果图像超过回写像素上限");
 }
 
@@ -319,7 +322,7 @@ async function deletePreviewLayer(host:Host, document:number, layer:number) {
   if (failure) throw Error(String(failure.message || "无法移除画布预览图层"));
 }
 
-export type ResultLayout = {top?:boolean; group?:boolean; mask?:boolean; hideLayer?:number; validate?:()=>void};
+export type ResultLayout = {top?:boolean; group?:boolean; mask?:boolean; hideLayer?:number; allowOutsideCanvas?:boolean; validate?:()=>void};
 function findDocumentLayer(layers:Layer[], id:number):Layer|undefined {
   for (const layer of layers) {
     if (layer.id===id) return layer;

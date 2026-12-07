@@ -120,13 +120,20 @@ const readBridge = (url, options={}) => {
   return Promise.resolve({ok:true,json:async()=>config.catalogResponses[route]});
 };
 function bundled(name) {
-  if(name==="uxp" && config.scene==="connection")return {host:require(name).host,shell:{openPath:async path=>{
-    if(path!==modules["bridge-launcher.json"].path || !path.endsWith("\\start-bridge.cmd") || !simulateOffline)
-      throw Error("启动的不是项目 Bridge 文件");
-    bridgeLaunches++;
-    setTimeout(()=>{simulateOffline=false;},450);
-    return "";
-  }}};
+  if(name==="uxp" && config.scene==="connection"){
+    const uxp=require(name), fs=uxp.storage.localFileSystem;
+    const folder=()=>fs.getEntryWithUrl(config.bridgeFolder);
+    return {host:uxp.host,storage:{localFileSystem:{getFolder:folder,
+      createPersistentToken:entry=>fs.createPersistentToken(entry),
+      getEntryForPersistentToken:token=>fs.getEntryForPersistentToken(token),
+    }},shell:{openPath:async path=>{
+      const entry=await (await folder()).getEntry("start-bridge.cmd");
+      if(path!==entry.nativePath || !simulateOffline)throw Error("启动的不是项目 Bridge 文件");
+      bridgeLaunches++;
+      setTimeout(()=>{simulateOffline=false;},450);
+      return "";
+    }}};
+  }
   if(name==="uxp" && config.scene==="generation"){
     const uxp=require(name);
     return {host:uxp.host,storage:uxp.storage};
@@ -496,6 +503,7 @@ try {
       if(config.scene==="connection"){
         simulateOffline=true;
         await click(el("connect"));
+        for(let i=0;i<50 && bridgeLaunches===0;i++)await sleep(100);
         if(bridgeLaunches!==1 || el("connect").textContent!=="正在启动…")throw Error("中转服务未进入启动状态");
         for(let i=0;i<50 && !el("connection").textContent.startsWith("已连接");i++)await sleep(100);
         if(bridgeLaunches!==1 || !el("connection").textContent.startsWith("已连接"))throw Error("中转服务就绪后未自动连接");

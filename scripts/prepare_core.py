@@ -27,7 +27,10 @@ from ..util import PluginError, client_logger as log
                                          encoding="utf-8")
 
 def prepare():
-    revision = check_output(["git", "-C", str(REF), "rev-parse", "HEAD"], text=True).strip()
+    if (REF / ".git").exists():
+        revision = check_output(["git", "-C", str(REF), "rev-parse", "HEAD"], text=True).strip()
+    else:
+        revision = (REF / "SOURCE_REVISION").read_text(encoding="ascii").strip()
     if revision != PIN:
         raise RuntimeError(f"Expected v1.53.0 ({PIN}), found {revision}")
     src = REF / "ai_diffusion"
@@ -51,6 +54,8 @@ def prepare():
     util = util[:start] + paths + util[end:]
     (dst / "util.py").write_text(util.replace("log_dir = _get_log_dir()\n", ""), encoding="utf-8")
     copy2(REF / "LICENSE", dst.parent / "LICENSE")
+    copy2(ROOT / "NOTICE.md", dst.parent / "NOTICE.md")
+    copy2(src / "websockets/LICENSE", dst / "websockets/LICENSE")
     prepare_control_presets(src, dst)
     # Custom parameter discovery is independent of the Krita document and its Qt widgets.
     custom = (src / "model/custom_workflow.py").read_text(encoding="utf-8")

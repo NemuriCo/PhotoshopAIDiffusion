@@ -95,7 +95,8 @@ class DevTools:
 async def compare(widths, versions):
     subprocess.run([sys.executable, "-B", str(ROOT / "scripts/capture_krita_ui.py"), *map(str,widths)],check=True)
     sources = {}
-    for archive in sorted((ROOT / "dist/packages").glob("PhotoshopAIDiffusion-*.ccx")):
+    packages = ROOT / "dist/packages"
+    for archive in sorted((*packages.glob("PhotoshopAIDiffusion-*.ccx"), *packages.glob("AI-Diffusion-*.ccx"))):
         with ZipFile(archive) as z:
             version = json.loads(z.read("manifest.json"))["version"]
             if not versions or version in versions:

@@ -14,6 +14,7 @@ from zipfile import ZipFile
 from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QImage, QColor
 from PIL import Image
+from package_ccx import package_path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
@@ -22,7 +23,7 @@ from bridge.animation import scan_keyframes
 
 def check(photoshop):
     version = json.loads((ROOT / "plugin/manifest.json").read_bytes())["version"]
-    archive = ROOT / "dist/packages" / f"PhotoshopAIDiffusion-{version}.ccx"
+    archive = package_path(version)
     with ZipFile(archive) as package:
         names = ["host.js","png-host.js","recording.js"]
         if "graph-host.js" in package.namelist():

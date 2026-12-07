@@ -1,10 +1,18 @@
 import type {Size, UpscaleDestination} from "./host.js";
+import {PopupMenu} from "./popup-menu.js";
 
 type Translator = (zh: string, en: string) => string;
 type StyleCapability = {edit: boolean; unblur: boolean};
 const get = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const input = (id: string) => get<HTMLInputElement>(id);
 const select = (id: string) => get<HTMLSelectElement>(id);
+const workspaces = [
+  ["chooseGeneration","generation","生成","Generate"],
+  ["chooseUpscale","upscale","放大","Upscale"],
+  ["chooseLive","live","实时","Live"],
+  ["chooseAnimation","animation","动画","Animation"],
+  ["chooseGraph","custom","节点","Graph"],
+] as const;
 function selectedValue(menu: HTMLSelectElement) {
   // Photoshop can display the default option before the native control exposes its value.
   return menu.value || menu.selectedOptions?.[0]?.getAttribute("value") || menu.getAttribute("value") || "";
@@ -25,11 +33,11 @@ function choices(id: string, entries: [string, string][], fallback: string) {
 }
 export function upscaleLabels(tr: Translator) {
   get("workspace").title = tr("切换工作区","Switch between workspaces: image generation, upscaling, live preview and animation.");
-  get("chooseGeneration").textContent = tr("生成","Generate");
-  get("chooseAnimation").textContent = tr("动画","Animation");
-  get("chooseGraph").textContent = tr("工作流","Graph");
-  get("chooseLive").textContent = tr("实时","Live");
-  get("chooseUpscale").textContent = tr("放大","Upscale");
+  get("workspaceMenu").setAttribute("aria-label",tr("工作区","Workspace"));
+  for (const [id,,zh,en] of workspaces) {
+    get(id+"Label").textContent=tr(zh,en);
+    get(id).setAttribute("aria-label",tr(zh,en));
+  }
   get("upscaleDestinations").setAttribute("aria-label", tr("放大结果去向", "Upscale destination"));
   get("upscaleCurrentLabel").textContent = destinationLabel(tr, "current");
   get("upscaleNewLabel").textContent = destinationLabel(tr, "new");
@@ -66,6 +74,8 @@ export function updateUpscale(preset: StyleCapability | undefined, tr: Translato
   const active = inUpscale(), settings = upscaleSettings(), tiled = active && settings.refine;
   const slot = get(tiled ? "tileStyleSlot" : "mainStyleSlot"), styleRow = get("styleRow");
   if (styleRow.parentElement !== slot) slot.appendChild(styleRow);
+  const gear=get("settingsToggleFace"), gearSlot=active && !tiled ? get("toolbar") : styleRow;
+  if (gear.parentElement!==gearSlot) gearSlot.appendChild(gear);
   get("mainStyleSlot").style.display = active ? "none" : "flex";
   get("generateIcon").style.display = active ? "none" : "block";
   for (const [id, visible, display] of [
@@ -94,14 +104,16 @@ export function updateUpscale(preset: StyleCapability | undefined, tr: Translato
   return valid && (!!settings.model || (settings.refine && settings.factor === 1)) && (!settings.refine || !!preset);
 }
 export function bindUpscale(changed: () => void, workspaceChanged: () => void) {
-  get("workspace").addEventListener("click", () => {
-    const menu = get("workspaceMenu"); menu.style.display = menu.style.display === "flex" ? "none" : "flex";
-  });
-  for (const [id,value] of [["chooseGeneration","generation"],["chooseUpscale","upscale"],["chooseLive","live"],["chooseAnimation","animation"],["chooseGraph","custom"]] as const) {
-    get(id).addEventListener("click", () => {
+  const trigger=input("workspace");
+  const menu=new PopupMenu(trigger,get("workspaceMenu"),{anchor:get("workspaceFace"),minWidth:142});
+  for (const [id,value] of workspaces) {
+    const item=get(id);
+    item.setAttribute("aria-selected",String((trigger.value || "generation")===value));
+    item.addEventListener("click", () => {
       input("workspace").value = value;
       get("workspaceIcon").setAttribute("src","assets/workspace-" + (value === "upscale" ? "upscaling" : value) + "-dark.png");
-      get("workspaceMenu").style.display = "none"; changed();
+      for (const [option,key] of workspaces) get(option).setAttribute("aria-selected",String(key===value));
+      menu.close(true); changed();
       workspaceChanged();
     });
   }

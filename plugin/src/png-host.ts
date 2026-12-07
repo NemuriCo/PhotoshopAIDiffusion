@@ -235,7 +235,7 @@ export async function applyPng(host: PngHost, frame: Capture, data: ArrayBuffer,
       const history=await context.hostControl.suspendHistory({documentID:target.id,name});
       let commit=false;
       try {
-        if (frame.inputSize || layout?.validate) checkResultArea(frame);
+        if (frame.inputSize || layout?.validate || layout?.allowOutsideCanvas) checkResultArea(frame,layout);
         else checkCaptureArea(frame);
         const layer=await pngLayerImporter(host,target)(file,frame.area);
         layer.name=name;

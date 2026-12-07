@@ -1,7 +1,7 @@
 {
-  "name": "photoshop-ai-diffusion",
+  "name": "ai-diffusion-uxp",
   "private": true,
-  "version": "0.13.7",
+  "version": "0.13.14",
   "scripts": {
     "build": "tsc -p plugin && node scripts/build.mjs",
     "test": "npm run build && node --test tests/adapter.test.cjs tests/panel.test.cjs tests/animation.test.cjs"

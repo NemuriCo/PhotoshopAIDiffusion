@@ -6,20 +6,34 @@ const { setTimeout: wait } = require("node:timers/promises");
 
 // Event and HTTP contract tests on the built panel. Photoshop rendering is a separate check.
 class Element {
-  constructor(tag) { this.tag = tag; this.handlers = {}; this.style = {}; this.children = []; this.value = ""; }
-  set innerHTML(value) { assert.equal(value, ""); this.children = []; this.value = ""; }
-  appendChild(child) { this.children.push(child); }
-  addEventListener(event, fn) { this.handlers[event] = fn; }
+  constructor(tag) { this.tag = tag; this.handlers = {}; this.style = {}; this.children = []; this.value = ""; this.scrollTop=0; this.scrollLeft=0; }
+  set innerHTML(value) { assert.equal(value, ""); for (const child of this.children) child.parentElement=undefined; this.children = []; this.value = ""; }
+  appendChild(child) {
+    if(child.parentElement?.children) child.parentElement.children=child.parentElement.children.filter(item=>item!==child);
+    child.parentElement=this;
+    this.children.push(child);
+  }
+  remove() {
+    if(this.parentElement) this.parentElement.children=this.parentElement.children.filter(child=>child!==this);
+    this.parentElement=undefined;
+  }
+  addEventListener(event, fn) {
+    const previous=this.handlers[event];
+    this.handlers[event]=previous ? (...args)=>{const result=previous(...args);return fn(...args) ?? result;} : fn;
+  }
   dispatchEvent(event) { return this.handlers[event.type]?.(event); }
   setAttribute(key, value) { this[key] = value; }
   getAttribute(key) { return this[key]; }
   removeAttribute(key) { delete this[key]; }
   get classList() { return {contains: name => (this.className || "").split(" ").includes(name)}; }
+  get tagName() { return this.tag?.toUpperCase(); }
   querySelectorAll(selector) {
     const tags=selector.split(",").map(tag=>tag.trim());
     return this.children.flatMap(child=>[...(tags.some(tag=>tag.startsWith(".") ? child.classList.contains(tag.slice(1)) : child.tag===tag)
       ? [child] : []), ...child.querySelectorAll(selector)]);
   }
+  contains(element) { return this===element || this.children.some(child=>child.contains(element)); }
+  getBoundingClientRect() { return {top:0,left:0,bottom:0,right:0,width:0,height:0}; }
   focus() {}
 }
 function panelButtons(document, timers = {}) {
@@ -27,6 +41,146 @@ function panelButtons(document, timers = {}) {
   runInNewContext(readFileSync("dist/plugin/panel-button.js", "utf8"), {document, exports, Event, ...timers});
   return exports;
 }
+function panelPopups(document,buttons=panelButtons(document),schedule=setTimeout) {
+  const exports={};
+  runInNewContext(readFileSync("dist/plugin/popup-menu.js","utf8"),{document,exports,require:()=>buttons,setTimeout:schedule});
+  return exports;
+}
+test("panel menus float above editors and close without shifting their original row", () => {
+  const rect=(left,top,width,height)=>({left,top,width,height,right:left+width,bottom:top+height});
+  const surface=new Element(),scroll=new Element(),row=new Element(),input=new Element("textarea");
+  const outside=new Element("select"),trigger=new Element(),menu=new Element(),secondTrigger=new Element(),secondMenu=new Element();
+  surface.appendChild(scroll);scroll.appendChild(row);scroll.appendChild(input);scroll.appendChild(outside);
+  for (const child of [trigger,menu,secondTrigger,secondMenu]) row.appendChild(child);
+  surface.getBoundingClientRect=()=>rect(0,0,300,230);
+  trigger.getBoundingClientRect=()=>rect(12,190,29,26);
+  secondTrigger.getBoundingClientRect=()=>rect(164,16,28,24);
+  menu.getBoundingClientRect=()=>rect(0,0,142,79);
+  input.getBoundingClientRect=()=>rect(5,70,288,110);
+  input.value="a visible prompt";
+  outside.getBoundingClientRect=()=>rect(162,110,100,24);
+  let focused="",selected="";
+  trigger.focus=()=>focused="trigger";
+  const document=Object.assign(new Element(),{body:surface,
+    createElement:tag=>new Element(tag),getElementById:id=>({panelLayout:surface,panelScroll:scroll})[id]});
+  const {PopupMenu,popupItem}=panelPopups(document);
+  new PopupMenu(trigger,menu,{minWidth:142});
+  new PopupMenu(secondTrigger,secondMenu,{minWidth:142});
+  const choice=popupItem("实时","workspace-live",true,()=>selected="实时");
+  choice.focus=()=>focused="choice";
+  menu.appendChild(choice);
+  trigger.handlers.keydown({key:"ArrowDown",target:trigger,preventDefault(){}});
+  assert.equal(menu.parentElement,surface);
+  assert.deepEqual(row.children,[trigger,secondTrigger]);
+  assert.equal(menu.style.visibility,"");
+  assert.equal(menu.style.top,"161px");
+  assert.equal(menu.style.width,"142px");
+  assert.equal(input["data-popup-covered"],"true");
+  assert.equal(surface.querySelectorAll(".popupEditorMirror")[0].children[0].textContent,"a visible prompt");
+  assert.equal(outside["data-popup-covered"],undefined);
+  assert.equal(focused,"choice");
+  assert.equal(choice.children[0].src,"assets/workspace-live-dark.png");
+  choice.handlers.click();
+  assert.equal(selected,"实时");
+  menu.handlers.keydown({key:"Escape",target:choice,preventDefault(){}});
+  assert.equal(input["data-popup-covered"],undefined);
+  assert.equal(surface.querySelectorAll(".popupEditorMirror").length,0);
+  assert.equal(menu.parentElement,surface);
+  assert.equal(focused,"trigger");
+  trigger.handlers.click();
+  document.handlers.pointerdown({target:secondTrigger});
+  assert.equal(trigger["aria-expanded"],"true");
+  secondTrigger.handlers.click();
+  assert.equal(trigger["aria-expanded"],"false");
+  assert.equal(secondTrigger["aria-expanded"],"true");
+  assert.equal(secondMenu.style.visibility,"");
+  scroll.handlers.scroll();
+  assert.equal(secondTrigger["aria-expanded"],"true");
+  scroll.scrollTop=42;
+  scroll.handlers.scroll();
+  assert.equal(secondTrigger["aria-expanded"],"true");
+  document.handlers.pointerdown({target:outside});
+  assert.equal(secondTrigger["aria-expanded"],"false");
+});
+
+test("popup ignores hidden editors even when Photoshop reports stale editor bounds", () => {
+  const rect=(left,top,width,height)=>({left,top,width,height,right:left+width,bottom:top+height});
+  const surface=new Element(),trigger=new Element(),menu=new Element();
+  const prompts=new Element(),regional=new Element("textarea"),positive=new Element("textarea");
+  const negativeField=new Element(),negative=new Element("textarea");
+  for (const child of [trigger,menu,prompts]) surface.appendChild(child);
+  for (const child of [positive,regional,negativeField]) prompts.appendChild(child);
+  negativeField.appendChild(negative);
+  surface.getBoundingClientRect=()=>rect(0,0,300,250);
+  trigger.getBoundingClientRect=()=>rect(7,6,29,26);
+  for (const field of [regional,negative,positive]) field.getBoundingClientRect=()=>rect(7,38,280,100);
+  positive.value="actively displayed prompt";
+  regional.value="hidden region prompt";
+  negative.value="hidden negative prompt";
+  regional.style.display="none";
+  let hideNegative=true;
+  const document=Object.assign(new Element(),{body:surface,createElement:tag=>new Element(tag),
+    getElementById:id=>id==="panelLayout"?surface:undefined,defaultView:{addEventListener(){},getComputedStyle(node){
+      return {display:node===negativeField && hideNegative ? "none" : node.style.display,
+        visibility:node.getAttribute("data-popup-covered")==="true" ? "hidden" : node.style.visibility};
+    }}});
+  const {PopupMenu,popupItem,refreshPanelPopup}=panelPopups(document);
+  new PopupMenu(trigger,menu,{minWidth:142});
+  menu.appendChild(popupItem("放大",undefined,true,()=>{}));
+  const mirrors=()=>surface.querySelectorAll(".popupEditorMirror").map(m=>m.children[0].textContent);
+  prompts.style.display="none";
+  trigger.handlers.click();
+  assert.equal(trigger["aria-expanded"],"true");
+  assert.deepEqual(mirrors(),[]);
+  assert.equal(positive["data-popup-covered"],undefined);
+  prompts.style.display="block";
+  refreshPanelPopup();
+  assert.deepEqual(mirrors(),[positive.value]);
+  refreshPanelPopup();
+  assert.deepEqual(mirrors(),[positive.value]);
+  hideNegative=false;
+  refreshPanelPopup();
+  assert.deepEqual(mirrors(),[positive.value,negative.value]);
+  prompts.style.display="none";
+  refreshPanelPopup();
+  assert.deepEqual(mirrors(),[]);
+  assert.equal(negative["data-popup-covered"],undefined);
+});
+
+test("all control options fit without scrolling and first open waits for host layout", () => {
+  const rect=(left,top,width,height)=>({left,top,width,height,right:left+width,bottom:top+height});
+  const surface=new Element(),trigger=new Element(),menu=new Element();
+  surface.appendChild(trigger);surface.appendChild(menu);
+  let height=500, ready=false;
+  surface.getBoundingClientRect=()=>rect(0,0,240,height);
+  trigger.getBoundingClientRect=()=>rect(14,68,ready?98:0,24);
+  const document=Object.assign(new Element(),{body:surface,createElement:tag=>new Element(tag),
+    getElementById:id=>id==="panelLayout"?surface:undefined});
+  const frames=[], nextFrame=()=>frames.shift()();
+  const {PopupMenu,popupItem}=panelPopups(document,undefined,fn=>frames.push(fn));
+  new PopupMenu(trigger,menu,{minWidth:180,showAll:true});
+  const labels=Array.from({length:15},(_,i)=>"Mode "+i);
+  for (const label of labels) menu.appendChild(popupItem(label,"control-reference",false,()=>{}));
+  const options=()=>menu.querySelectorAll(".popupItem").map(item=>item["aria-label"]);
+  trigger.handlers.click();
+  assert.equal(menu.style.visibility,"hidden");
+  ready=true;
+  nextFrame();
+  assert.equal(menu["data-columns"],"1");
+  assert.equal(menu.style.height,"392px");
+  assert.equal(menu.style.maxHeight,"none");
+  assert.equal(menu.style.visibility,"");
+  assert.deepEqual(options(),labels);
+  trigger.handlers.click();
+
+  height=280;
+  trigger.handlers.click();
+  assert.equal(menu["data-columns"],"2");
+  assert.equal(menu.style.height,"210px");
+  assert.equal(menu.children.length,2);
+  assert.deepEqual(options(),labels);
+  assert.ok(parseInt(menu.style.top)+parseInt(menu.style.height)<=height-3);
+});
 test("preferences save only fields changed in the dialog and restore the saved value after reopen", async () => {
   const groups = new Map();
   const document = {
@@ -236,13 +390,14 @@ function mountPanel(host,fetch,overrides={},storage=new Map(), timers={
   };
   const styleEditor = {};
   const buttons = panelButtons(document);
+  const popups = panelPopups(document,buttons);
   const preferences = {};
   runInNewContext(readFileSync("dist/plugin/preferences.js", "utf8"), {document, exports: preferences, require: () => buttons});
   runInNewContext(readFileSync("dist/plugin/style-editor.js", "utf8"), {document, exports: styleEditor, require: () => buttons});
   const upscale = {};
-  runInNewContext(readFileSync("dist/plugin/upscale.js", "utf8"), {document, exports: upscale});
+  runInNewContext(readFileSync("dist/plugin/upscale.js", "utf8"), {document, exports: upscale,require:()=>popups});
   const queue = {};
-  runInNewContext(readFileSync("dist/plugin/queue.js", "utf8"), {document, exports: queue});
+  runInNewContext(readFileSync("dist/plugin/queue.js", "utf8"), {document, exports: queue,require:()=>popups});
   const generation = {};
   const modules = {"./region-thumbnails.js":require("../dist/plugin/region-thumbnails.js"),"./generation.js":generation,"./queue.js": queue,
     "photoshop": host, "uxp": {host: {version: "24.7", uiLocale: "en_US"},entrypoints:{setup({panels:{diffusion}}){
@@ -251,9 +406,9 @@ function mountPanel(host,fetch,overrides={},storage=new Map(), timers={
       assert.equal(typeof diffusion.destroy,"function");
     }}},
     "./zh-cn.json": {translations: {}}, "./manifest.json": require("../dist/plugin/manifest.json"),
-    "./bridge-launcher.json": {path:"C:\\Project Fixtures\\start-bridge.cmd"}, "./host.js": require("../dist/plugin/host.js"),
+    "os": {platform:()=>"win32"}, "./host.js": require("../dist/plugin/host.js"),
     "./png-host.js": {chooseExchange: () => assert.fail("PNG access requested during connection")},
-    "./style-editor.js": styleEditor, "./upscale.js": upscale, "./panel-button.js": buttons, "./preferences.js": preferences
+    "./style-editor.js": styleEditor, "./upscale.js": upscale, "./panel-button.js": buttons, "./popup-menu.js":popups, "./preferences.js": preferences
   };
   const picker = {};
   runInNewContext(readFileSync("dist/plugin/style-picker.js","utf8"),{document,exports:picker,require:id=>modules[id]});
@@ -288,10 +443,23 @@ const catalog = {comfy:"http://127.0.0.1:8188",recording:true,live:true,generati
     {id: "two", icon:"sd-version-flux-2", name: "Two", sampler: "dpmpp_2m", scheduler: "karras", steps: 20, cfg: 7, controls:{reference:{supported:true}}}
   ]};
 
-test("Connect launches the configured Bridge on demand and connects after it becomes ready",async()=>{
+function bridgeFolderFixture(path = "C:\\Project Fixtures") {
+  return {isFolder:true, async getEntry(name) {
+    assert.equal(name,"start-bridge.cmd");
+    return {isFile:true,nativePath:`${path}\\${name}`};
+  }};
+}
+
+const bridgeStorageFixture = () => ({localFileSystem:{async getFolder(){return bridgeFolderFixture();},
+  async createPersistentToken(){return "fixture-token";}}});
+
+test("Connect chooses a Bridge folder once, restores it after reload, and reselects if moved",async()=>{
   const host={app:{version:"24.7",documents:{length:0}},action:{}};
   const requests=[], launches=[];
   let launched=false, blocked=false, rejectLaunch=false, permissionError=false, probes=0;
+  const storage = new Map();
+  let chosenFolder, selections=0, recovered=0;
+  const folders = new Map();
   const api=async(url,init)=>{
     const path=new URL(url).pathname;
     requests.push(path);
@@ -308,14 +476,19 @@ test("Connect launches the configured Bridge on demand and connects after it bec
     if(path==="/jobs")return {ok:true,json:async()=>({ids:[]})};
     assert.fail(path);
   };
-  const uxp={host:{version:"24.7"},shell:{openPath:async(path,message)=>{
+  const uxp={host:{version:"24.7"},storage:{localFileSystem:{
+    async getFolder(){selections++;return chosenFolder;},
+    async createPersistentToken(folder){const token=`grant-${selections}`;folders.set(token,folder);return token;},
+    async getEntryForPersistentToken(token){recovered++;if (!folders.has(token)) throw Error("Token revoked");return folders.get(token);},
+  }},shell:{openPath:async(path,message)=>{
     launches.push(path);
     assert.match(message,/中转服务/);
     if(rejectLaunch)return "User cancelled";
     launched=true;
     return "";
   }}};
-  const el=mountPanel(host,api,{uxp,"./zh-cn.json":require("../dist/plugin/zh-cn.json")});
+  const overrides={uxp,"./zh-cn.json":require("../dist/plugin/zh-cn.json")};
+  const el=mountPanel(host,api,overrides,storage);
   await wait(0);
   assert.deepEqual(requests,["/health"]);
   assert.equal(launches.length,0);
@@ -328,7 +501,13 @@ test("Connect launches the configured Bridge on demand and connects after it bec
   await el.connect.handlers.click();
   assert.match(el.connectionError.textContent,/Manifest entry not found/);
   assert.equal(launches.length,0);
+  assert.equal(selections,0);
   permissionError=false;rejectLaunch=true;
+  chosenFolder={isFolder:true,async getEntry(){throw Error("File not found");}};
+  await el.connect.handlers.click();
+  assert.match(el.status.textContent,/找不到 start-bridge.cmd/);
+  assert.equal(storage.size,0);
+  chosenFolder=bridgeFolderFixture();
   await el.connect.handlers.click();
   assert.match(el.connectionError.textContent,/User cancelled/);
   assert.ok(!requests.includes("/connect"));
@@ -346,6 +525,33 @@ test("Connect launches the configured Bridge on demand and connects after it bec
   assert.equal(el.connectionNotice.style.display,"none");
   await el.connect.handlers.click();
   assert.equal(launches.length,2);
+  assert.equal(selections,2);
+  assert.equal(storage.get("bridgeFolderToken"),"grant-2");
+
+  launched=false;
+  const reopened=mountPanel(host,api,overrides,storage);
+  await wait(0);
+  await reopened.mainConnect.handlers.click();
+  assert.equal(recovered,1);
+  assert.equal(selections,2);
+  assert.equal(launches.at(-1),"C:\\Project Fixtures\\start-bridge.cmd");
+
+  launched=false;
+  folders.delete("grant-2");
+  chosenFolder=bridgeFolderFixture("D:\\图像工具\\Bridge");
+  const moved=mountPanel(host,api,overrides,storage);
+  await wait(0);
+  await moved.mainConnect.handlers.click();
+  assert.equal(recovered,2);
+  assert.equal(selections,3);
+  assert.equal(launches.at(-1),"D:\\图像工具\\Bridge\\start-bridge.cmd");
+  assert.equal(storage.get("bridgeFolderToken"),"grant-3");
+
+  chosenFolder=bridgeFolderFixture("E:\\New installation");
+  await moved.bridgeChooseFolder.handlers.click();
+  assert.match(moved.bridgeControlError.textContent,/已选择 Bridge 文件夹/);
+  assert.equal(storage.get("bridgeFolderToken"),"grant-4");
+  assert.equal(launches.length,4);
 });
 
 test("connection settings can start, stop and restart the Bridge separately", async () => {
@@ -384,7 +590,16 @@ test("connection settings can start, stop and restart the Bridge separately", as
       default: assert.fail(path);
     }
   };
-  const uxp = {host:{version:"24.7"},shell:{openPath:async () => {
+  const storage=bridgeStorageFixture();
+  let launcherMoved=false;
+  const folder=bridgeFolderFixture();
+  const originalEntry=folder.getEntry;
+  folder.getEntry=async name=>{
+    if(launcherMoved)throw Error("Moved");
+    return originalEntry(name);
+  };
+  storage.localFileSystem.getFolder=async()=>launcherMoved ? null : folder;
+  const uxp = {host:{version:"24.7"},storage,shell:{openPath:async () => {
     assert.equal(running, false);
     launches++;
     running = true;
@@ -403,6 +618,12 @@ test("connection settings can start, stop and restart the Bridge separately", as
   panel.serverUrl.value = priorAddress;
   await panel.connect.handlers.click();
   assert.match(panel.connection.textContent, /已连接/);
+  launcherMoved=true;
+  await panel.bridgeRestart.handlers.click();
+  assert.match(panel.bridgeControlError.textContent,/已取消选择/);
+  assert.equal(shutdowns,0);
+  assert.equal(panel.bridgeStatus.textContent,"运行中");
+  launcherMoved=false;
   panel.serverUrl.value = "127.0.0.1:23456";
   refuseStop = true;
   await panel.bridgeRestart.handlers.click();
@@ -475,7 +696,7 @@ test("starting only the Bridge enables settings in an already open dialog",async
       show_builtin_styles:true,tag_files:[],history_storage:20,recent_styles_count:4},defaults:{}});
     assert.fail("ComfyUI must not be needed to edit project preferences: "+path);
   };
-  const uxp={host:{version:"24.7"},shell:{openPath:async()=>{running=true;return "";}}};
+  const uxp={host:{version:"24.7"},storage:bridgeStorageFixture(),shell:{openPath:async()=>{running=true;return "";}}};
   const panel=mountPanel(host,fetch,{uxp});
   await wait(0);
   panel.settingsToggle.handlers.click();
@@ -586,7 +807,7 @@ test("a hidden panel renews Bridge activity until destroyed and reconnects after
       else clearTimeout(timer);
     },
   };
-  const uxp={host:{version:"24.7"},entrypoints:{setup(config){diffusion=config.panels.diffusion;}},
+  const uxp={host:{version:"24.7"},storage:bridgeStorageFixture(),entrypoints:{setup(config){diffusion=config.panels.diffusion;}},
     shell:{openPath:async()=>{launches++;healthy=true;return "";}}};
   const api=async url=>{
     const path=new URL(url).pathname;
@@ -931,15 +1152,16 @@ test("history placement follows verified resize, crop, undo and PSD restore", as
   geometry.action(doc,"crop",{to:{left:90,top:15,right:210,bottom:100}});
   const cropped=geometry.current(doc);
   placed=historyPlacement(original,cropped,false);
-  assert.deepEqual(placed.frame.area,{left:0,top:10,right:70,bottom:50});
-  assert.equal(placed.query,"?placement=40,20,80,40,10,0,70,40");
+  assert.deepEqual(placed.frame.area,{left:-10,top:10,right:70,bottom:50});
+  assert.equal(placed.query,"?placement=40,20,80,40,0,0,80,40");
+  assert.equal(placed.offCanvas,false);
 
   const upscaled=geometry.upscaled(doc,{width:240,height:170});
   change(240,170,5);
   geometry.commit(doc,upscaled);
   const reopened=new HistoryGeometryTracker(host);
   reopened.restore(doc,[JSON.parse(JSON.stringify(upscaled))]);
-  assert.deepEqual(historyPlacement(original,reopened.current(doc),false).frame.area,{left:0,top:20,right:140,bottom:100});
+  assert.deepEqual(historyPlacement(original,reopened.current(doc),false).frame.area,{left:-20,top:20,right:140,bottom:100});
   change(200,160,2);
   assert.equal(geometry.current(doc),scaled);
   change(120,85,4);
@@ -954,6 +1176,10 @@ test("history placement follows verified resize, crop, undo and PSD restore", as
   assert.deepEqual(historyPlacement(original,unknown,true).frame.area,{left:48,top:15,right:112,bottom:45});
   const legacy={...original,geometry:undefined};
   assert.deepEqual(historyPlacement(legacy,unknown,true).frame.area,{left:48,top:15,right:112,bottom:45});
+  placed=historyPlacement(legacy,{...unknown,width:15,height:15},false);
+  assert.deepEqual(placed.frame.area,original.area);
+  assert.equal(placed.query,"");
+  assert.equal(placed.offCanvas,true);
 });
 
 test("a resized PSD previews and applies archived history with the same selected alignment", async () => {
@@ -1031,6 +1257,15 @@ test("a resized PSD previews and applies archived history with the same selected
   await until(()=>writes.length===4);
   assert.deepEqual(writes[3],{...writes[1],name:"[预览] 当前尺寸历史"});
   assert.equal(el.alignHistory.style.display,"none");
+
+  Object.assign(doc,{width:24,height:18,activeHistoryState:{id:3}});
+  notify("crop",{documentID:doc.id,to:{left:28,top:11,right:52,bottom:29}});
+  await until(()=>writes.length===5);
+  assert.deepEqual(writes[4],{name:"[预览] 当前尺寸历史",width:32,height:24,left:-6,top:3});
+  await el.apply.handlers.click();
+  assert.deepEqual(writes[5],{...writes[4],name:"当前尺寸历史"});
+  assert.equal(placements.at(-1),"16,12,32,24,0,0,32,24");
+  assert.deepEqual([doc.width,doc.height,doc.layers.length],[24,18,2]);
 });
 
 test("document history retains full images within the upstream disk budget and serializes changes",async()=>{
@@ -1163,9 +1398,11 @@ test("custom workspace opens the configured loopback ComfyUI only on a button cl
     refresh(url);
     return "";
   }}};
-  const document = {getElementById:element,createElement:()=>new Element(),body:new Element()};
+  const document = Object.assign(new Element(),{getElementById:element,createElement:()=>new Element(),body:new Element()});
   const buttons = panelButtons(document);
-  runInNewContext(readFileSync("dist/plugin/graph.js","utf8"),{exports:module,require:id=>id === "./panel-button.js" ? buttons : uxp,
+  const popups=panelPopups(document,buttons);
+  runInNewContext(readFileSync("dist/plugin/graph.js","utf8"),{exports:module,
+    require:id=>id==="./panel-button.js"?buttons:id==="./popup-menu.js"?popups:uxp,
     document,setTimeout});
   const graph=new module.GraphWorkspace(async path=>{
     assert.equal(path,"/workflows");
@@ -1252,6 +1489,8 @@ test("offline startup, reconnect and style changes work without requesting PNG f
   assert.equal(elements.generate.disabled, true); // no host document
   assert.equal(elements.generate.getAttribute("aria-disabled"), "true");
   assert.equal(elements.generate.getAttribute("tabindex"), "-1");
+  elements.panelLayout.getBoundingClientRect=()=>({left:0,top:0,right:320,bottom:440,width:320,height:440});
+  elements.workspaceFace.getBoundingClientRect=()=>({left:0,top:0,right:34,bottom:25,width:34,height:25});
   elements.workspace.handlers.click();
   assert.equal(elements.workspaceMenu.style.display, "flex");
   elements.chooseUpscale.handlers.click();
@@ -1727,7 +1966,8 @@ test("styles follow the active document and recent stars follow accepted work", 
   const document = Object.assign(new Element(),{getElementById:id=>nodes[id],createElement:()=>new Element()});
   const values = new Map(), exports = {};
   const localStorage = {getItem:key=>values.get(key) ?? null,setItem:(key,value)=>values.set(key,value)};
-  runInNewContext(readFileSync("dist/plugin/style-picker.js","utf8"),{document,exports,localStorage,require:()=>panelButtons(document)});
+  const buttons=panelButtons(document),popups=panelPopups(document,buttons);
+  runInNewContext(readFileSync("dist/plugin/style-picker.js","utf8"),{document,exports,localStorage,require:id=>id==="./popup-menu.js"?popups:buttons});
   const picker = new exports.StylePicker(()=>{});
   const styles = ["one","two","three"].map(id=>({id,name:id,icon:"sd-version-xl"}));
   const missing = {id:"missing",name:"Missing",icon:"warning"};
@@ -1798,9 +2038,9 @@ test("prompt resize retains text, uses the last visible editor and honors Shift+
 test("queue settings keep the original Chinese entries and replacement is document-scoped", () => {
   const html = readFileSync("dist/plugin/index.html","utf8");
   const elements = Object.fromEntries([...html.matchAll(/id="([^"]+)"/g)].map(m=>[m[1],new Element()]));
-  const document = {getElementById:id=>elements[id],createElement:()=>new Element()};
+  const document = Object.assign(new Element(),{getElementById:id=>elements[id],createElement:()=>new Element()});
   const exports = {};
-  runInNewContext(readFileSync("dist/plugin/queue.js","utf8"),{document,exports});
+  runInNewContext(readFileSync("dist/plugin/queue.js","utf8"),{document,exports,require:()=>panelPopups(document)});
   const dict = JSON.parse(readFileSync("dist/plugin/zh-cn.json","utf8")).translations;
   const queue = new exports.QueueOptions((zh,en)=>dict[en] || zh, assert.fail);
   const jobs = [[1,"queued","first"],[1,"running","active"],[2,"queued","other"]]
@@ -1879,7 +2119,7 @@ test("region capture keeps document bindings, layer offsets, alpha and stacking 
   const ids = Object.fromEntries(["conditioning","addControl","addRegion","newRegionLayer","regionalPositive","regionAbove","prompts","positive","positiveField","negativeField","showNegative","promptGrip"].map(id=>[id,new Element()]));
   const document = {getElementById: id => ids[id], createElement: () => new Element()};
   const modules = {"./host.js": require("../dist/plugin/host.js"), "./png-host.js": {}, "./region-thumbnails.js":require("../dist/plugin/region-thumbnails.js"),
-    "./panel-button.js":panelButtons(document)}, exports = {};
+    "./panel-button.js":panelButtons(document),"./popup-menu.js":panelPopups(document)}, exports = {};
   runInNewContext(readFileSync("dist/plugin/conditioning.js","utf8"), {document,exports,require: id => modules[id]});
   const box = {left:4,top:3,right:8,bottom:5};
   const layers = [7,11].map(id => ({id, name:"layer " + id, kind:"pixel",bounds:box}));
@@ -1909,31 +2149,37 @@ test("region capture keeps document bindings, layer offsets, alpha and stacking 
 
 test("preprocessing binds the returned layer and respects a newer layer choice", () => {
   const ids = Object.fromEntries(["conditioning","addControl","addRegion","newRegionLayer","regionalPositive","regionAbove","prompts","positive","positiveField","negativeField","showNegative","promptGrip"].map(id=>[id,new Element()]));
-  const document = {getElementById: id => ids[id], createElement: () => new Element()};
+  const document = Object.assign(new Element(),{getElementById:id=>ids[id],createElement:tag=>new Element(tag)});
   const exports = {};
   const buttons = panelButtons(document);
-  runInNewContext(readFileSync("dist/plugin/conditioning.js","utf8"), {document,exports,require: id => id === "./panel-button.js" ? buttons : require("../dist/plugin/"+id)});
+  const popups=panelPopups(document,buttons);
+  runInNewContext(readFileSync("dist/plugin/conditioning.js","utf8"), {document,exports,
+    require:id=>id==="./panel-button.js"?buttons:id==="./popup-menu.js"?popups:require("../dist/plugin/"+id)});
   const doc = {id:91, layers:[{id:2,name:"Sketch"},{id:4,name:"Ink"}]};
   doc.activeLayers = [doc.layers[0]];
   const requests = [];
   const editor = new exports.ConditioningLayers({app:{documents:[doc],activeDocument:doc}}, (_,en)=>en,
     (...args)=>requests.push(args), assert.fail);
   editor.setDocument(doc.id);
-  editor.setModes({reference:{label:"Reference"},canny:{label:"Canny",supported:true,preprocessor:true}}, "en");
+  editor.setModes({reference:{label:"Reference"},scribble:{label:"Scribble"},canny_edge:{label:"Canny",supported:true,preprocessor:true}}, "en");
   ids.addControl.handlers.click();
   const row = () => ids.conditioning.children[0].children;
   const change = (field, value) => { field.value = value; field.handlers.change(); };
-  change(row()[0],"canny");
+  assert.equal(row()[0].children[0].src,"assets/control-scribble-dark.png");
+  row()[0].handlers.click();
+  const canny=row()[1].children.find(item=>item["aria-label"]==="Canny");
+  assert.equal(canny.children[0].src,"assets/control-canny_edge-dark.png");
+  canny.handlers.click();
   row().flatMap(item=>item.children).find(item=>item.title === "Generate control layer from current image").handlers.click();
   const [id,mode,bind] = requests[0];
-  assert.equal(id,91); assert.equal(mode,"canny");
+  assert.equal(id,91); assert.equal(mode,"canny_edge");
   doc.layers.unshift({id:8,name:"Canny result"});
   bind(8);
-  assert.equal(row()[1].value,"8");
+  assert.equal(row()[2].value,"8");
   row().flatMap(item=>item.children).find(item=>item.title === "Generate control layer from current image").handlers.click();
-  change(row()[1],"4");
+  change(row()[2],"4");
   requests[1][2](9);
-  assert.equal(row()[1].value,"4");
+  assert.equal(row()[2].value,"4");
 });
 
 test("PNG capture isolates nested layers in a copy and cleans up after export failure", async () => {

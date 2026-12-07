@@ -1,3 +1,5 @@
+import {PopupMenu} from "./popup-menu.js";
+
 type Translate = (zh: string, en: string) => string;
 type Policy = "back" | "front" | "replace";
 type Settings = {batches: number; fixed: boolean; seed: number; resolution: number; customResolution?: boolean; policy: Policy};
@@ -9,12 +11,9 @@ export class QueueOptions {
   private documents = new Map<number, Settings>();
   private documentId?: number;
   private locale = "";
-  private opened = false;
+  private popup = new PopupMenu(input("queueToggle"),input("queueOptions"),
+    {anchor:input("queueToggleFace"),minWidth:285,form:true,alignRight:true});
   constructor(private tr: Translate, private cancel: (scope: string) => void) {
-    input("queueToggle").addEventListener("click", () => {
-      this.opened = !this.opened;
-      input("queueOptions").style.display = this.opened ? "flex" : "none";
-    });
     for (const [id, scope] of [["cancelActive","running"],["cancelQueued","queued"],["cancelAll","all"]] as const)
       input(id).addEventListener("click", () => this.cancel(scope));
     const update = (setting?: string) => {
@@ -63,6 +62,7 @@ export class QueueOptions {
       if (defaultChanged) settings.resolution = resolution;
       if (defaultChanged || id!==this.documentId || this.locale!==locale) this.write(settings);
     }
+    if (id!==this.documentId) this.popup.close();
     this.documentId = id; this.locale = locale;
     input("queueToggle").disabled = !id;
     input("batchRow").style.display = supportsBatch ? "flex" : "none";

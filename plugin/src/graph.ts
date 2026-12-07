@@ -1,4 +1,5 @@
 import {createPanelButton} from "./panel-button.js";
+import {PopupMenu,popupItem} from "./popup-menu.js";
 import type {PickerStyle} from "./style-picker.js";
 import type {GraphDocuments,GraphRef as Reference,GraphValues} from "./graph-document.js";
 
@@ -49,7 +50,7 @@ export class GraphWorkspace {
   private formKey="";
   private outputKey="";
   private edit=false;
-  private menu=false;
+  private popup=new PopupMenu(el("mode"),el("graphModeMenu"),{anchor:el("modeFace"),minWidth:168,enabled:()=>inGraph()});
   private collapsed=new Map<string,boolean>();
   private outputOpen=true;
   private layers:LayerChoice[]=[];
@@ -109,7 +110,6 @@ export class GraphWorkspace {
         if (next) {await this.reload(next,true); break;}
       }
     });
-    el("mode").addEventListener("click",()=>{if(inGraph()){this.menu=!this.menu;this.changed();}});
     const split=el("graphSplitter");
     let drag:{y:number;height:number}|undefined;
     split.addEventListener("pointerdown",e=>{drag={y:e.clientY,height:this.state.height};split.setPointerCapture?.(e.pointerId);});
@@ -214,7 +214,7 @@ export class GraphWorkspace {
       lang:string,live:boolean,hasLive:boolean) {
     const entering=inGraph() && (!this.active || doc!==this.doc || online!==this.online);
     if (!inGraph()) {
-      if(this.active){this.serial++;this.edit=false;this.menu=false;this.definition=undefined;this.formKey="";}
+      if(this.active){this.serial++;this.edit=false;this.popup.close();this.definition=undefined;this.formKey="";}
       if(this.active){
         for(const id of ["graphToolbar","graphEdit","graphParams","graphSplitter","graphModeMenu","graphOutputs","graphStyleSlot","graphApplyLive"])visible(id,false);
         el("livePromptRow").style.display="flex";
@@ -224,7 +224,7 @@ export class GraphWorkspace {
     this.active=true;this.online=online;this.comfy=comfy;this.styles=styles;this.layers=layers;
     if(doc!==this.doc || entering){
       if(doc!==undefined && !this.docs.has(doc))this.docs.set(doc,newState());
-      this.state=this.docs.get(doc!) || newState();this.doc=doc;this.edit=false;this.menu=false;
+      this.state=this.docs.get(doc!) || newState();this.doc=doc;this.edit=false;this.popup.close();
     }
     if (entering && online) {void this.reload().catch(e=>this.error(String(e)));return;}
     if(entering && !online){this.serial++;this.definition=undefined;this.items=[];select("workflow").innerHTML="";}
@@ -236,7 +236,7 @@ export class GraphWorkspace {
     button("saveWorkflow").disabled=!this.definition;button("deleteWorkflow").disabled=!this.definition || this.state.selected?.source!=="local";
     const synced=!!this.definition?.style_prompt;
     visible("mainStyleSlot",false);visible("graphStyleSlot",synced);if(synced)el("graphStyleSlot").appendChild(el("styleRow"));
-    visible("livePromptRow",synced);visible("modeFace",true);visible("graphModeMenu",this.menu);
+    visible("livePromptRow",synced);visible("modeFace",true);
     visible("graphApplyLive",this.mode==="live");button("graphApplyLive").disabled=!hasLive;
     const label=this.mode==="animation"?"Generate Animation":this.mode==="regular"?"Generate":live?"Stop Generating":"Start Generating";
     el("generateLabel").textContent=this.t(label);
@@ -246,10 +246,14 @@ export class GraphWorkspace {
       this.locale=lang;
       const menu=el("graphModeMenu");menu.innerHTML="";
       for(const [mode,label,art] of modes){
-        const b=createPanelButton();b.appendChild(icon(art,16));const span=document.createElement("span");span.textContent=this.t(label);b.appendChild(span);
-        b.addEventListener("click",()=>{this.state.mode=mode;this.menu=false;this.changed();this.persist();});menu.appendChild(b);
+        const b=popupItem(this.t(label),art,this.mode===mode,()=>{
+          this.state.mode=mode;this.popup.close(true);this.changed();this.persist();
+        });
+        b.setAttribute("data-mode",mode);menu.appendChild(b);
       }
     }
+    for (const item of Array.from(el("graphModeMenu").children))
+      item.setAttribute("aria-selected",String(item.getAttribute("data-mode")===this.mode));
     const formKey=JSON.stringify([doc,this.state.selected,this.definition?.revision,lang,layers,styles.map(s=>[s.id,s.name])]);
     if(formKey!==this.formKey){this.formKey=formKey;this.renderForm();}
     const outputs=this.state.outputs, outputKey=JSON.stringify([outputs,this.outputOpen,lang]);

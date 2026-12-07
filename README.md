@@ -1,12 +1,26 @@
-# Photoshop AI Diffusion
+# AI Diffusion
 
-面向 Photoshop 2023–2025 的 Krita AI Diffusion v1.53.0 移植工程。当前已接入生成、放大、实时预览、动画和自定义工作流五个工作区。已连接本机 ComfyUI 核验工作流，0.9.0 已在 Photoshop 24.7 实测关键帧导入、透明边缘、图层回写与撤销。0.9.1 已在 Photoshop 24.7 脚本窗口内验证安装包的中文默认值、风格菜单和强度步进。0.10.0 已在 Photoshop 24.7 验证按曝光时长导入动画与单帧写入。0.11.0 已在 Photoshop 24.7 对照原版自定义工作流的参数步进、重置和菜单，并验证多图层输出及画布尺寸修改可以一次撤销。界面实测见验收记录。0.12.1 已在 Photoshop 24.7 使用本机模型完成 512×512 文生图与四倍放大，两项输出均逐像素核对。局部填充、扩图与局部优化已验证选区读取及图层回写，模型推理仍待验收。自定义工作流已在真实 ComfyUI 验证重复执行、实时预览、停止后应用和双帧时间轴输出。实机画布与结果对照。正式停靠面板仍待验收。选区回写实测对照。实际生成图[功能对照与测试记录](docs/STATUS.md)
+适用于 Adobe Photoshop 的社区插件，基于 Krita AI Diffusion v1.53.0，连接本地 ComfyUI。Windows 版 Photoshop 2023（24.7）已有实测记录。2024 和 2025 是代码兼容目标，实机验收尚待进行。当前已接入生成、放大、实时预览、动画和自定义工作流五个工作区。已连接本机 ComfyUI 核验工作流，0.9.0 已在 Photoshop 24.7 实测关键帧导入、透明边缘、图层回写与撤销。0.9.1 已在 Photoshop 24.7 脚本窗口内验证安装包的中文默认值、风格菜单和强度步进。0.10.0 已在 Photoshop 24.7 验证按曝光时长导入动画与单帧写入。0.11.0 已在 Photoshop 24.7 对照原版自定义工作流的参数步进、重置和菜单，并验证多图层输出及画布尺寸修改可以一次撤销。界面实测见验收记录。0.12.1 已在 Photoshop 24.7 使用本机模型完成 512×512 文生图与四倍放大，两项输出均逐像素核对。局部填充、扩图与局部优化已验证选区读取及图层回写，模型推理仍待验收。自定义工作流已在真实 ComfyUI 验证重复执行、实时预览、停止后应用和双帧时间轴输出。实机画布与结果对照。正式停靠面板仍待验收。选区回写实测对照。实际生成图[功能对照与测试记录](docs/STATUS.md)
 
 ## 安装到 Photoshop 2023
 
 在工程根目录双击 `install-ccx.cmd`。它校验与工程版本匹配的 CCX，调用本机已有的 Adobe Unified Plugin Installer Agent（UPIA）安装或更新，再查询 Photoshop 2023 的注册列表。双击运行会保留窗口，按键后关闭。仅查询注册情况可在 PowerShell 执行 `.\install-ccx.cmd --verify-only`。[Adobe 命令行安装说明](https://helpx.adobe.com/creative-cloud/apps/integration-with-other-apps/manage-plugins/install-plugins-using-upia-tool.html)
 
-当前工作区版本为 0.13.7。若更新时 Photoshop 已打开，保存文档后重新启动 Photoshop，以便宿主重新加载插件。安装包位于 `dist/packages/PhotoshopAIDiffusion-0.13.7.ccx`。若 UPIA 返回 `-631`，安装器缺少登录会话。[Adobe 错误码说明](https://helpx.adobe.com/uk/creative-cloud/apps/troubleshoot/plugin-installation-issues/plugin-installation-errors-using-exman-or-upia.html)
+当前工作区版本为 0.13.14。若更新时 Photoshop 已打开，保存文档后重新启动 Photoshop，以便宿主重新加载插件。安装包位于 `dist/packages/AI-Diffusion-0.13.14.ccx`。若 UPIA 返回 `-631`，安装器缺少登录会话。[Adobe 错误码说明](https://helpx.adobe.com/uk/creative-cloud/apps/troubleshoot/plugin-installation-issues/plugin-installation-errors-using-exman-or-upia.html)
+
+0.13.14 将插件显示名设为 AI Diffusion，增加许可和对应源码信息。已有安装可按原方式升级。
+
+0.13.13 修复打开浮层时隐藏的提示词出现在放大面板上的问题。
+
+0.13.12 的同一个 CCX 可配合不同电脑和目录中的 Bridge 使用。首次启动时选择 Bridge 文件夹，插件保存 Photoshop 授予的访问权限。
+
+0.13.11 在预览和应用普通生成历史时保留画布外的像素。应用后可用移动工具将画布外的部分移入画布。
+
+0.13.10 调整浮层的首次定位与切换，面板重排时会重新定位已打开的菜单。菜单遮挡提示词输入框时，未挡住的部分继续显示原文字。
+
+0.13.9 的控制层模式菜单一次显示全部选项，空间不足时自动分栏。浮层在定位完成后显示。
+
+0.13.8 将工作区、风格、生成和工作流模式、任务队列及控制层模式改为浮层。工作区和控制模式沿用 Krita 图标，展开时保持面板布局不动。
 
 0.13.7 支持在画布尺寸变化后预览和应用普通生成历史。能确认的缩放和画布偏移会自动对齐。以前改过尺寸的 PSD 按原坐标预览，并可在历史按钮栏切换「按画布比例对齐」。请重启 Bridge 以加载历史结果的缩放与裁切功能。
 
@@ -26,7 +40,7 @@
 
 「最大批量尺寸」用于普通文生图，实际批量随采样尺寸调整。固定种子、动态提示词和区域任务逐张提交。历史记录支持导出 PNG、WebP 和 JPEG，放大结果按原始输出尺寸导出。
 
-更新后重新打开 Photoshop 2023，在「增效工具／插件」菜单选择 **Photoshop AI Diffusion → AI 图像生成**（英文标签 **AI Image Generation**）。
+更新后重新打开 Photoshop 2023，在「增效工具／插件」菜单选择 **AI Diffusion → AI 图像生成**（英文标签 **AI Image Generation**）。
 
 0.12.18 在 Photoshop 的模态范围内读取选区和画布，并在退出范围后发送 Bridge 请求。实机测试从「添加内容」读取 256 × 256 的选区和周围像素，成功打包请求，在提交前拦截。
 
@@ -73,7 +87,7 @@
 ## 连接本地 Bridge
 
 1. 保持现有 ComfyUI 运行。项目默认连接 `http://127.0.0.1:8188`。
-2. 面板提示「暂未连接」时，直接点旁边的「连接」。右上角齿轮可修改服务器网址并查看详细报错。Bridge 离线时，Windows 版会通过 Adobe 的授权提示打开本项目的 `start-bridge.cmd`。Bridge 就绪后，启动窗口自动关闭，Photoshop 继续连接。安装包记录构建时的项目路径，移动项目后需重新打包并安装。
+2. 面板提示「暂未连接」时，直接点旁边的「连接」。Bridge 离线且首次启动时，选择包含 `start-bridge.cmd` 的 Bridge 项目文件夹，并在 Adobe 的提示中允许启动。Bridge 就绪后，启动窗口自动关闭，Photoshop 继续连接。移动文件夹后可在「设置 → 连接 → 选择 Bridge 文件夹」更新位置。
 3. 手动启动时也可双击 `start-bridge.cmd`。Bridge 在后台监听 `127.0.0.1:7823`，日志位于 `.runtime/logs`。调试时可在项目根目录执行 `.venv\Scripts\python.exe -m bridge.server`，直接查看运行输出。如果 ComfyUI 使用其他端口，可在插件的「服务器网址」里填写。
 
 「设置 → 连接」显示本地 Bridge 的状态，并提供「启动」「停止」「重启」。「启动」可以在 ComfyUI 离线时使用，也可随后点「连接」检查 ComfyUI。已连接时，「重启」会自动重连刚才使用的网址。有排队任务或生成正在进行时，Bridge 会拒绝停止和重启。若更新时旧 Bridge 仍在运行，需要手动重启它一次来启用这两个按钮。
@@ -83,6 +97,8 @@
 保存的用户风格位于本项目的 `.runtime/data/styles`。使用 PNG 路径的宿主会在需要读写像素时请求选择 `.runtime/exchange`。
 
 **只读核验**可直接执行 `.venv\Scripts\python.exe -m bridge.inspect_models`。它查询真实模型、节点和 WebSocket 连通性，在 CPU 上构建工作流，不向 ComfyUI 提交任务。「连接」同样不会触发生成。
+
+在另一台 Windows 电脑上使用时，可将 Bridge 工程放在任意目录。安装 Git（含 Git LFS）和 Python 3.11 或 3.12，在工程目录运行 `.\scripts\setup.cmd --bridge-only` 创建本机运行环境，再安装同一份 CCX。此命令只准备 Bridge，使用预编译 CCX 时可以跳过 Node.js 和插件构建。
 
 默认采用上游简体中文词表。齿轮打开设置，可重连、编辑风格或显示负面提示词。需要核对界面时可单独运行对照工具。界面验收与按需对照
 
@@ -114,7 +130,7 @@
 
 ### 一键构建 CCX
 
-在已完成上述环境准备的工程中，双击根目录的 `package-ccx.cmd`，或在 PowerShell 执行 `.\package-ccx.cmd`。脚本重建面板，检查插件 ID、版本、单宿主声明、权限和运行文件，再输出 `dist/packages/PhotoshopAIDiffusion-<版本>.ccx`。若只需打包已有构建，可运行 `.venv\Scripts\python.exe scripts\package_ccx.py`。两个入口均无需 UXP Developer Tool 或 Photoshop 开发者模式。
+在已完成上述环境准备的工程中，双击根目录的 `package-ccx.cmd`，或在 PowerShell 执行 `.\package-ccx.cmd`。脚本重建面板，检查插件 ID、版本、单宿主声明、权限和运行文件，再输出 `dist/packages/AI-Diffusion-<版本>.ccx`。若只需打包已有构建，可运行 `.venv\Scripts\python.exe scripts\package_ccx.py`。两个入口均无需 UXP Developer Tool 或 Photoshop 开发者模式。
 
 安装包遵循 Adobe Developer Distribution 文档的 ZIP 兼容方式，将插件目录的内容直接置于归档根目录。打包脚本重新读取归档，逐文件比对构建内容并输出 SHA-256。[Adobe 插件包结构说明](https://developer.adobe.com/developer-distribution/creative-cloud/docs/guides/submission/overview) · [Adobe 单宿主分发要求](https://developer.adobe.com/uxp/guides/how-to/distribution/package/)
 
@@ -134,4 +150,4 @@
 
 ## 许可证
 
-工程采用 GNU GPL v3。保留上游版权声明及子模块各自的许可证。[许可证](LICENSE) · [来源和修改说明](NOTICE.md)
+工程采用 GNU GPL v3。保留上游版权声明及子模块各自的许可证。分享安装包时，请同时提供同版本的对应源码。[许可证](LICENSE) · [来源和修改说明](NOTICE.md) · [打包与分发](docs/RELEASING.md)

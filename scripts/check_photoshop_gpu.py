@@ -15,6 +15,7 @@ from PyQt5.QtGui import QColor, QImage
 
 from region_review import check_generation_region, check_control_workflow, check_region_packet, check_segmentation, make_region_layers
 from selection_review import check_layer, check_packet, compile_packet, make_input, make_writeback_sample
+from package_ccx import package_path
 
 ROOT=Path(__file__).resolve().parents[1]
 BRIDGE="http://127.0.0.1:7823"
@@ -72,7 +73,7 @@ def launch(directory,mode,size,archive,digest,prepare_only,canvas,png_history):
         for name in z.namelist():
             if name.endswith(".js"):pre.append("factories["+json.dumps(name)+"]=function(exports,require,fetch){\n"+z.read(name).decode()+"\n};")
         packaged_json = {name: json.loads(z.read(name)) for name in
-                         ("zh-cn.json", "manifest.json", "bridge-launcher.json")}
+                         ("zh-cn.json", "manifest.json")}
         pre.append("const modules=" + json.dumps(packaged_json) + ";")
     if mode=="regions":
         pre.append((ROOT/"tests/region-host.js").read_text("utf8"))
@@ -110,7 +111,7 @@ async def check(mode,prepare_only,bridge,engine=None,canvas=None,png_history=Fal
         stop_free=1280
     size=128 if mode=="upscale" else 512
     version=json.loads((ROOT/"plugin/manifest.json").read_bytes())["version"]
-    archive=ROOT/"dist/packages"/f"PhotoshopAIDiffusion-{version}.ccx"
+    archive=package_path(version)
     runtime=ROOT/".runtime"
     if runtime.resolve()!=runtime:raise ValueError("验收目录不能指向工程外")
     directory=Path(tempfile.mkdtemp(prefix="gpu-"+mode+"-",dir=runtime))

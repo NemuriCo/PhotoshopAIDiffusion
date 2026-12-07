@@ -1,4 +1,5 @@
 import {createPanelButton} from "./panel-button.js";
+import {PopupMenu} from "./popup-menu.js";
 export type PickerStyle = {id:string; name:string; icon:string; builtin?:boolean};
 
 const element = (id:string) => document.getElementById(id)!;
@@ -7,6 +8,7 @@ const storageKey = "krita.recentStyles";
 export class StylePicker {
   private button = element("style") as HTMLButtonElement;
   private menu = element("styleMenu");
+  private popup = new PopupMenu(this.button,this.menu,{anchor:element("styleFace")});
   private styles: PickerStyle[] = [];
   private recent: string[] = [];
   private limit = 0;
@@ -18,55 +20,12 @@ export class StylePicker {
   private selections = new Map<number,string>();
   get value() { return this.current; }
 
-  constructor(private changed:()=>void) {
-    const picker = element("stylePicker");
-    this.button.addEventListener("click", () => this.toggle(this.menu.style.display !== "flex"));
-    document.addEventListener("pointerdown", event => {
-      const target = event.target as Node;
-      if (this.menu.style.display === "flex" && !picker.contains(target) && !this.menu.contains(target)) this.toggle(false);
-    });
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && this.menu.style.display === "flex") {
-        event.preventDefault();
-        this.toggle(false);
-        this.button.focus();
-      } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-        const items = Array.from(this.menu.querySelectorAll<HTMLButtonElement>(".panelButton"));
-        if (!items.length || this.button.disabled) return;
-        event.preventDefault();
-        const index = items.indexOf(event.target as HTMLButtonElement);
-        this.toggle(true);
-        const next = index < 0 ? items.find(item => item.parentElement?.getAttribute("data-style-id") === this.value) :
-          items[(index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length];
-        (next || items[0])?.focus();
-      }
-    };
-    picker.addEventListener("keydown", onKey);
-    this.menu.addEventListener("keydown", onKey);
-  }
-  private toggle(open:boolean) {
-    const showing = this.menu.style.display === "flex";
-    if (open && !showing) {
-      const row = element("styleRow");
-      const slot = row.parentElement;
-      const anchor = slot?.id === "mainStyleSlot" ? slot.parentElement : row;
-      const parent = anchor?.parentElement;
-      if (anchor && parent) {
-        if (anchor.nextSibling !== this.menu) parent.insertBefore(this.menu, anchor.nextSibling);
-        const face = element("styleFace").getBoundingClientRect();
-        const bounds = parent.getBoundingClientRect();
-        this.menu.style.marginLeft = Math.max(0,face.left-bounds.left) + "px";
-        this.menu.style.marginRight = Math.max(0,bounds.right-face.right) + "px";
-      }
-    }
-    this.menu.style.display = open ? "flex" : "none";
-    this.button.setAttribute("aria-expanded",String(open));
-  }
+  constructor(private changed:()=>void) {}
   unavailable(label:string) {
     this.styles = []; this.current = ""; this.button.disabled = true;
     element("styleLabel").textContent = label;
     element("styleIcon").style.display = "none";
-    this.menu.innerHTML = ""; this.toggle(false);
+    this.menu.innerHTML = ""; this.popup.close();
   }
   load(styles:PickerStyle[], defaults:string[], limit:number, initial:PickerStyle, preferred?:string) {
     this.unavailableInitial = styles.some(s=>s.id===initial.id) ? undefined : initial;
@@ -82,7 +41,7 @@ export class StylePicker {
   }
   setDocument(id:number|undefined, saved?:string) {
     if (id === this.doc) return;
-    this.doc = id; this.toggle(false);
+    this.doc = id; this.popup.close();
     if(id!==undefined && saved)this.selections.set(id,saved);
     if (this.styles.length) this.select(id === undefined ? this.defaultId : this.selections.get(id) || this.defaultId);
   }
@@ -145,7 +104,7 @@ export class StylePicker {
       art.appendChild(img); art.appendChild(text);
       item.appendChild(hit); item.appendChild(art);
       item.addEventListener("click",() => {
-        this.select(s.id); this.toggle(false); this.button.focus(); this.changed();
+        this.select(s.id); this.popup.close(true); this.changed();
       });
       this.menu.appendChild(item);
     }

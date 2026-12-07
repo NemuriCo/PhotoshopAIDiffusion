@@ -10,7 +10,7 @@ import sys
 import winreg
 from zipfile import BadZipFile, ZipFile
 
-from package_ccx import FILES, PACKAGES, ROOT
+from package_ccx import FILES, ROOT, package_path
 
 
 def find_upia():
@@ -38,7 +38,7 @@ def current_package():
     version = manifest["version"]
     if manifest["id"] != "org.photoshopaidiffusion.panel" or not re.fullmatch(r"\d+\.\d+\.\d+", version):
         raise ValueError("Unexpected project plugin ID or version")
-    package = PACKAGES / f"PhotoshopAIDiffusion-{version}.ccx"
+    package = package_path(version)
     with ZipFile(package) as archive:
         if sorted(archive.namelist()) != sorted(FILES) or archive.testzip() is not None:
             raise ValueError("Invalid CCX archive. Run package-ccx.cmd first.")

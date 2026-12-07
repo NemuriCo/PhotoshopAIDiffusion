@@ -20,6 +20,7 @@ from PyQt5.QtGui import QColor, QFont, QFontDatabase, QGuiApplication, QImage, Q
 from check_ui_icons import icon_similarity, toolbar_icons, visible_glyph
 from graph_review import graph_responses
 from history_review import history_fixture, render_export
+from package_ccx import package_path
 
 ROOT = Path(__file__).resolve().parents[1]
 SETTINGS_SCENES = ("connection", "style-settings", "diffusion-settings", "interface-settings", "performance-settings", "plugin-settings")
@@ -309,7 +310,7 @@ def publish(directory, archive, scene):
 
 def main(scene):
     version = json.loads((ROOT / "plugin/manifest.json").read_bytes())["version"]
-    archive = ROOT / "dist/packages" / f"PhotoshopAIDiffusion-{version}.ccx"
+    archive = package_path(version)
     runtime = ROOT / ".runtime"
     if runtime.resolve() != runtime:
         raise ValueError("Unexpected linked test directory")
@@ -343,6 +344,8 @@ def main(scene):
             config["thumbnailFixture"]=json.loads((ROOT/".runtime/ui-review/krita-1.53.0/region-thumbnail-fixture.json").read_bytes())
         if scene in ("generation", "live", "style-settings"):
             config["testFolder"]="file:/"+directory.as_posix()
+        if scene == "connection":
+            config["bridgeFolder"] = "file:/" + ROOT.as_posix()
         if scene.startswith("history"):
             config["historyFixture"]=history_fixture()
             config["testFolder"]="file:/"+directory.as_posix()
@@ -372,7 +375,7 @@ def main(scene):
                 preamble.append("factories[" + json.dumps(name) + "] = function(exports,require,fetch){\n" +
                                 package.read(name).decode() + "\n};")
         preamble.append("const modules = " + json.dumps({name: json.loads(package.read(name))
-                        for name in ("zh-cn.json", "manifest.json", "bridge-launcher.json")}) + ";")
+                        for name in ("zh-cn.json", "manifest.json")}) + ";")
     script = directory / "panel.psjs"
     script.write_text("\n".join(preamble) + "\n" + (ROOT/"scripts/history_review_host.js").read_text("utf-8")+
                       "\n"+(ROOT / "tests/panel-host.js").read_text("utf-8"), "utf-8")

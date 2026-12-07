@@ -123,7 +123,7 @@ export class HistoryGeometryTracker {
   }
 }
 
-export type HistoryPlacement = {frame:Capture; changed:boolean; adjustable:boolean; query:string};
+export type HistoryPlacement = {frame:Capture; changed:boolean; adjustable:boolean; offCanvas:boolean; query:string};
 export function historyPlacement(source:Capture,current:HistoryGeometry,align:boolean):HistoryPlacement {
   const original={width:source.docWidth,height:source.docHeight};
   const saved=isGeometry(source.geometry) && sameSize(source.geometry,original) ? source.geometry : undefined;
@@ -136,24 +136,20 @@ export function historyPlacement(source:Capture,current:HistoryGeometry,align:bo
   const transform=from ? {x:current.x/from.x,y:current.y/from.y,
     dx:current.dx-from.dx*current.x/from.x,dy:current.dy-from.dy*current.y/from.y}
     : align && adjustable ? scale(original,current) : identity;
-  const mapped:Bounds={
+  const area:Bounds={
     left:Math.round(source.area.left*transform.x+transform.dx),top:Math.round(source.area.top*transform.y+transform.dy),
     right:Math.round(source.area.right*transform.x+transform.dx),bottom:Math.round(source.area.bottom*transform.y+transform.dy),
   };
-  const area={left:Math.max(0,mapped.left),top:Math.max(0,mapped.top),
-    right:Math.min(current.width,mapped.right),bottom:Math.min(current.height,mapped.bottom)};
+  // A pixel layer can extend beyond the document. Keep its full mapped bounds.
   const width=area.right-area.left,height=area.bottom-area.top;
-  const scaledWidth=mapped.right-mapped.left,scaledHeight=mapped.bottom-mapped.top;
-  let query="";
-  if (width>0 && height>0 && (scaledWidth!==source.width || scaledHeight!==source.height ||
-      width!==scaledWidth || height!==scaledHeight)) {
-    query="?placement="+[source.width,source.height,scaledWidth,scaledHeight,area.left-mapped.left,area.top-mapped.top,width,height].join(",");
-  }
+  const offCanvas=area.right<=0 || area.bottom<=0 || area.left>=current.width || area.top>=current.height;
+  const query=width!==source.width || height!==source.height
+    ? "?placement="+[source.width,source.height,width,height,0,0,width,height].join(",") : "";
   const frame={...source,docWidth:current.width,docHeight:current.height,width,height,area};
   if (changed) {
     // Generated cutouts already carry the generation-time feather in RGBA/PNG.
     delete frame.mask;
     delete frame.context;
   }
-  return {frame,changed,adjustable,query};
+  return {frame,changed,adjustable,offCanvas,query};
 }

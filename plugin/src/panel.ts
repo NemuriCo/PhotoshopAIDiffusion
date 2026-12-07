@@ -1,6 +1,6 @@
 import {createPanelButton, installPanelButtons} from "./panel-button.js";
 import {PanelPreferences} from "./preferences.js";
-import { Layer, apply, CanvasPreview, inverseBounds, MaskPlan, CanvasPlan, capture, Capture, checkCaptureArea, frameBounds, imagingAPI,
+import { Layer, apply, CanvasPreview, inverseBounds, MaskPlan, CanvasPlan, capture, Capture, checkCaptureArea, checkResultArea, frameBounds, imagingAPI,
   writeUpscaledPixels, readHostPixels, type Size, type UpscaleDestination, type UpscaleTarget } from "./host.js";
 import { applyPng, capturePng, authorizedExchange, chooseAnimationFolder, chooseExchange, chooseHistoryFolder, writePng, writeUpscaledPng, Folder, PngHost, readLayerPng } from "./png-host.js";
 import {GraphWorkspace, GraphMode, inGraph} from "./graph.js";
@@ -15,16 +15,20 @@ import { bindUpscale, inUpscale, loadUpscalers, updateUpscale, upscaleLabels, up
 import { bindStyleEditor } from "./style-editor.js";
 import { PickerStyle, StylePicker } from "./style-picker.js";
 import { bindPrompt } from "./prompt.js";
+import {closePanelPopup,refreshPanelPopup} from "./popup-menu.js";
 import { ConditioningLayers, decodeBindings, Modes } from "./conditioning.js";
 import { generationSettings, GenerationModes, ModeStyle } from "./generation.js";
 import { QueueOptions } from "./queue.js";
 import { frameAnimation, importRecording, RecordedFrame, Recording, timeline } from "./recording.js";
 import { bindStrengthSlider, LiveScheduler, type LiveFrame } from "./live.js";
 declare function require(name: "photoshop"): PngHost;
+type BridgeFolder = {isFolder:boolean; getEntry(name:string):Promise<{isFile:boolean;nativePath:string}>};
 declare function require(name: "uxp"): {host: {version: string; uiLocale?: string};
   shell?: {openPath?(path: string, description: string): Promise<string>};
+  storage?: {localFileSystem?: {getFolder():Promise<BridgeFolder|null>;
+    createPersistentToken(folder:BridgeFolder):Promise<string>; getEntryForPersistentToken(token:string):Promise<BridgeFolder>}};
   entrypoints?: {setup(config: {panels: {diffusion: {show(): void; hide(): Promise<void>; destroy(): Promise<void>}}}): void}};
-declare function require(name: "./bridge-launcher.json"): {path: string | null};
+declare function require(name: "os"): {platform():string};
 declare function require(name: "./manifest.json"): {version:string};
 declare function require(name: "./zh-cn.json"): {translations: Record<string, string>};
 const host = require("photoshop");
@@ -43,6 +47,11 @@ const connect = el<HTMLButtonElement>("connect");
 const mainConnect = el<HTMLButtonElement>("mainConnect");
 const serverUrl = el<HTMLInputElement>("serverUrl");
 const bridgeOrigin = "http://localhost:7823";
+const bridgeFolderKey = "bridgeFolderToken";
+const bridgeFs = require("uxp").storage?.localFileSystem;
+const bridgeShell = require("uxp").shell;
+const bridgeCanLaunch = /^win/i.test(require("os").platform()) && !!bridgeShell?.openPath && !!bridgeFs?.getFolder;
+let bridgeFolder: BridgeFolder | undefined;
 const defaultComfyAddress = "127.0.0.1:8188";
 const serverUrlKey = "comfyServerAddress";
 let savedServerUrl = "";
@@ -217,7 +226,7 @@ function showLive(preset:Preset|undefined) {
   el("history").style.display = visible ? "none" : "flex";
   el("progress").style.display = visible ? "none" : "block";
   if (!visible) return;
-  for (const name of ["strengthRow","customInpaint","modeMenu","queueOptions"])
+  for (const name of ["strengthRow","customInpaint"])
     el(name).style.display="none";
   const play=el<HTMLButtonElement>("livePlay");
   play.disabled = importing.has(id!) || (!live.active && (generate.disabled || !preset));
@@ -533,6 +542,7 @@ function controls() {
   const layout=el("panelLayout"), graphPreview=layout.getAttribute("data-graph-preview");
   const wasGraphLive=graphPreview==="true" || graphPreview==="false";
   const viewChanged=workspace!==previousWorkspace || (workspace==="custom" && graph.mode==="live")!==wasGraphLive;
+  if (viewChanged) closePanelPopup();
   if(viewChanged && previousWorkspace!=="live" && previousWorkspace!=="animation" && !wasGraphLive) historyView.rememberScroll();
   document.body.setAttribute("data-workspace",workspace);
   const preset = presets.find(s => s.id === style.value);
@@ -609,6 +619,7 @@ function controls() {
       const preview=el<HTMLImageElement>("graphPreview");
       preview.style.display=latest?"block":"none";
       if(latest && preview.getAttribute("src")!==latest.preview)preview.setAttribute("src",latest.preview);
+      refreshPanelPopup();
       return;
     }
   }
@@ -618,6 +629,7 @@ function controls() {
     el("graphPreview").removeAttribute("src");
   }
   if(viewChanged && historyVisible) historyView.restoreScroll();
+  refreshPanelPopup();
 }
 async function readTargetPreview(id:number,layerId:number,path:number[],group:boolean) {
   const {frame}=await frameBounds(host,true);
@@ -645,6 +657,7 @@ function labels() {
   for (const [id,zh,en] of [
     ["detectModels","检测模型","Detect Models"], ["refreshModels","刷新模型","Refresh Models"],
     ["copyModelReport","复制检测结果","Copy Model Report"], ["copySystemInfo","复制系统信息","Copy System Information"],
+    ["copyLicenseLinks","复制许可和源码地址","Copy License and Source Links"],
     ["promptLanguage","自动翻译","Auto Translate"], ["promptOriginal","使用原文","Use Original"],
     ["continueTranslation","继续试译","Continue"], ["copyTranslation","复制译文","Copy Translation"],
     ["openConnectionLogs","查看日志文件","View log files"], ["openPluginLogs","查看日志文件","View log files"],
@@ -678,7 +691,8 @@ function labels() {
   el("bridgeStart").textContent = tr("启动", "Start Bridge");
   el("bridgeStop").textContent = tr("停止", "Stop Bridge");
   el("bridgeRestart").textContent = tr("重启", "Restart Bridge");
-  el("settingsToggle").title = el("workspaceSettings").textContent = tr("设置","Settings");
+  el("bridgeChooseFolder").textContent = tr("选择 Bridge 文件夹", "Choose Bridge Folder");
+  el("settingsToggle").title = tr("设置","Settings");
   el("settingsToggle").setAttribute("aria-label",el("settingsToggle").title);
   el("queueToggle").setAttribute("aria-label",tr("任务队列","Job Queue"));
   el("addControl").setAttribute("aria-label",tr("添加控制层","Add Control Layer"));
@@ -695,6 +709,9 @@ function labels() {
   for (const id of ["connectionTab","editStyles","diffusionTab","interfaceTab","performanceTab","pluginTab","settingsRestore","settingsOk"])
     el(id).setAttribute("aria-label",el(id+"Text").textContent || "");
   el("version").textContent = tr("插件版本","Plugin version") + " " + require("./manifest.json").version;
+  el("licenseNotice").textContent = tr(
+    "基于 Acly 和贡献者的 Krita AI Diffusion v1.53.0。依 GNU GPL v3 发布，按现状提供，不附带担保。",
+    "Based on Krita AI Diffusion v1.53.0 by Acly and contributors. Released under GNU GPL v3, without warranty.");
   el("negativeLabel").textContent = tr("负面提示词","Negative Prompt");
   el<HTMLTextAreaElement>("positive").placeholder = tr("描述你想看到的内容，也可留空。", "Describe the content you want to see, or leave empty.");
   const negativeHint = tr("描述你想避免的内容。", "Describe content you want to avoid.");
@@ -733,16 +750,8 @@ async function run(fn: () => Promise<void>) {
 function hideCanvasPreview() {
   return canvasPreview.clear().catch(error=>say(String(error)));
 }
-function requireVisibleHistory(placement:HistoryPlacement) {
-  const {width,height}=placement.frame;
-  if (width<=0 || height<=0)
-    throw new Error(tr("历史图像位于当前画布外。", "The history image is outside the current canvas."));
-  if (width*height>32*1024*1024)
-    throw new Error(tr("对齐后的历史图像超过回写像素上限。", "The aligned history image exceeds the pixel limit."));
-}
-
 async function placedHistoryBytes(item:ResultItem, format:"pixels"|"png", placement?:HistoryPlacement) {
-  if (placement) requireVisibleHistory(placement);
+  if (placement) checkResultArea(placement.frame,{allowOutsideCanvas:true});
   const query=placement?.query ?? "";
   try {
     return await resultBytes(item,query ? "placed-"+format : format,query);
@@ -1167,6 +1176,9 @@ function updateBridgeControls() {
   el<HTMLButtonElement>("bridgeStart").disabled = busy || checking || running;
   el<HTMLButtonElement>("bridgeStop").disabled = el<HTMLButtonElement>("bridgeRestart").disabled =
     busy || !running || !bridgeManaged;
+  const chooseFolder = el<HTMLButtonElement>("bridgeChooseFolder");
+  chooseFolder.style.display = bridgeCanLaunch ? "" : "none";
+  chooseFolder.disabled = busy;
   el("bridgeControlHint").textContent = running && !bridgeManaged
     ? tr("当前 Bridge 需要手动重启一次，才能使用面板里的停止和重启。", "Restart this Bridge manually once to enable the Stop and Restart controls.")
     : tr("停止或重启会清除仅保存在 Bridge 会话中的结果。", "Stopping or restarting clears results stored only in the Bridge session.");
@@ -1238,7 +1250,45 @@ function scheduleBridgeCheck(interval = bridgeCheckInterval, checkOffline = fals
   }, interval);
 }
 
-async function readyBridge(manual: boolean, afterStop = false) {
+class BridgeLauncherError extends Error {}
+
+async function launcherIn(folder:BridgeFolder) {
+  if (folder.isFolder) {
+    const entry = await folder.getEntry("start-bridge.cmd");
+    if (entry.isFile && entry.nativePath) return entry.nativePath;
+  }
+  throw new Error("Missing launcher");
+}
+
+async function bridgeLauncher(choose = false) {
+  if (!bridgeCanLaunch || !bridgeFs)
+    throw new BridgeLauncherError(tr("当前宿主无法启动本地中转服务。", "This host cannot launch the local bridge."));
+  if (!choose) {
+    try {
+      const token = bridgeFolder ? undefined : localStorage.getItem(bridgeFolderKey);
+      const saved = bridgeFolder ?? (token ? await bridgeFs.getEntryForPersistentToken(token) : undefined);
+      if (saved) {
+        const launcher = await launcherIn(saved);
+        bridgeFolder = saved;
+        return launcher;
+      }
+    } catch { /* A moved folder or revoked permission needs a fresh selection. */ }
+  }
+  say(tr("请选择包含 start-bridge.cmd 的 Bridge 文件夹。", "Choose the Bridge folder containing start-bridge.cmd."));
+  const folder = await bridgeFs.getFolder();
+  if (!folder) throw new BridgeLauncherError(tr("已取消选择 Bridge 文件夹。", "Bridge folder selection cancelled."));
+  let launcher: string;
+  try { launcher = await launcherIn(folder); }
+  catch { throw new BridgeLauncherError(tr("所选文件夹中找不到 start-bridge.cmd，请选择 Bridge 项目目录。",
+    "The selected folder has no start-bridge.cmd. Choose the Bridge project directory.")); }
+  bridgeFolder = folder;
+  try { localStorage.setItem(bridgeFolderKey, await bridgeFs.createPersistentToken(folder)); }
+  catch (error) { console.warn("Bridge folder permission could not be saved", error); }
+  return launcher;
+}
+
+async function readyBridge(manual: boolean, restartLauncher?: string) {
+  const afterStop = restartLauncher !== undefined;
   if (!afterStop) {
     try {
       const health = await probeBridge();
@@ -1246,20 +1296,17 @@ async function readyBridge(manual: boolean, afterStop = false) {
       if (!manual) throw new BridgeResponseError(tr("Bridge 正在停止。", "Bridge is stopping."));
       await waitForBridgeStop(true);
     } catch (error) {
-      if (!manual || !missingBridge(error) || !require("uxp").shell?.openPath || !require("./bridge-launcher.json").path)
+      if (!manual || !missingBridge(error) || !bridgeCanLaunch)
         throw error;
     }
   }
-  const shell = require("uxp").shell;
-  const launcher = require("./bridge-launcher.json").path;
-  if (!shell?.openPath || !launcher)
-    throw new Error(tr("当前宿主无法启动本地中转服务。", "This host cannot launch the local bridge."));
+  const launcher = restartLauncher ?? await bridgeLauncher();
   bridgeStarting = true;
   controls();
   say(tr("正在启动本地中转服务…", "Starting the local bridge…"));
   try {
-    const detail = await shell.openPath(launcher, tr("启动本项目的本地中转服务。", "Start this project's local bridge."));
-    if (detail) throw new Error(tr("中转服务未能启动", "Could not launch the bridge") + " · " + detail);
+    const detail = await bridgeShell!.openPath!(launcher, tr("启动你选择的本地中转服务。", "Start the local bridge you selected."));
+    if (detail) throw new BridgeLauncherError(tr("中转服务未能启动", "Could not launch the bridge") + " · " + detail);
     const deadline = Date.now() + 25000;
     do {
       await delay(350);
@@ -1270,11 +1317,11 @@ async function readyBridge(manual: boolean, afterStop = false) {
         if (!missingBridge(probeError)) throw probeError;
       }
     } while (Date.now() < deadline);
-    throw new Error(tr("中转服务未在 25 秒内就绪，请查看启动日志。", "The bridge did not become ready within 25 seconds. Check the launcher log."));
+    throw new BridgeLauncherError(tr("中转服务未在 25 秒内就绪，请查看启动日志。", "The bridge did not become ready within 25 seconds. Check the launcher log."));
   } finally { bridgeStarting = false; }
 }
 
-async function connectToComfy(preferred?: string, manual = false, reconnectAddress?: string, afterStop = false) {
+async function connectToComfy(preferred?: string, manual = false, reconnectAddress?: string, restartLauncher?: string) {
   ++connectionRevision;
   const error = el("connectionError");
   error.textContent = "";
@@ -1292,13 +1339,13 @@ async function connectToComfy(preferred?: string, manual = false, reconnectAddre
   labels();
   say(tr("正在连接本地 Bridge…", "Connecting to local Bridge…"));
   try {
-    const health = await readyBridge(manual,afterStop);
+    const health = await readyBridge(manual,restartLauncher);
     applyBridgeHealth(health);
     await loadBridgePreferences();
     if (!manual && !savedServerUrl && health.comfy) serverUrl.value = health.comfy.replace(/^http:\/\//, "");
   } catch (e) {
     bridgeOffline(e);
-    say("");
+    say(e instanceof BridgeLauncherError ? e.message : "");
     return;
   }
   link = "bridge"; controls();
@@ -1409,9 +1456,11 @@ function manageBridge(action: BridgeAction) {
     bridgeAction = action;
     updateBridgeControls();
     try {
+      let restartLauncher: string | undefined;
       if (action !== "start") {
         if (outstanding.size || observing.size || live.active || graphLive.active || recording || startingRecord || importing.size)
           throw new Error(tr("请先结束生成、实时预览或录制，再停止或重启 Bridge。", "Finish generation, live preview or recording before stopping or restarting the bridge."));
+        if (action === "restart") restartLauncher = await bridgeLauncher();
         await requestBridgeStop();
         link = "offline";
         bridgeManaged = false;
@@ -1425,9 +1474,9 @@ function manageBridge(action: BridgeAction) {
         say("");
       }
       if (restartAddress) {
-        await connectToComfy(preferred, true, restartAddress, true);
+        await connectToComfy(preferred, true, restartAddress, restartLauncher);
       } else if (action !== "stop") {
-        const health = await readyBridge(true, action === "restart");
+        const health = await readyBridge(true, restartLauncher);
         applyBridgeHealth(health);
         link = "bridge";
         el("connectionError").textContent = "";
@@ -1446,6 +1495,14 @@ function manageBridge(action: BridgeAction) {
 for (const button of [connect, mainConnect]) button.addEventListener("click", () => connectPanel(undefined, true));
 for (const [id, action] of [["bridgeStart", "start"], ["bridgeStop", "stop"], ["bridgeRestart", "restart"]] as const)
   el<HTMLButtonElement>(id).addEventListener("click", () => manageBridge(action));
+el("bridgeChooseFolder").addEventListener("click", () => run(async () => {
+  const status = el("bridgeControlError");
+  try {
+    await bridgeLauncher(true);
+    status.textContent = tr("已选择 Bridge 文件夹。", "Bridge folder selected.");
+  } catch (e) { status.textContent = (e as Error).message || String(e); }
+  finally { say(""); }
+}));
 serverUrl.addEventListener("keydown", event => {
   if (event.key === "Enter") void connectPanel(undefined, true);
 });
@@ -1480,6 +1537,7 @@ function showSettingsPage(page:SettingsPage) {
 
 function openSettings(page:SettingsPage = activeSettingsPage) {
   if (settingsSession) return;
+  closePanelPopup();
   if (settings.parentElement !== document.body) document.body.appendChild(settings);
   styleSettingsLoaded = false;
   preferences.open();
@@ -1506,10 +1564,6 @@ async function closeSettings() {
 
 for (const [button,page] of pages) el(button).addEventListener("click",()=>showSettingsPage(page));
 for (const id of ["settingsToggle","graphSettings"]) el(id).addEventListener("click",()=>openSettings());
-el("workspaceSettings").addEventListener("click", () => {
-  el("workspaceMenu").style.display = "none";
-  openSettings();
-});
 el<HTMLButtonElement>("settingsOk").addEventListener("click",async()=>{
   const session=settingsSession;
   if (!session || confirmingSettings) return;
@@ -1577,6 +1631,10 @@ async function detectModels(refresh:boolean) {
 el("detectModels").addEventListener("click", () => void detectModels(false));
 el("refreshModels").addEventListener("click", () => void detectModels(true));
 el("copyModelReport").addEventListener("click", () => run(() => writeClipboard(preferences.diagnosticText())));
+el("copyLicenseLinks").addEventListener("click", () => run(() => writeClipboard([
+  "https://www.gnu.org/licenses/gpl-3.0.en.html",
+  `https://github.com/NemuriCo/PhotoshopAIDiffusion/tree/v${require("./manifest.json").version}`,
+].join("\n"))));
 el("copySystemInfo").addEventListener("click", () => run(() => writeClipboard(
   [el("version").textContent,el("hostVersion").textContent,el("bridgeVersionInfo").textContent,comfyUrl,
     preferences.diagnosticText()].join("\n"))));
@@ -2019,7 +2077,7 @@ async function applyHistoryItem(selected?:ResultItem, destination?:UpscaleDestin
       throw new Error(tr("画布刚刚发生变化，请重新预览后再应用。", "The canvas changed. Preview the result again before applying."));
   };
   const regionId = Number(selected.metadata?.region) || undefined;
-  const targetLayer = placement?.changed ? {layerId:undefined, skip:false, layout:{top:true,validate}} :
+  const targetLayer = placement?.changed ? {layerId:undefined, skip:false, layout:{top:true,allowOutsideCanvas:true,validate}} :
     !selected.upscale && !selected.bindControl && preferences.ready ? resultLayout(frame,false,false,regionId) : undefined;
   if (targetLayer?.skip) return;
   if (selected.upscale && destination) {
@@ -2067,6 +2125,8 @@ async function applyHistoryItem(selected?:ResultItem, destination?:UpscaleDestin
   if (pending===selected) clearResult();
   say(destination === "new" ? tr("已打开放大文档", "Opened upscaled document") :
     destination === "current" ? tr("已将放大结果应用到当前文档", "Applied upscaled result to the current document") :
+    placement?.offCanvas ? tr("已写入新图层。图像在画布外，可用移动工具将其移入。",
+      "Applied to a new layer outside the canvas. Use the Move tool to bring it into view.") :
     tr("已写入新图层", "Applied to a new layer"));
 }
 el("apply").addEventListener("click", () => run(async () => {
@@ -2134,9 +2194,10 @@ if (host.action.addNotificationListener) {
     inputRevision++;
     scheduleDocumentRefresh();
   }))
-    .catch(error => console.warn("Photoshop AI Diffusion: document notifications", error));
+    .catch(error => console.warn("AI Diffusion: document notifications", error));
 }
 async function hidePanel() {
+  closePanelPopup();
   resetPanelButtons();
   await Promise.all([live.stop(),graphLive.stop(),hideCanvasPreview()]);
 }
