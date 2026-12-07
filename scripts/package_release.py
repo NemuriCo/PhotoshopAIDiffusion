@@ -2,7 +2,7 @@
 
 from pathlib import Path
 from shutil import copy2
-from tempfile import TemporaryDirectory
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from package_ccx import PACKAGES, ROOT, package_path, validate_build
@@ -41,14 +41,20 @@ def build_extension(version, release):
             "", ".csv", ".json", ".md", ".py", ".pyi", ".txt", ".typed",
         }))
         files.update(collect_files(REF / "ai_diffusion/tags", "reference/krita-ai-diffusion/ai_diffusion/tags", {".csv", ".md"}))
-        output = path / f"AI-Diffusion-{version}-ComfyUI-Bridge.zip"
-        with ZipFile(output, "w", compression=ZIP_DEFLATED) as archive:
-            for name, source in sorted(files.items()):
-                archive.write(source, f"{EXTENSION}/{name}")
-        with ZipFile(output) as archive:
-            if set(archive.namelist()) != {f"{EXTENSION}/{name}" for name in files} or archive.testzip():
-                raise ValueError("Extension archive verification failed")
-        output.replace(release / output.name)
+        output = release / f"AI-Diffusion-{version}-ComfyUI-Bridge.zip"
+        # Create the ZIP next to its destination so it inherits the release directory's ACL.
+        with NamedTemporaryFile(dir=release, suffix=".tmp", delete=False) as archive_file:
+            archive_path = Path(archive_file.name)
+        try:
+            with ZipFile(archive_path, "w", compression=ZIP_DEFLATED) as archive:
+                for name, source in sorted(files.items()):
+                    archive.write(source, f"{EXTENSION}/{name}")
+            with ZipFile(archive_path) as archive:
+                if set(archive.namelist()) != {f"{EXTENSION}/{name}" for name in files} or archive.testzip():
+                    raise ValueError("Extension archive verification failed")
+            archive_path.replace(output)
+        finally:
+            archive_path.unlink(missing_ok=True)
 
 
 def main():
