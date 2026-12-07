@@ -30,12 +30,12 @@ async function renderExport(query,body){
 }
 const readBridge = (url, options={}) => {
   const route = (options.method || "GET") + " " + url;
-  if(simulateOffline && url.endsWith("/health"))throw Error("连接测试：服务暂不可用");
+  if(simulateOffline && url.split("?")[0].endsWith("/health"))throw Error("连接测试：服务暂不可用");
   if(config.scene==="connection" && options.method==="POST" && url.endsWith("/shutdown")){
     bridgeStops++;
     simulateOffline=true;
     result.requests.push(route);
-    return Promise.resolve({ok:true,json:async()=>({stopping:true})});
+    return Promise.resolve({ok:true,json:async()=>({stopping:true,listener_closed:true})});
   }
   if(styleFixture && url.endsWith("/styles")){
     const reply=data=>Promise.resolve({ok:true,json:async()=>data});

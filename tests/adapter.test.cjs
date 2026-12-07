@@ -100,6 +100,34 @@ test("capability detection refuses a partial imaging API", () => {
   assert.throws(() => imagingAPI({app: {version:"24.0"}, imaging: {getPixels(){}}}), /24.0/);
 });
 
+test("applying a masked region writes source alpha once and commits the group in one history entry", async () => {
+  const writes = [], history = [];
+  const layer = {id:21}, group = {id:22,layers:[layer]};
+  const doc = {id:9,width:8,height:10,layers:[group],
+    createLayer:async()=>layer,createLayerGroup:async({fromLayers})=>{
+      assert.deepEqual(fromLayers,[layer]);
+      return group;
+    }};
+  const host = {app:{activeDocument:doc},core:{executeAsModal:fn=>fn({hostControl:{
+    suspendHistory:async()=>1,resumeHistory:async(id,commit)=>history.push([id,commit]),
+  }})},imaging:{
+    getPixels(){},
+    createImageDataFromBuffer:async(data,{components})=>({data:[...data],components,dispose(){}}),
+    putPixels:async options=>writes.push(options),
+    putLayerMask:async options=>writes.push(options),
+  }};
+  const frame={id:9,docWidth:8,docHeight:10,width:2,height:1,area:{left:2,top:3}};
+  const pixels=Uint8Array.of(1,2,3,255,4,5,6,127);
+  await apply(host,frame,pixels,"AI",undefined,undefined,undefined,{group:true,mask:true});
+  assert.deepEqual(writes.map(({layerID,imageData,targetBounds})=>
+    [layerID,imageData.components,imageData.data,targetBounds]),[
+    [21,4,[1,2,3,255,4,5,6,255],{left:2,top:3}],
+    [22,1,[255,127],{left:2,top:3}],
+  ]);
+  assert.deepEqual([...pixels],[1,2,3,255,4,5,6,127]);
+  assert.deepEqual(history,[[1,true]]);
+});
+
 test("canvas previews preserve the active layer and are excluded from the next capture", async () => {
   const { CanvasPreview } = require("../dist/plugin/host.js");
   const base = {id:1,name:"Original"};
@@ -188,6 +216,7 @@ test("applying an upscale resizes and writes in one reversible document history 
   };
   let fail = false, resizes = 0, snapshot;
   const history = [];
+  const geometryWrites=[];
   const host = {
     app: {activeDocument: doc}, core: {executeAsModal: fn => fn({hostControl: {
       suspendHistory: async options => {
@@ -210,7 +239,8 @@ test("applying an upscale resizes and writes in one reversible document history 
       }}
   };
   const run = (width = 3, height = 2) => writeUpscaledPixels(host, new Uint8Array(6*4*4),
-    {source: doc.id, destination: "current", before: {width, height}, size: {width: 6, height: 4}, name: "2×"});
+    {source: doc.id, destination: "current", before: {width, height}, size: {width: 6, height: 4}, name: "2×",
+      onResize:async resized=>geometryWrites.push([resized.width,resized.height,history.length])});
   fail = true;
   await assert.rejects(run(), /write failed/);
   assert.deepEqual([doc.width, doc.height, doc.layers], [3, 2, [base]]);
@@ -219,6 +249,7 @@ test("applying an upscale resizes and writes in one reversible document history 
   await assert.rejects(run(), /画布尺寸已改变/);
   await run(6, 4);
   assert.deepEqual(history, [false, true, true]);
+  assert.deepEqual(geometryWrites,[[6,4,1]]);
   assert.equal(resizes, 2);
   assert.ok(doc.layers.includes(base));
 });

@@ -1,3 +1,5 @@
+import type {HistoryGeometry} from "./history-geometry.js";
+
 export type Size = { width: number; height: number };
 export type Bounds = { left: number; top: number; right: number; bottom: number };
 type PixelData = {
@@ -11,6 +13,7 @@ type Imaging = {
   getSelection?(options: Options): Promise<ReadResult>;
   createImageDataFromBuffer(data: Uint8Array, options: Options): Promise<PixelData>;
   putPixels(options: Options): Promise<void>;
+  putLayerMask?(options: Options): Promise<void>;
 };
 export type Layer = { id: number; name: string; kind: string; bounds: Bounds; visible: boolean;
   move(relative:Layer, placement:string):void;
@@ -26,6 +29,7 @@ type Document = {
   activeHistoryState?: {id:number};
   id: number; width: number; height: number; resolution: number; activeLayers: Layer[]; layers: Layer[];
   createLayer(options: { name: string }): Promise<Layer>;
+  createLayerGroup(options: {name:string; fromLayers:Layer[]}): Promise<Layer>;
   resizeImage(width: number, height: number): Promise<void>;
 };
 export type Host = {
@@ -35,7 +39,7 @@ export type Host = {
   imaging?: Imaging; imaging_beta?: Imaging;
   core: { executeAsModal<T>(fn: (context:ModalContext) => Promise<T>, options: { commandName: string; interactive?: boolean }): Promise<T> };
   action: { batchPlay(actions: Options[], options: Options): Promise<Options[]>;
-    addNotificationListener?(events: string[], handler: () => void): Promise<void> };
+    addNotificationListener?(events: string[], handler: (event:string, descriptor:Options) => void): Promise<void> };
 };
 const backgroundWrites=new WeakMap<Host,Promise<unknown>>();
 
@@ -54,6 +58,7 @@ export type Capture = {
   width: number; height: number; components: number; pixels?: Uint8Array; mask?: Uint8Array;
   context?: Bounds; encoding?: "png"; selectionSize?: [number, number];
   inputSize?: Size;
+  geometry?: HistoryGeometry;
 };
 const profile = "sRGB IEC61966-2.1";
 const maxPixels = 8 * 1024 * 1024;
@@ -314,11 +319,36 @@ async function deletePreviewLayer(host:Host, document:number, layer:number) {
   if (failure) throw Error(String(failure.message || "无法移除画布预览图层"));
 }
 
+export type ResultLayout = {top?:boolean; group?:boolean; mask?:boolean; hideLayer?:number; validate?:()=>void};
+function findDocumentLayer(layers:Layer[], id:number):Layer|undefined {
+  for (const layer of layers) {
+    if (layer.id===id) return layer;
+    const child=layer.layers && findDocumentLayer(layer.layers,id);
+    if (child) return child;
+  }
+}
+export async function placeResultLayer(doc: Document, layer:Layer, name:string, layout:ResultLayout) {
+  const placed = layout.group ? await doc.createLayerGroup({name,fromLayers:[layer]}) : layer;
+  const first=doc.layers[0];
+  if (layout.top && first && first.id!==placed.id) await placed.move(first,"placeBefore");
+  if (layout.hideLayer!==undefined) {
+    const previous=findDocumentLayer(doc.layers,layout.hideLayer);
+    if (previous) {
+      if (previous.layers && findDocumentLayer(previous.layers,placed.id)) {
+        await placed.move(previous,"placeBefore");
+      }
+      previous.visible=false;
+    }
+  }
+  return placed;
+}
 export function apply(host:Host, frame:Capture, pixels:Uint8Array, name:string, targetLayer?:number):Promise<number>;
+export function apply(host:Host, frame:Capture, pixels:Uint8Array, name:string, targetLayer:number|undefined,
+  preview:undefined, current:undefined, layout:ResultLayout):Promise<number>;
 export function apply(host:Host, frame:Capture, pixels:Uint8Array, name:string, targetLayer:undefined,
   preview:(id:number)=>void, current:()=>boolean):Promise<number|undefined>;
 export async function apply(host:Host, frame:Capture, pixels:Uint8Array, name:string, targetLayer?:number,
-  preview?:(id:number)=>void, current?:()=>boolean) {
+  preview?:(id:number)=>void, current?:()=>boolean, layout?:ResultLayout) {
   const api = imagingAPI(host);
   if (pixels.length !== frame.width * frame.height * 4) throw new Error("Invalid result dimensions");
   if (frame.mask && !frame.selectionSize) {
@@ -336,7 +366,18 @@ export async function apply(host:Host, frame:Capture, pixels:Uint8Array, name:st
     if (!doc || doc.id !== frame.id || doc.width !== frame.docWidth || doc.height !== frame.docHeight) {
       throw new Error("Return to the original document with its original canvas dimensions / 请切回原文档并确认画布尺寸");
     }
-    const image = await api.createImageDataFromBuffer(pixels, {
+    layout?.validate?.();
+    if (layout?.mask && !api.putLayerMask) throw new Error("当前 Photoshop 宿主缺少图层蒙版接口");
+    const coverage=layout?.mask ? new Uint8Array(frame.width*frame.height) : undefined;
+    const imagePixels=coverage ? pixels.slice() : pixels;
+    if (coverage) {
+      for (let i=0;i<coverage.length;i++) {
+        const alpha=i*4+3;
+        coverage[i]=imagePixels[alpha]!;
+        imagePixels[alpha]=255;
+      }
+    }
+    const image = await api.createImageDataFromBuffer(imagePixels, {
       width: frame.width, height: frame.height, components: 4, chunky: true,
       colorSpace: "RGB", colorProfile: profile
     });
@@ -355,6 +396,16 @@ export async function apply(host:Host, frame:Capture, pixels:Uint8Array, name:st
           layer.allLocked = true;
           await writePreviewMarker(host,doc.id,{id:layer.id,name:layer.name});
           await restoreLayerSelection(host,selected);
+        } else if (layout && targetLayer===undefined) {
+          const placed=await placeResultLayer(doc,layer,name,layout);
+          if (coverage) {
+            const mask=await api.createImageDataFromBuffer(coverage,{width:frame.width,height:frame.height,
+              components:1,chunky:false,colorSpace:"Grayscale",colorProfile:"Gray Gamma 2.2"});
+            try {
+              await api.putLayerMask!({documentID:doc.id,layerID:placed.id,imageData:mask,replace:true,
+                targetBounds:{left:frame.area.left,top:frame.area.top}});
+            } finally { mask.dispose(); }
+          }
         }
       } catch (error) {
         if (targetLayer === undefined) {
@@ -367,7 +418,16 @@ export async function apply(host:Host, frame:Capture, pixels:Uint8Array, name:st
       return layer.id;
     } finally { image.dispose(); }
   };
-  return preview?backgroundWrite(host,name,write):host.core.executeAsModal(write,{commandName:name});
+  return preview ? backgroundWrite(host,name,write) : host.core.executeAsModal(async context => {
+    if (!layout || !context?.hostControl) return write();
+    const history=await context.hostControl.suspendHistory({documentID:frame.id,name});
+    let commit=false;
+    try {
+      const layer=await write();
+      commit=!context.isCancelled;
+      return layer;
+    } finally { await context.hostControl.resumeHistory(history,commit); }
+  },{commandName:name});
 }
 
 export class CanvasPreview {
@@ -382,9 +442,9 @@ export class CanvasPreview {
     return result;
   }
 
-  async show(frame: Capture, name: string, read: () => Promise<Uint8Array>) {
+  async show(frame: Capture, name: string, read: () => Promise<Uint8Array>, stillCurrent = () => true) {
     const revision=++this.revision;
-    const current=()=>revision===this.revision && this.host.app.activeDocument?.id===frame.id;
+    const current=()=>revision===this.revision && this.host.app.activeDocument?.id===frame.id && stillCurrent();
     try {
       await this.schedule(async()=>{if(current())await this.remove();});
       if (!current()) return;
@@ -452,7 +512,7 @@ export class CanvasPreview {
 
 export type UpscaleDestination = "current" | "new";
 export type UpscaleTarget = {source: number; size: Size; name: string} & (
-  {destination: "current"; before: Size} | {destination: "new"}
+  {destination: "current"; before: Size; validate?:()=>void; onResize?:(doc:Document)=>Promise<void>} | {destination: "new"}
 );
 
 export function upscaleSource<H extends Host>(host: H, target: UpscaleTarget): H["app"]["activeDocument"] {
@@ -461,6 +521,7 @@ export function upscaleSource<H extends Host>(host: H, target: UpscaleTarget): H
     throw new Error("Return to the original document / 请切回原文档");
   if (target.destination === "current" && (doc.width !== target.before.width || doc.height !== target.before.height))
     throw new Error("画布尺寸已改变，请从历史记录重新应用放大结果");
+  if (target.destination === "current") target.validate?.();
   return doc;
 }
 
@@ -470,9 +531,11 @@ export async function writeUpscaleInPlace<D extends Document>(doc: D, context: M
   let commit = false;
   try {
     const {width, height} = target.size;
-    if (doc.width !== width || doc.height !== height) await doc.resizeImage(width, height);
+    const resized = doc.width !== width || doc.height !== height;
+    if (resized) await doc.resizeImage(width, height);
     if (doc.width !== width || doc.height !== height) throw new Error("Photoshop 未调整到放大后的尺寸");
     await write(doc);
+    if (resized) await target.onResize?.(doc);
     if (context.isCancelled) throw new Error("已取消应用放大结果");
     commit = true;
   } finally {

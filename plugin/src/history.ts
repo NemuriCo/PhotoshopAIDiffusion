@@ -5,9 +5,9 @@ export type HistoryEntry={id:string;name:string;preview:string;settings:string;t
   metadata?:JobMetadata;used?:boolean;title?:string;groupKey?:string;batch?:HistoryBatch;thumbWidth?:number;thumbHeight?:number};
 type HistoryGroup<T>={items:T[];time:number};
 type HistoryScroll<T>={top:number;anchor?:{item:T;offset:number}};
-type Operation="prompt"|"evaluated"|"strength"|"style"|"seed"|"info"|"save"|"discard"|"clear";
+type Operation="prompt"|"evaluated"|"translated"|"strength"|"style"|"seed"|"info"|"save"|"discard"|"clear";
 const menuItems=[
-  ["prompt","Copy Prompt"],["evaluated","Copy Prompt (Evaluated)"],["strength","Copy Strength"],
+  ["prompt","Copy Prompt"],["evaluated","Copy Prompt (Evaluated)"],["translated","Copy Prompt Translation"],["strength","Copy Strength"],
   ["style","Copy Style"],["seed","Copy Seed"],["info","Info to Clipboard"],
   ["save","Save Image"],["discard","Discard Image"],["clear","Clear History"],
 ] as const;

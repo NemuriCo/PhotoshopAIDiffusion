@@ -3,6 +3,7 @@ import asyncio
 import json
 import logging
 import math
+import os
 import re
 import struct
 from contextlib import suppress
@@ -19,7 +20,7 @@ from .engine import (
 )
 from .recording import save_frame
 from .animation import keyframes, scan_keyframes
-from . import custom_workflows, history
+from . import custom_workflows, diagnostics, history, preferences, tags
 from .style_editor import describe, update_style
 from .conditioning import MAX_LAYER_BYTES, segmentation_image, split_layers
 from ai_diffusion.style import SamplerPresets, Styles
@@ -35,6 +36,7 @@ MAX_HEADER = 65536
 MAX_BODY = 5 * MAX_PIXELS + MAX_HEADER + 4 + MAX_LAYER_BYTES
 MAX_ANIMATION_SNAPSHOT = 128 * 1024**2
 IDLE_TIMEOUT = 10 * 60
+BRIDGE_VERSION = json.loads((Path(__file__).resolve().parents[1] / "plugin/manifest.json").read_bytes())["version"]
 
 
 class BridgeActivity:
@@ -42,6 +44,8 @@ class BridgeActivity:
         self.last_used = monotonic()
         self.requests = 0
         self.stopping = False
+        self.stop_response_sent = asyncio.Event()
+        self.site: web.TCPSite | None = None
 
 
 ACTIVITY = web.AppKey("bridge_activity", BridgeActivity)
@@ -106,6 +110,8 @@ def unpack(body):
     for key in ("prompt", "negative", "style"):
         if not isinstance(meta.get(key), str):
             raise ValueError(f"Invalid {key}")
+    if meta.get("prompt_language", "") not in ("", "zh"):
+        raise ValueError("不支持的提示词语言")
     w, h, c = (meta.get(k) for k in ("width", "height", "components"))
     if any(type(n) is not int for n in (w, h, c)) or min(w, h) < 1 or w*h > MAX_PIXELS:
         raise ValueError("Invalid image extent or pixel budget exceeded")
@@ -269,8 +275,9 @@ def application(engine, exchange=None):
     exchange.mkdir(exist_ok=True)
 
     async def health(request):
-        return web.json_response({"bridge": "0.12.1", "history_storage": settings.history_storage, "upstream": "1.53.0", "comfy": engine.url,
-                                  "connected": engine.connected.is_set(), "exchange": str(exchange),
+        return web.json_response({"bridge": BRIDGE_VERSION, "history_storage": settings.history_storage, "upstream": "1.53.0", "comfy": engine.url,
+                                  "connected": engine.connected.is_set(), "exchange": str(exchange), "preferences": True,
+                                  "historyBytes": engine.history_bytes,
                                   "animation_snapshot_limit": MAX_ANIMATION_SNAPSHOT, "managed_shutdown": True,
                                   "stopping": activity.stopping},
                                  headers={"Cache-Control": "no-store"})
@@ -279,7 +286,26 @@ def application(engine, exchange=None):
         if engine.has_pending_jobs or activity.requests > 1:
             raise web.HTTPConflict(text="Bridge 正在处理请求或生成任务，请稍后再试。")
         activity.stopping = True
-        return web.json_response({"stopping": True})
+        message = {"stopping": True}
+        if activity.site is not None:
+            try:
+                await activity.site.stop()
+            except Exception:
+                activity.stopping = False
+                raise
+            activity.site = None
+            message["listener_closed"] = True
+        response = web.json_response(message, headers={"Cache-Control": "no-store"})
+        response.force_close()
+        try:
+            await response.prepare(request)
+            await response.write_eof()
+        except ConnectionResetError:
+            # The authorized request still holds if the panel loses its connection.
+            pass
+        finally:
+            activity.stop_response_sent.set()
+        return response
 
     async def catalog(request):
         target = None
@@ -299,10 +325,74 @@ def application(engine, exchange=None):
                                                    "icon":checkpoint_icon(resolve_arch(initial, engine.client.models))},
                                   "promptLines": settings.prompt_line_count, "promptLinesLive": settings.prompt_line_count_live,
                                   "defaultUpscaler": settings.document_defaults.get("upscale_model", ""),
+                                  "settings": True,
                                   "performance": {"maxPixels": settings.max_pixel_count, "tiledVae": settings.tiled_vae},
                                   "models": list(engine.client.models.checkpoints),
                                   "loras": list(engine.client.models.loras),
                                   "upscalers": available_upscalers(engine.client.models)})
+
+    async def settings_page(request):
+        if request.method == "PUT":
+            async with submission_lock:
+                device = engine.client.device_info if engine.client else None
+                values = preferences.save_preferences(await request.json(), device=device)
+        else:
+            values = preferences.read_preferences()
+        return web.json_response({"values": values, "defaults": preferences.default_preferences(),
+                                  "tags": sorted(tags.dictionaries()), "historyBytes": engine.history_bytes})
+
+    async def complete_tags(request):
+        prefix = request.query.get("prefix", "")
+        if not 2 <= len(prefix) <= 80:
+            return web.json_response([])
+        return web.json_response(await asyncio.to_thread(tags.complete, prefix))
+
+    async def open_project_folder(request):
+        folders = {
+            "settings": settings.default_path.parent,
+            "styles": settings.default_path.parent / "styles",
+            "tags": settings.default_path.parent / "tags",
+            "logs": exchange.parent / "logs",
+        }
+        name = request.match_info["folder"]
+        folder = folders.get(name)
+        if folder is None or not folder.resolve().is_relative_to(Path(__file__).resolve().parents[1]):
+            raise ValueError("插件目录无效")
+        if os.name != "nt":
+            raise ValueError("当前系统不支持从 Bridge 打开文件夹")
+        folder.mkdir(exist_ok=True)
+        os.startfile(folder)
+        return web.json_response({"opened":True})
+
+    async def model_report(request):
+        async with submission_lock:
+            await engine.connect()
+            if request.query.get("refresh") == "1":
+                await engine.client.refresh()
+                engine.reload_loras()
+            report = diagnostics.describe_models(engine)
+            with suppress(Exception):
+                stats = await engine.client._get("system_stats", timeout=3)
+                report["comfyVersion"] = stats.get("system", {}).get("comfyui_version")
+            return web.json_response(report)
+
+    async def translate_prompt(request):
+        payload = await request.json()
+        if not isinstance(payload, dict) or payload.get("language") != "zh":
+            raise ValueError("请选择中文提示词翻译")
+        values = [payload.get(key, "") for key in ("prompt", "negative")]
+        if any(not isinstance(text, str) or len(text) > 16384 for text in values):
+            raise ValueError("提示词长度或格式无效")
+        await engine.connect()
+        client = engine.client
+        prepare = payload.get("prepare") is True
+        positive, negative = [await client.translation.translate(client, text, "zh", prepare=prepare) for text in values]
+        return web.json_response({"prompt": positive, "negative": negative,
+                                  "status": client.translation.status(client)})
+
+    async def translation_status(request):
+        await engine.connect()
+        return web.json_response(engine.client.translation.status(engine.client))
 
     async def context(request):
         query = await request.json()
@@ -425,6 +515,10 @@ def application(engine, exchange=None):
             if output == "archive":
                 data = await asyncio.to_thread(image.to_bytes, settings.history_format)
                 return web.Response(body=bytes(data), content_type="application/octet-stream")
+            if output == "export":
+                data = (await asyncio.to_thread(history.export_image,image,dict(request.query))
+                        if settings.multi_threading else history.export_image(image,request.query))
+                return web.Response(body=data, content_type="application/octet-stream")
             if output == "graph-png":
                 if item.graph_info is None:
                     raise ValueError("需要自定义工作流结果")
@@ -453,6 +547,9 @@ def application(engine, exchange=None):
                 canvas = Image.create(Extent(width,height),fill=0)
                 canvas.draw_image(item.image, rect.offset)
                 return web.Response(body=bytes(canvas.to_bytes()),content_type="image/png")
+            if output in ("placed-pixels", "placed-png"):
+                image = await asyncio.to_thread(history.place, image, request.query["placement"])
+                output = output.removeprefix("placed-")
             if output == "png":
                 from PyQt5.QtGui import QColorSpace
                 image = Image.copy(image)
@@ -480,13 +577,21 @@ def application(engine, exchange=None):
         if image is None:
             raise ValueError("生成结果没有图像")
         offset = job.graph_info["offset"] if job.graph_info else [int(request.query["x"]), int(request.query["y"])]
-        data = history.composite(image, request.query, await request.read(), offset)
-        return web.Response(body=data, content_type="image/png")
+        raw = await request.read()
+        if settings.multi_threading:
+            data = await asyncio.to_thread(history.composite, image, dict(request.query), raw, offset)
+        else:
+            data = history.composite(image, request.query, raw, offset)
+        return web.Response(body=data, content_type="application/octet-stream")
 
     async def render_history(request):
         output = request.match_info["output"]
-        data = await asyncio.to_thread(history.render, output, dict(request.query), await request.read())
-        return web.Response(body=data, content_type="application/octet-stream" if output=="pixels" else "image/png")
+        raw = await request.read()
+        if settings.multi_threading:
+            data = await asyncio.to_thread(history.render, output, dict(request.query), raw)
+        else:
+            data = history.render(output, request.query, raw)
+        return web.Response(body=data, content_type="image/png" if output in ("png","placed-png","graph-png") else "application/octet-stream")
 
     async def record(request):
         job = engine.jobs.get(request.match_info["id"])
@@ -589,6 +694,13 @@ def application(engine, exchange=None):
     app.router.add_get("/health", health)
     app.router.add_post("/shutdown", stop_bridge)
     app.router.add_post("/connect", catalog)
+    app.router.add_get("/preferences", settings_page)
+    app.router.add_put("/preferences", settings_page)
+    app.router.add_get("/model-report", model_report)
+    app.router.add_post("/translate", translate_prompt)
+    app.router.add_get("/translation-status", translation_status)
+    app.router.add_get("/prompt-tags", complete_tags)
+    app.router.add_post("/project-folder/{folder}", open_project_folder)
     app.router.add_get("/styles", edit_styles)
     app.router.add_post("/styles", edit_styles)
     app.router.add_post("/jobs", create)
@@ -606,9 +718,9 @@ def application(engine, exchange=None):
     app.router.add_get("/jobs", retained)
     app.router.add_get("/jobs/{id}", job)
     app.router.add_delete("/jobs/{id}", job)
-    app.router.add_get("/jobs/{id}/{output:preview|pixels|png|live-preview|live-png|graph-png|archive}", job)
+    app.router.add_get("/jobs/{id}/{output:preview|pixels|png|placed-pixels|placed-png|live-preview|live-png|graph-png|archive|export}", job)
     app.router.add_post("/jobs/{id}/history-image",save_history_image)
-    app.router.add_post("/history/{output:pixels|png|graph-png|history-image}",render_history)
+    app.router.add_post("/history/{output:pixels|png|placed-pixels|placed-png|graph-png|history-image|export}",render_history)
 
     async def lifecycle(app):
         qt = QCoreApplication.instance() or QCoreApplication([])
@@ -632,11 +744,14 @@ def application(engine, exchange=None):
 async def wait_for_idle(activity, engine, timeout):
     while not activity.stopping:
         await asyncio.sleep(min(1, timeout / 4))
+        if activity.stopping:
+            break
         now = monotonic()
         if activity.requests or engine.has_pending_jobs:
             activity.last_used = now
         elif now - activity.last_used >= timeout:
             return
+    await activity.stop_response_sent.wait()
 
 
 async def serve(engine, *, port=7823, idle_timeout=IDLE_TIMEOUT):
@@ -644,12 +759,14 @@ async def serve(engine, *, port=7823, idle_timeout=IDLE_TIMEOUT):
     runner = web.AppRunner(app, handle_signals=True)
     await runner.setup()
     try:
-        await web.TCPSite(runner, "127.0.0.1", port).start()
+        site = web.TCPSite(runner, "127.0.0.1", port)
+        await site.start()
+        app[ACTIVITY].site = site
         print(f"Bridge: http://127.0.0.1:{runner.addresses[0][1]} (Ctrl+C 停止)")
         await wait_for_idle(app[ACTIVITY], engine, idle_timeout)
-        print("Bridge 已按请求停止。" if app[ACTIVITY].stopping else "Bridge 空闲超时，正常退出。")
     finally:
         await runner.cleanup()
+    print("Bridge 已按请求停止。" if app[ACTIVITY].stopping else "Bridge 空闲超时，正常退出。")
 
 
 def main():
@@ -658,6 +775,7 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.comfy_port <= 65535:
         parser.error("ComfyUI port must be 1..65535")
+    settings.language = "zh-cn"
     if settings.default_path.is_file() and settings.default_path.resolve() == settings.default_path:
         settings.load()
     try:

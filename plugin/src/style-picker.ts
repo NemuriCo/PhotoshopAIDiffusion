@@ -1,5 +1,5 @@
 import {createPanelButton} from "./panel-button.js";
-export type PickerStyle = {id:string; name:string; icon:string};
+export type PickerStyle = {id:string; name:string; icon:string; builtin?:boolean};
 
 const element = (id:string) => document.getElementById(id)!;
 const storageKey = "krita.recentStyles";
@@ -10,6 +10,7 @@ export class StylePicker {
   private styles: PickerStyle[] = [];
   private recent: string[] = [];
   private limit = 0;
+  private showBuiltins = true;
   private defaultId = "";
   private unavailableInitial?: PickerStyle;
   private current = "";
@@ -105,6 +106,13 @@ export class StylePicker {
     const selected = this.styles.find(style=>style.id===this.current);
     if (selected) this.draw(selected);
   }
+  configure(limit:number, showBuiltins:boolean) {
+    this.limit = limit;
+    this.showBuiltins = showBuiltins;
+    this.recent = this.recent.slice(0,limit);
+    const selected = this.styles.find(style=>style.id===this.current);
+    if (selected) this.draw(selected);
+  }
   private draw(selected:PickerStyle) {
     const label = (s:PickerStyle) => s.name + (s === this.unavailableInitial || this.recent.includes(s.id) ? " ★" : "");
     const icon = (s:PickerStyle) => "assets/"+s.icon+"-dark.png";
@@ -113,9 +121,10 @@ export class StylePicker {
     element("styleLabel").textContent = label(selected);
     this.button.setAttribute("data-selected-style",selected.id);
     this.menu.innerHTML = "";
-    const recent = this.recent.map(id=>this.styles.find(s=>s.id===id)).filter((s):s is PickerStyle=>!!s);
-    if (this.unavailableInitial) recent.unshift(this.unavailableInitial);
-    const remaining = this.styles.filter(s=>!this.recent.includes(s.id));
+    const visible = this.styles.filter(s=>this.showBuiltins || !s.builtin || s===selected);
+    const recent = this.recent.map(id=>visible.find(s=>s.id===id)).filter((s):s is PickerStyle=>!!s);
+    if (this.unavailableInitial && (this.showBuiltins || this.unavailableInitial===selected)) recent.unshift(this.unavailableInitial);
+    const remaining = visible.filter(s=>!this.recent.includes(s.id));
     for (const s of [...recent,...remaining]) {
       if (recent.length && s === remaining[0]) {
         const separator = document.createElement("div"); separator.setAttribute("role","separator"); this.menu.appendChild(separator);

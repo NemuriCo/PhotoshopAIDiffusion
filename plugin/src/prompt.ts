@@ -59,7 +59,13 @@ export function bindPrompt(activate:()=>void, cleared?:()=>void) {
     input.addEventListener("blur",() => { input.scrollTop = 0; });
   }
   resize(lines); placeGrip();
-  return (preferred?:number) => {
+  return (preferred?:number, replaceLocal = false) => {
+    if (replaceLocal) {
+      customLines = false;
+      try { localStorage.removeItem("krita.promptLineCount"); }
+      catch (error) { console.warn("Prompt Line Count",error); }
+    }
+    placeGrip();
     if (!customLines && preferred !== undefined && Number.isInteger(preferred) && preferred >= 1 && preferred <= maxLines && preferred !== lines)
       resize(preferred);
   };

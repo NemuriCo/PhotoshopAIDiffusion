@@ -6,7 +6,8 @@ type Translate = (zh:string, en:string) => string;
 export type ModeStyle = {id:string; edit:boolean; edit_style:string; can_seamless:boolean; can_focus:boolean};
 type ContextLayer = {id:number; name:string; bounds:Bounds};
 type Choice = {mode:string; editing?:boolean; key:string; icon:string; disabled?:boolean};
-type State = {style?:string; strength?:number; regionOnly?:boolean; mode:string; editing:boolean; fill:string; seamless:boolean; focus:boolean; context:string};
+type State = {style?:string; strength?:number; regionOnly?:boolean; imageSource?: "canvas" | "layer"; originalPrompt?:boolean;
+  mode:string; editing:boolean; fill:string; seamless:boolean; focus:boolean; context:string};
 type Prompts = [string,string];
 type SavedGeneration = {version:1; state:State; root:Prompts; edit:Prompts};
 const isPair=(value:unknown):value is Prompts=>Array.isArray(value) && value.length===2 && value.every(v=>typeof v==="string");
@@ -21,7 +22,9 @@ export function generationSettings(host:Host) {
       ![s.editing,s.seamless,s.focus].every(v=>typeof v==="boolean") ||
       (s.style!==undefined && typeof s.style!=="string") ||
       (s.strength!==undefined && (!Number.isInteger(s.strength) || s.strength<1 || s.strength>100)) ||
-      (s.regionOnly!==undefined && typeof s.regionOnly!=="boolean") || !isPair(data.root) || !isPair(data.edit))throw Error("无法读取此版本的文档生成设置");
+      (s.regionOnly!==undefined && typeof s.regionOnly!=="boolean") ||
+      (s.imageSource!==undefined && s.imageSource!=="canvas" && s.imageSource!=="layer") ||
+      (s.originalPrompt!==undefined && typeof s.originalPrompt!=="boolean") || !isPair(data.root) || !isPair(data.edit))throw Error("无法读取此版本的文档生成设置");
     return {version:1,state:s,root:data.root,edit:data.edit};
   });
 }
@@ -116,7 +119,7 @@ export class GenerationModes {
       edit:this.prompts.get(id+"/true") || ["",""]}).catch(error=>this.report(String(error)));
   }
   settingsFor(id?:number){return id===undefined?undefined:this.docs.get(id);}
-  setSampling(settings:{style?:string;strength?:number}, persist=true){
+  setSampling(settings:Pick<State,"style"|"strength"|"imageSource"|"originalPrompt">, persist=true){
     Object.assign(this.state,settings);
     if(persist)this.save();
   }

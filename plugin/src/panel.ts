@@ -1,10 +1,12 @@
 import {createPanelButton, installPanelButtons} from "./panel-button.js";
+import {PanelPreferences} from "./preferences.js";
 import { Layer, apply, CanvasPreview, inverseBounds, MaskPlan, CanvasPlan, capture, Capture, checkCaptureArea, frameBounds, imagingAPI,
   writeUpscaledPixels, readHostPixels, type Size, type UpscaleDestination, type UpscaleTarget } from "./host.js";
 import { applyPng, capturePng, authorizedExchange, chooseAnimationFolder, chooseExchange, chooseHistoryFolder, writePng, writeUpscaledPng, Folder, PngHost, readLayerPng } from "./png-host.js";
 import {GraphWorkspace, GraphMode, inGraph} from "./graph.js";
 import {DocumentSettings,GraphDocuments} from "./graph-document.js";
-import {HistoryDocuments,HistoryResult as ResultItem,archivedBody,encodeImage} from "./history-document.js";
+import {HistoryDocuments,HistoryResult as ResultItem,addPngMetadata,archivedBody,encodeImage} from "./history-document.js";
+import {HistoryGeometryTracker,historyPlacement,type HistoryGeometry,type HistoryPlacement} from "./history-geometry.js";
 import {HistoryView,JobMetadata,type HistoryBatch} from "./history.js";
 import {applyGraph, captureGraph, GraphOutput, packPixels} from "./graph-host.js";
 import {animationLayers, AnimationWorkspace, FrameRequest, inAnimation} from "./animation.js";
@@ -52,6 +54,7 @@ let bridgeStarting = false;
 type BridgeAction = "start" | "stop" | "restart";
 let bridgeAction: BridgeAction | undefined;
 let bridgeManaged = false;
+let bridgeProvidesSettings = false;
 type Sampling = {sampler:string; scheduler:string; steps:number; cfg:number; snap?:(number|null)[]};
 type Preset = ModeStyle & PickerStyle & Sampling & { checkpoint: string; live_sampling:Sampling & {snap?:(number|null)[]}; edit: boolean; unblur: boolean; controls: Modes };
 let presets: Preset[] = [];
@@ -67,11 +70,15 @@ let animationSnapshotLimit=0;
 let defaultPromptLines:number|undefined, defaultLivePromptLines:number|undefined;
 let performanceProfile:{maxPixels:number; tiledVae:boolean}|undefined;
 const historyDocuments=new HistoryDocuments(host);
+const historyGeometry=new HistoryGeometryTracker(host);
+const historyFit=new WeakMap<ResultItem,HistoryGeometry>();
+let observedHistoryGeometry:HistoryGeometry|undefined;
+let writingHistoryResize=false;
 const canvasPreview=new CanvasPreview(host);
 let storageLimit=20*1024**2;
 let pending: ResultItem | undefined;
 let history: ResultItem[] = [];
-type QueuedResult = ResultItem & {destination?: UpscaleDestination};
+type QueuedResult = ResultItem & {destination?: UpscaleDestination; finished?: "none" | "preview" | "apply"};
 const outstanding = new Map<string,QueuedResult>();
 const observing = new Set<string>();
 let documentId: number | undefined;
@@ -80,6 +87,18 @@ let selectionMode: "fill" | "expand" | undefined;
 let documentError = "";
 const say = (s: string) => { el("status").textContent = s; };
 const tr = (zh: string, en: string) => lang.value === "en" ? en : translations[en] || zh;
+const preferences = new PanelPreferences(api,tr,applyPreferences);
+let retainedHistory = 0;
+const promptLanguage = (id?:number) => preferences.value<string>("prompt_translation","")==="zh" &&
+  id!==undefined && !generation.settingsFor(id)?.originalPrompt ? "zh" : "";
+type TranslationPreview = {
+  key:string;
+  phase:"loading"|"confirm"|"result"|"error";
+  message?:string;
+  positive?:string;
+  negative?:string;
+};
+let translationPreview:TranslationPreview|undefined;
 let animationProgressOwner: symbol | undefined;
 function clearAnimationProgress(owner = animationProgressOwner) {
   if (!owner || animationProgressOwner !== owner) return;
@@ -331,16 +350,40 @@ async function releaseLive(id:string) {
 async function applyLive(newLayer:boolean) {
   const result=liveResults.get(documentId!);
   if (!result) return;
-  const layerId=newLayer ? undefined : host.app.activeDocument.activeLayers[0]?.id;
-  if (!newLayer && !layerId) throw new Error(tr("请选择图层","Select a layer"));
+  const target = resultLayout(result.frame, true, newLayer);
+  if (!newLayer && !preferences.ready && !target.layerId) throw new Error(tr("请选择图层","Select a layer"));
+  if (target.skip) return;
   const name=tr("实时","Live")+" · AI";
   if (nativePixels) {
     const bytes=await (await api("/jobs/"+result.id+"/pixels")).arrayBuffer();
-    await apply(host,result.frame,new Uint8Array(bytes),name,layerId);
+    await apply(host,result.frame,new Uint8Array(bytes),name,target.layerId,undefined,undefined,target.layout);
   } else {
+    if (target.layerId) throw new Error(tr("修改图层需要 Photoshop Imaging 接口","Replacing a layer requires Photoshop Imaging"));
     const bytes=await (await api("/jobs/"+result.id+"/png")).arrayBuffer();
-    await applyPng(host,result.frame,bytes,name,await chooseExchange(exchange));
+    await applyPng(host,result.frame,bytes,name,await chooseExchange(exchange),target.layout);
   }
+  if (preferences.value<boolean>("new_seed_after_apply",false)) {
+    queue.liveSeed(result.frame.id,Math.floor(Math.random()*2**32));
+    inputRevision++;
+    controls();
+  }
+}
+
+function resultLayout(frame:Capture, live = false, forceLayer = false, regionId?:number) {
+  const target = host.app.activeDocument?.activeLayers[0];
+  const choice = preferences.value<string>(live ? "apply_behavior_live" : "apply_behavior",live ? "replace" : "layer_active");
+  const region = regionId || (live ? conditioning.liveRegion()?.id : undefined);
+  const regionPolicy = region && preferences.ready
+    ? preferences.value<string>(live ? "apply_region_behavior_live" : "apply_region_behavior","layer_group") : "";
+  const replacing = !forceLayer && (regionPolicy ? regionPolicy==="replace" : choice==="replace");
+  if (replacing && (!target || (target.kind && target.kind!=="pixel") ||
+      (region && target.id!==region && conditioning.liveRegion()?.id!==region)))
+    throw new Error(tr("请选择要修改的像素图层","Select the pixel layer to modify"));
+  return {
+    layerId: replacing ? target?.id : undefined, skip: regionPolicy==="none" && frame.id===documentId,
+    layout: {top:choice==="layer",group:regionPolicy==="layer_group" || regionPolicy==="no_hide" || regionPolicy==="transparency_mask",
+      mask:regionPolicy==="transparency_mask",hideLayer:regionPolicy==="layer_group" ? region : undefined},
+  };
 }
 async function finishRecording(take:Recording) {
   if (importing.has(take.document)) return;
@@ -446,13 +489,30 @@ for (const [field,up,down] of [["livePercent","strengthUp","strengthDown"],["liv
   });
 }
 el("liveRandom").addEventListener("click",()=>{ if (documentId) { queue.liveSeed(documentId,Math.floor(Math.random()*2**32)); controls(); } });
+function placementFor(item:ResultItem) {
+  const doc=host.app.activeDocument;
+  if (item.upscale || item.graph || item.bindControl || doc?.id!==item.frame.id) return;
+  const geometry=historyGeometry.current(doc);
+  const aligned=historyFit.get(item)===geometry;
+  return {...historyPlacement(item.frame,geometry,aligned),geometry,aligned};
+}
+
 function resultControls() {
   const item=pending?.frame.id===documentId?pending:undefined;
   const upscale = item?.upscale;
+  const placement=item && placementFor(item);
+  const adjustable=!!placement?.adjustable;
   el("result").setAttribute("data-has-selection", String(!!item));
   el("result").setAttribute("data-upscale", String(!!upscale));
+  el("result").setAttribute("data-align-history", String(adjustable));
   const applyButton = el<HTMLButtonElement>("apply");
   const newDocument = el<HTMLButtonElement>("applyNewDocument");
+  const align = el<HTMLButtonElement>("alignHistory");
+  align.style.display = adjustable ? "flex" : "none";
+  align.disabled = busy || !adjustable;
+  align.setAttribute("aria-pressed",String(!!placement?.aligned));
+  align.textContent = placement?.aligned ? tr("按原坐标放置","Use Original Position")
+    : tr("按画布比例对齐","Fit to Canvas Proportions");
   applyButton.disabled = busy || item?.state !== "done";
   newDocument.disabled = busy || !upscale || item?.state !== "done";
   el<HTMLButtonElement>("discard").disabled=busy || !item;
@@ -463,6 +523,10 @@ function resultControls() {
 }
 const showsHistoryOnCanvas=()=>!inLive() && !inAnimation() && (!inGraph() || graph.mode!=="live");
 let historyOnCanvas=true;
+function updateNegativePromptHint() {
+  el("negativePromptHint").style.display = el<HTMLTextAreaElement>("negative").value ? "none" : "block";
+}
+
 function controls() {
   const workspace=el<HTMLButtonElement>("workspace").value || "generation";
   const previousWorkspace=document.body.getAttribute("data-workspace");
@@ -474,17 +538,25 @@ function controls() {
   const preset = presets.find(s => s.id === style.value);
   const upscale = inUpscale();
   const canUpscale = updateUpscale(preset, tr, documentWidth, documentHeight);
-  queue.refresh(documentId,lang.value,!upscale && !inAnimation(),[...outstanding.values()]);
+  queue.refresh(documentId,lang.value,!upscale && !inAnimation(),[...outstanding.values()],
+    preferences.value<number>("resolution_multiplier",1));
   generate.disabled = busy || link !== "catalog" || (upscale ? !canUpscale : !preset) || !documentId || !!documentError;
   connect.disabled = mainConnect.disabled = busy;
   serverUrl.disabled = busy;
   updateBridgeControls();
   resultControls();
   generation.refresh(documentId,preset,presets,selectionMode,Number(strength.value)<100,upscale,conditioning.contextLayers(),lang.value);
+  updateNegativePromptHint();
   conditioning.setDocument(documentId,!upscale && generation.editing(preset));
+  renderPromptTranslation();
   const effective = !upscale && generation.editing(preset) ? presets.find(p=>p.id===preset?.edit_style) || preset : preset;
   conditioning.setModes(effective?.controls,lang.value,!!effective?.edit);
   if (upscale) el("generateLabel").textContent=tr("放大","Upscale");
+  else if (preferences.value<boolean>("show_steps",false) && effective && !inGraph() && !inAnimation()) {
+    const current = Number(strength.value) / 100;
+    const steps = Math.max(1,Math.round(effective.steps * current));
+    el("generateLabel").textContent += " · " + steps + tr(" 步"," steps");
+  }
   source.disabled = busy;
   drawStrength(Number(strength.value));
   if (document.activeElement!==el("strengthNumber")) el<HTMLInputElement>("strengthNumber").value = String(strength.value);
@@ -499,6 +571,9 @@ function controls() {
   el("performanceProfile").textContent = performanceProfile ?
     tr("最大像素数","Maximum Pixels") + " " + performanceProfile.maxPixels + " MP · " +
     tr("分块 VAE", "Tiled VAE") + " " + (performanceProfile.tiledVae ? tr("开启","Enabled") : tr("关闭","Disabled")) : "";
+  const mb = (bytes:number) => (bytes / 1024**2).toFixed(1) + " MB";
+  el("historyUsage").textContent = preferences.ready
+    ? tr("会话历史","Session History") + " · " + mb(retainedHistory) + "  /  PSD · " + mb(historyDocuments.usage(documentId)) : "";
   connect.textContent = mainConnect.textContent = bridgeStarting ? tr("正在启动…", "Starting…") : tr("连接", "Connect");
   el("connectionNotice").style.display = link === "catalog" ? "none" : "flex";
   el("connectionNoticeText").textContent = tr("暂未连接", "Not connected yet");
@@ -567,6 +642,15 @@ async function readTargetPreview(id:number,layerId:number,path:number[],group:bo
     pixels.buffer.slice(pixels.byteOffset,pixels.byteOffset+pixels.byteLength) as ArrayBuffer)).arrayBuffer();
 }
 function labels() {
+  for (const [id,zh,en] of [
+    ["detectModels","检测模型","Detect Models"], ["refreshModels","刷新模型","Refresh Models"],
+    ["copyModelReport","复制检测结果","Copy Model Report"], ["copySystemInfo","复制系统信息","Copy System Information"],
+    ["promptLanguage","自动翻译","Auto Translate"], ["promptOriginal","使用原文","Use Original"],
+    ["continueTranslation","继续试译","Continue"], ["copyTranslation","复制译文","Copy Translation"],
+    ["openConnectionLogs","查看日志文件","View log files"], ["openPluginLogs","查看日志文件","View log files"],
+    ["openStylesFolder","打开风格文件夹","Open styles folder"], ["openTagsFolder","打开标签文件夹","Open tag folder"],
+    ["openPreferencesFolder","打开设置文件夹","Open settings folder"],
+  ]) el(id!).textContent = tr(zh!,en!);
   upscaleLabels(tr);
   for (const [id,key] of [["livePlay","Start/stop live preview"],["liveRecord","Start live generation and insert images as keyframes into an animation"],["liveApply","Copy the current result to the active layer"],
     ["liveApplyLayer","Create a new layer with the current result"],["liveRandom","Generate a random seed value to get a variation of the image."]] as const) {
@@ -613,7 +697,9 @@ function labels() {
   el("version").textContent = tr("插件版本","Plugin version") + " " + require("./manifest.json").version;
   el("negativeLabel").textContent = tr("负面提示词","Negative Prompt");
   el<HTMLTextAreaElement>("positive").placeholder = tr("描述你想看到的内容，也可留空。", "Describe the content you want to see, or leave empty.");
-  el<HTMLTextAreaElement>("negative").placeholder = tr("描述你想避免的内容。", "Describe content you want to avoid.");
+  const negativeHint = tr("描述你想避免的内容。", "Describe content you want to avoid.");
+  el("negativePromptHint").textContent = negativeHint;
+  el("negative").setAttribute("aria-label", negativeHint);
   el("strengthLabel").textContent = tr("强度", "Strength")+": ";
   if (!presets.length) {
     style.unavailable(link === "catalog" ? tr("没有匹配的风格", "No matching styles") : tr("连接后读取风格", "Connect to load styles"));
@@ -647,6 +733,27 @@ async function run(fn: () => Promise<void>) {
 function hideCanvasPreview() {
   return canvasPreview.clear().catch(error=>say(String(error)));
 }
+function requireVisibleHistory(placement:HistoryPlacement) {
+  const {width,height}=placement.frame;
+  if (width<=0 || height<=0)
+    throw new Error(tr("历史图像位于当前画布外。", "The history image is outside the current canvas."));
+  if (width*height>32*1024*1024)
+    throw new Error(tr("对齐后的历史图像超过回写像素上限。", "The aligned history image exceeds the pixel limit."));
+}
+
+async function placedHistoryBytes(item:ResultItem, format:"pixels"|"png", placement?:HistoryPlacement) {
+  if (placement) requireVisibleHistory(placement);
+  const query=placement?.query ?? "";
+  try {
+    return await resultBytes(item,query ? "placed-"+format : format,query);
+  } catch (error) {
+    if (query && error instanceof BridgeResponseError && error.message.startsWith("HTTP 404") &&
+        !error.message.includes("Generation expired or unknown"))
+      throw new Error(tr("请重启 Bridge，以载入新版历史图像对齐功能。", "Restart Bridge to load history image alignment."));
+    throw error;
+  }
+}
+
 function showCanvasPreview(item: ResultItem) {
   if (!nativePixels || item.upscale || item.graph || item.bindControl ||
       item.frame.id!==documentId || !showsHistoryOnCanvas()) {
@@ -658,9 +765,22 @@ function showCanvasPreview(item: ResultItem) {
     return;
   }
   const name=tr("[预览]", "[Preview]")+" "+(item.title || item.name).slice(0,77);
-  void canvasPreview.show(item.frame,name,async()=>new Uint8Array(await resultBytes(item,"pixels")))
-    .catch(error=>say(String(error)));
+  const placement=placementFor(item);
+  const sameGeometry=()=>!placement || historyGeometry.current(host.app.activeDocument)===placement.geometry;
+  void canvasPreview.show(placement?.frame ?? item.frame,name,
+    async()=>new Uint8Array(await placedHistoryBytes(item,"pixels",placement)),sameGeometry)
+    .catch(error=>say(error instanceof Error ? error.message : String(error)));
 }
+el("alignHistory").addEventListener("click",()=>{
+  const item=pending;
+  const placement=item && placementFor(item);
+  if (!item || !placement?.adjustable || busy) return;
+  if (placement.aligned) historyFit.delete(item);
+  else historyFit.set(item,placement.geometry);
+  say("");
+  showCanvasPreview(item);
+  resultControls();
+});
 function clearResult() {
   pending=undefined;
   void hideCanvasPreview();
@@ -701,11 +821,21 @@ const historyView=new HistoryView<ResultItem>(el("history"),el("historyMenu"),s=
     if(!conditioning.restoreRegionPrompt(positive)){
       el<HTMLTextAreaElement>("positive").value=positive;
       el<HTMLTextAreaElement>("negative").value=String((op==="evaluated"?data.negative_prompt_eval:undefined) ?? data.negative_prompt ?? "");
+      updateNegativePromptHint();
       generation.save();
     }
-    if(inGraph())graph.restoreParameters(data);
+    if(inGraph())graph.restoreParameters({...data,...(data.workflow_prompts_original as Record<string,string>|undefined)});
     await writeClipboard(positive);
-  }else if(op==="strength"){setStrength(Math.round(Number(data.strength ?? 1)*100));controls();}
+  }else if(op==="translated"){
+    const graphPrompts=data.workflow_prompts_translated as Record<string,string>|undefined;
+    const regions=data.region_prompts_translated as Record<string,string>|undefined;
+    const prompts=[data.prompt_translated && (data.prompt_final ?? data.prompt_translated),
+      data.negative_prompt_translated && (data.negative_prompt_final ?? data.negative_prompt_translated),
+      ...Object.entries(regions || {}).map(([layer,value])=>tr("区域","Region")+" "+layer+" · "+value),
+      ...Object.entries(graphPrompts || {}).map(([label,value])=>label+" · "+value)];
+    await writeClipboard(prompts.filter(Boolean).join("\n\n"));
+  }
+  else if(op==="strength"){setStrength(Math.round(Number(data.strength ?? 1)*100));controls();}
   else if(op==="style"){style.select(String(data.style));generation.setSampling({style:style.value});controls();}
   else if(op==="seed" && item.seed!=null){
     queue.useFixedSeed(item.frame.id,item.seed);controls();
@@ -713,7 +843,9 @@ const historyView=new HistoryView<ResultItem>(el("history"),el("historyMenu"),s=
     const s=presets.find(p=>p.id===data.style);
     await writeClipboard(JSON.stringify(s?{...data,style:s.name+" ("+s.id+")"}:data,null,2));
   }else if(op==="save")await saveHistoryImages(items);
-}),(op,item)=>op==="save"?!!sourcePath():op==="style"?presets.some(s=>s.id===item.metadata?.style):op==="seed"?item.seed!=null:true,
+}),(op,item)=>op==="save"?!!sourcePath():op==="style"?presets.some(s=>s.id===item.metadata?.style):op==="seed"?item.seed!=null:
+  op==="translated"?!!(item.metadata?.prompt_translated || item.metadata?.negative_prompt_translated ||
+    item.metadata?.workflow_prompts_translated || item.metadata?.region_prompts_translated):true,
 id=>presets.find(p=>p.id===id)?.name || id);
 async function writeClipboard(text:string){
   const clipboard=navigator.clipboard as Clipboard & {setContent?:(data:Record<string,string>)=>Promise<void>};
@@ -732,13 +864,19 @@ async function saveHistoryImages(items:ResultItem[]){
   const slash=path.lastIndexOf("/");
   const directory=await chooseHistoryFolder(path.slice(0,slash));if(!directory)return;
   if(sourcePath()!==path || host.app.activeDocument.id!==id)throw Error("源文档已切换");
-  if(!nativePixels)await chooseExchange(exchange);
-  const frame=await canvasPreview.withoutPreview(()=>nativePixels
-    ? capture(host,true,false,undefined,true)
-    : capturePng(host,true,false,true));
-  if(frame.id!==id || !frame.pixels)throw Error("无法读取当前画布");
+  let frame:Capture|undefined;
+  if(items.some(item=>!item.upscale)){
+    if(!nativePixels)await chooseExchange(exchange);
+    frame=await canvasPreview.withoutPreview(()=>nativePixels
+      ? capture(host,true,false,undefined,true)
+      : capturePng(host,true,false,true));
+    if(frame.id!==id || !frame.pixels)throw Error("无法读取当前画布");
+  }
   const names=new Set((await directory.getEntries()).map(e=>e.name.toLowerCase()));
   const pad=(n:number)=>String(n).padStart(2,"0");
+  const format=preferences.value<string>("save_image_format","png");
+  const extension=format.startsWith("webp") ? ".webp" : format==="jpeg" ? ".jpg" : ".png";
+  const metadata=extension===".png" && preferences.value<boolean>("save_image_metadata",false);
   for(const item of items){
     if(item.frame.id!==id)throw Error("源文档已切换");
     const index=item.graph?.index || 0;
@@ -746,10 +884,12 @@ async function saveHistoryImages(items:ResultItem[]){
     const stamp=d.getFullYear()+pad(d.getMonth()+1)+pad(d.getDate())+"-"+pad(d.getHours())+pad(d.getMinutes())+pad(d.getSeconds());
     const prompt=(item.title || "no prompt").slice(0,40).replace(/[^\p{L}\p{N} _-]/gu,"");
     const base=path.slice(slash+1).replace(/\.[^.]+$/,"")+"-generated-"+stamp+"-"+index+"-"+prompt;
-    let name=base+".png";for(let n=1;names.has(name.toLowerCase());n++)name=base+"-"+n+".png";
-    const q="?w="+frame.width+"&h="+frame.height+"&c="+frame.components+"&x="+item.frame.area.left+"&y="+item.frame.area.top+(item.graph?"&index="+index:"");
-    const bytes=await resultBytes(item,"history-image",q,frame.pixels.buffer);
-    await writePng(directory,name,bytes);
+    let name=base+extension;for(let n=1;names.has(name.toLowerCase());n++)name=base+"-"+n+extension;
+    const options="?format="+encodeURIComponent(format);
+    const bytes=item.upscale ? await resultBytes(item,"export",options) :
+      await resultBytes(item,"history-image",options+"&w="+frame!.width+"&h="+frame!.height+"&c="+frame!.components+
+        "&x="+item.frame.area.left+"&y="+item.frame.area.top+(item.graph?"&index="+index:""),frame!.pixels!.buffer);
+    await writePng(directory,name,metadata ? addPngMetadata(bytes,{...item.metadata,seed:item.seed}) : bytes);
     names.add(name.toLowerCase());
   }
 }
@@ -766,6 +906,7 @@ function scheduleDocumentRefresh() {
   const revision = ++documentRevision;
   clearTimeout(refreshTimer);
   refreshTimer = setTimeout(async () => {
+    if (writingHistoryResize) return;
     let id: number | undefined;
     let width = 0, height = 0;
     let selection: typeof selectionMode;
@@ -773,9 +914,16 @@ function scheduleDocumentRefresh() {
     let timeKey="";
     try {
       if (host.app.documents.length) {
-        const {frame, selected} = await frameBounds(host);
+        const {frame, selected, doc} = await frameBounds(host);
         id = frame.id;
         await Promise.all([generation.load(id),conditioning.load(id)]);
+        if (id!==documentId) {
+          try {
+            const settings=await historyDocuments.geometry(id);
+            if (revision!==documentRevision || host.app.activeDocument?.id!==id) return;
+            historyGeometry.restore(doc,settings);
+          } catch (e) { say(String(e)); }
+        }
         width = frame.docWidth; height = frame.docHeight;
         if (inAnimation()) {
           const position = await frameAnimation(host) ?? await timeline(host);
@@ -788,20 +936,29 @@ function scheduleDocumentRefresh() {
     const changedDocument=documentId!==id;
     if (changedDocument) clearAnimationProgress();
     if (changedDocument && pending && pending.frame.id!==id) clearResult();
+    const geometry=id!==undefined && host.app.activeDocument?.id===id
+      ? historyGeometry.current(host.app.activeDocument) : undefined;
+    const changedGeometry=geometry!==observedHistoryGeometry;
+    observedHistoryGeometry=geometry;
     documentId = id; selectionMode = selection; documentError = error;
     animationRevision=timeKey;
     documentWidth = width; documentHeight = height;
     const saved=generation.settingsFor(id);
     style.setDocument(id,saved?.style);
-    if(changedDocument)strength.value=saved?.strength ?? 100;
+    if(changedDocument) {
+      strength.value=saved?.strength ?? 100;
+      source.value=saved?.imageSource ?? "canvas";
+    }
     conditioning.setDocument(id);
     controls();
+    if (!changedDocument && changedGeometry && pending && !busy) showCanvasPreview(pending);
     if(changedDocument){
       historyView.resetScroll();
       const open=new Set(Array.from(host.app.documents,d=>d.id));
       generation.releaseClosed(open);
       conditioning.releaseClosed(open);
       historyDocuments.releaseClosed(open);
+      historyGeometry.releaseClosed(open);
       history=history.filter(item=>open.has(item.frame.id));
       renderHistory();
       if(id!==undefined){
@@ -878,7 +1035,8 @@ async function archiveResults(items:ResultItem[]){
     if (item.upscale && buffer.byteLength > storageLimit) return;
     images[String(i)]=await encodeArchive(buffer);
   }
-  await historyDocuments.add(items,images,storageLimit);
+  const doc=host.app.activeDocument;
+  await historyDocuments.add(items,images,storageLimit,doc?.id===item.frame.id ? historyGeometry.current(doc) : undefined);
 }
 async function resultBytes(item:ResultItem,output:string,query="",canvas?:ArrayBuffer,i=item.graph?.index ?? 0){
   if(!item.fromDocument)return (await api("/jobs/"+item.id+"/"+output+query,canvas?"POST":"GET",canvas)).arrayBuffer();
@@ -895,7 +1053,7 @@ async function observe(item:QueuedResult) {
   outstanding.delete(item.id);
   history.push(item);
   if (item.frame.id === documentId) {
-    if (historyView.followsResult(item)) {
+    if ((item.finished ?? "preview") === "preview" && historyView.followsResult(item)) {
       pending=item;
       showCanvasPreview(item);
       resultControls();
@@ -907,7 +1065,7 @@ async function observe(item:QueuedResult) {
     await storeResults([item]);
   } finally {
     const destination = item.destination;
-    if (destination && !item.used && history.includes(item) &&
+    if ((destination || item.finished==="apply") && !item.used && history.includes(item) &&
         item.frame.id === documentId && item.frame.id === host.app.activeDocument?.id) {
       await run(async () => {
         try {
@@ -951,6 +1109,9 @@ function missingBridge(error: unknown) {
 class BridgeProbeTimeout extends Error {}
 
 type BridgeHealth = {
+  bridge?:string;
+  preferences?:boolean;
+  historyBytes?:number;
   comfy?: string;
   exchange?: string;
   animation_snapshot_limit?: number;
@@ -959,10 +1120,10 @@ type BridgeHealth = {
   stopping?: boolean;
 };
 
-async function probeBridge() {
+async function withBridgeTimeout<T>(request: Promise<T>) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    return await Promise.race([api("/health").then(r => r.json() as Promise<BridgeHealth>), new Promise<never>((_, reject) => {
+    return await Promise.race([request, new Promise<never>((_, reject) => {
       timer = setTimeout(() => reject(new BridgeProbeTimeout(tr("中转服务请求超时", "Bridge request timed out"))), 2500);
     })]);
   } finally {
@@ -970,8 +1131,21 @@ async function probeBridge() {
   }
 }
 
+let healthProbeSequence = 0;
+function probeBridge(fresh = false) {
+  const path = fresh ? "/health?probe=" + Date.now() + "-" + ++healthProbeSequence : "/health";
+  return withBridgeTimeout(api(path).then(r => r.json() as Promise<BridgeHealth>));
+}
+
 function applyBridgeHealth(health: BridgeHealth) {
+  if (typeof health.bridge==="string") {
+    const version=preferences.comfyVersion();
+    el("bridgeVersionInfo").textContent="Bridge " + health.bridge + (version ? " · ComfyUI " + version : "");
+  }
+  if (typeof health.historyBytes==="number") retainedHistory=health.historyBytes;
   bridgeManaged = health.managed_shutdown === true;
+  bridgeProvidesSettings = health.preferences === true;
+  if (!bridgeProvidesSettings) preferences.unavailable();
   if (typeof health.exchange === "string") exchange = health.exchange;
   const limit = health.animation_snapshot_limit ?? 0;
   animationSnapshotLimit = Number.isSafeInteger(limit) && limit > 0 ? limit : 0;
@@ -996,16 +1170,44 @@ function updateBridgeControls() {
   el("bridgeControlHint").textContent = running && !bridgeManaged
     ? tr("当前 Bridge 需要手动重启一次，才能使用面板里的停止和重启。", "Restart this Bridge manually once to enable the Stop and Restart controls.")
     : tr("停止或重启会清除仅保存在 Bridge 会话中的结果。", "Stopping or restarting clears results stored only in the Bridge session.");
+  el("preferenceStatus").textContent = preferences.available ? ""
+    : checking ? tr("正在检查设置服务…","Checking settings service…")
+    : !running ? tr("请在「连接」页启动 Bridge，以读取和编辑设置。","Start Bridge on the Connection page to read and edit settings.")
+    : !bridgeProvidesSettings ? tr("当前 Bridge 版本不支持新版设置。请重启项目中的 Bridge。","This Bridge version does not support these settings. Restart the project Bridge.")
+    : tr("正在读取设置，或暂时无法读取。","Settings are loading or could not be retrieved.");
+  const modelCheckAvailable = running && bridgeProvidesSettings && !busy;
+  for (const id of ["detectModels","refreshModels"])
+    el<HTMLButtonElement>(id).disabled = !modelCheckAvailable;
+  el<HTMLButtonElement>("copyModelReport").disabled = !preferences.hasModelReport;
+  el<HTMLButtonElement>("settingsRestore").disabled = !preferences.available;
 }
 
 function bridgeOffline(error: unknown) {
   link = "offline";
   bridgeManaged = false;
+  bridgeProvidesSettings = false;
+  preferences.unavailable();
   const reason = (error as Error | undefined)?.message || String(error);
   const hint = reason.includes("Manifest entry not found")
     ? tr("Photoshop 拒绝了插件访问本地中转服务。请确认当前安装包的网络权限。", "Photoshop denied access to the local bridge. Check the installed plugin's network permissions.")
     : tr("无法访问本地中转服务。", "The local bridge is unavailable.");
   el("connectionError").textContent = hint + "\n" + reason;
+}
+
+let preferenceLoad: Promise<void> | undefined;
+function loadBridgePreferences() {
+  if (!bridgeProvidesSettings) return;
+  if (!preferenceLoad) preferenceLoad = preferences.load().then(() => {
+    el("preferenceError").textContent = "";
+  }).catch(error => {
+    preferences.unavailable();
+    el("preferenceError").textContent = tr("读取设置失败","Could not read settings") + " · " +
+      ((error as Error).message || String(error));
+  }).finally(() => {
+    preferenceLoad = undefined;
+    controls();
+  });
+  return preferenceLoad;
 }
 
 function scheduleBridgeCheck(interval = bridgeCheckInterval, checkOffline = false) {
@@ -1022,6 +1224,7 @@ function scheduleBridgeCheck(interval = bridgeCheckInterval, checkOffline = fals
           link = "bridge";
           el("connectionError").textContent = "";
         }
+        if (!health.stopping && !preferences.available) await loadBridgePreferences();
         controls();
       } catch (error) {
         if (panelDestroyed || revision !== connectionRevision) return;
@@ -1035,31 +1238,43 @@ function scheduleBridgeCheck(interval = bridgeCheckInterval, checkOffline = fals
   }, interval);
 }
 
-async function readyBridge(manual: boolean) {
-  try { return await probeBridge(); }
-  catch (error) {
-    const shell = require("uxp").shell;
-    if (!manual || !missingBridge(error) || !shell?.openPath) throw error;
-    const launcher = require("./bridge-launcher.json").path;
-    if (!launcher) throw error;
-    bridgeStarting = true;
-    controls();
-    say(tr("正在启动本地中转服务…", "Starting the local bridge…"));
+async function readyBridge(manual: boolean, afterStop = false) {
+  if (!afterStop) {
     try {
-      const detail = await shell.openPath(launcher, tr("启动本项目的本地中转服务。", "Start this project's local bridge."));
-      if (detail) throw new Error(tr("中转服务未能启动", "Could not launch the bridge") + " · " + detail);
-      const deadline = Date.now() + 25000;
-      do {
-        await delay(350);
-        try { return await probeBridge(); }
-        catch (probeError) { if (!missingBridge(probeError)) throw probeError; }
-      } while (Date.now() < deadline);
-      throw new Error(tr("中转服务未在 25 秒内就绪，请查看启动窗口。", "The bridge did not become ready within 25 seconds. Check the launcher window."));
-    } finally { bridgeStarting = false; }
+      const health = await probeBridge();
+      if (!health.stopping) return health;
+      if (!manual) throw new BridgeResponseError(tr("Bridge 正在停止。", "Bridge is stopping."));
+      await waitForBridgeStop(true);
+    } catch (error) {
+      if (!manual || !missingBridge(error) || !require("uxp").shell?.openPath || !require("./bridge-launcher.json").path)
+        throw error;
+    }
   }
+  const shell = require("uxp").shell;
+  const launcher = require("./bridge-launcher.json").path;
+  if (!shell?.openPath || !launcher)
+    throw new Error(tr("当前宿主无法启动本地中转服务。", "This host cannot launch the local bridge."));
+  bridgeStarting = true;
+  controls();
+  say(tr("正在启动本地中转服务…", "Starting the local bridge…"));
+  try {
+    const detail = await shell.openPath(launcher, tr("启动本项目的本地中转服务。", "Start this project's local bridge."));
+    if (detail) throw new Error(tr("中转服务未能启动", "Could not launch the bridge") + " · " + detail);
+    const deadline = Date.now() + 25000;
+    do {
+      await delay(350);
+      try {
+        const health = await probeBridge(afterStop);
+        if (!health.stopping) return health;
+      } catch (probeError) {
+        if (!missingBridge(probeError)) throw probeError;
+      }
+    } while (Date.now() < deadline);
+    throw new Error(tr("中转服务未在 25 秒内就绪，请查看启动日志。", "The bridge did not become ready within 25 seconds. Check the launcher log."));
+  } finally { bridgeStarting = false; }
 }
 
-async function connectToComfy(preferred?: string, manual = false, reconnectAddress?: string) {
+async function connectToComfy(preferred?: string, manual = false, reconnectAddress?: string, afterStop = false) {
   ++connectionRevision;
   const error = el("connectionError");
   error.textContent = "";
@@ -1077,8 +1292,9 @@ async function connectToComfy(preferred?: string, manual = false, reconnectAddre
   labels();
   say(tr("正在连接本地 Bridge…", "Connecting to local Bridge…"));
   try {
-    const health = await readyBridge(manual);
+    const health = await readyBridge(manual,afterStop);
     applyBridgeHealth(health);
+    await loadBridgePreferences();
     if (!manual && !savedServerUrl && health.comfy) serverUrl.value = health.comfy.replace(/^http:\/\//, "");
   } catch (e) {
     bridgeOffline(e);
@@ -1089,7 +1305,7 @@ async function connectToComfy(preferred?: string, manual = false, reconnectAddre
   say(tr("正在检查 ComfyUI 节点、模型和风格…", "Checking ComfyUI nodes, models and styles…"));
   if(wasOffline && pending?.fromDocument)showCanvasPreview(pending);
   let data: {styles: Preset[]; models: string[]; loras: string[]; upscalers: string[];
-    promptLines?:number; promptLinesLive?:number; defaultUpscaler?:string;
+    promptLines?:number; promptLinesLive?:number; defaultUpscaler?:string; settings?:boolean;
     performance?:{maxPixels:number; tiledVae:boolean};
     recording?:boolean; large_canvas?:boolean; animation_sampling?:boolean; custom_workflows?:boolean; multi_layer_regions?:boolean; generation_region?:boolean; comfy:string; recentStyles:string[]; recentStylesCount:number; initialStyle:PickerStyle};
   try {
@@ -1121,9 +1337,15 @@ async function connectToComfy(preferred?: string, manual = false, reconnectAddre
   performanceProfile=data.performance;
   defaultPromptLines=data.promptLines;
   defaultLivePromptLines=data.promptLinesLive;
+  if (data.settings && !bridgeProvidesSettings) {
+    bridgeProvidesSettings = true;
+    await loadBridgePreferences();
+  }
   refreshPromptLines();
   loadUpscalers(data.upscalers, tr, data.defaultUpscaler);
   style.load(presets,data.recentStyles,data.recentStylesCount,data.initialStyle,origin === documentId ? old : undefined);
+  style.configure(preferences.value<number>("recent_styles_count",data.recentStylesCount),
+    preferences.value<boolean>("show_builtin_styles",true));
   labels();
   await syncHistory();
   for (const item of outstanding.values()) watch(item);
@@ -1135,17 +1357,46 @@ function connectPanel(preferred?: string, manual = false) {
   return run(() => connectToComfy(preferred, manual)).finally(() => scheduleBridgeCheck());
 }
 
-async function waitForBridgeStop() {
+async function waitForBridgeStop(acknowledged: boolean) {
   const deadline = Date.now() + 12000;
+  let disconnected = 0;
   do {
-    try { await probeBridge(); }
+    try {
+      const state = await probeBridge(true);
+      if (state.stopping) acknowledged = true;
+      disconnected = 0;
+    }
     catch (error) {
-      if (!(error instanceof BridgeProbeTimeout) && missingBridge(error)) return;
-      if (!(error instanceof BridgeProbeTimeout)) throw error;
+      if (error instanceof BridgeProbeTimeout && !acknowledged) disconnected = 0;
+      else if (!missingBridge(error)) throw error;
+      else if (++disconnected === 2) return;
     }
     await delay(350);
   } while (Date.now() < deadline);
-  throw new Error(tr("等待 Bridge 退出超时，请稍后再试。", "Timed out waiting for the bridge to stop. Try again shortly."));
+  throw new BridgeResponseError(tr("等待 Bridge 退出超时，请稍后再试。", "Timed out waiting for the bridge to stop. Try again shortly."));
+}
+
+async function requestBridgeStop() {
+  let acknowledged = false;
+  try {
+    const reply = await withBridgeTimeout(api("/shutdown", "POST")
+      .then(response => response.json() as Promise<{stopping?: boolean;listener_closed?: boolean}>));
+    if (reply.stopping !== true)
+      throw new BridgeResponseError(tr("Bridge 未确认停止请求。", "The bridge did not acknowledge the stop request."));
+    if (reply.listener_closed === true) return;
+    acknowledged = true;
+  } catch (error) {
+    if (!missingBridge(error)) throw error;
+    let health: BridgeHealth | undefined;
+    try { health = await probeBridge(true); }
+    catch (probeError) {
+      if (probeError instanceof BridgeProbeTimeout || !missingBridge(probeError)) throw error;
+    }
+    if (health && !health.stopping)
+      throw new Error(tr("未收到停止回执，Bridge 仍在运行。请再试一次。", "The stop request was not acknowledged and the bridge is still running. Try again."));
+    acknowledged = !!health?.stopping;
+  }
+  await waitForBridgeStop(acknowledged);
 }
 
 function manageBridge(action: BridgeAction) {
@@ -1161,12 +1412,11 @@ function manageBridge(action: BridgeAction) {
       if (action !== "start") {
         if (outstanding.size || observing.size || live.active || graphLive.active || recording || startingRecord || importing.size)
           throw new Error(tr("请先结束生成、实时预览或录制，再停止或重启 Bridge。", "Finish generation, live preview or recording before stopping or restarting the bridge."));
-        const reply = await (await api("/shutdown", "POST")).json() as {stopping?: boolean};
-        if (reply.stopping !== true)
-          throw new Error(tr("Bridge 未确认停止请求。", "The bridge did not acknowledge the stop request."));
-        await waitForBridgeStop();
+        await requestBridgeStop();
         link = "offline";
         bridgeManaged = false;
+        bridgeProvidesSettings = false;
+        preferences.unavailable();
         presets = [];
         connectionCheckedAt = "";
         el("connectionError").textContent = "";
@@ -1175,12 +1425,13 @@ function manageBridge(action: BridgeAction) {
         say("");
       }
       if (restartAddress) {
-        await connectToComfy(preferred, true, restartAddress);
+        await connectToComfy(preferred, true, restartAddress, true);
       } else if (action !== "stop") {
-        const health = await readyBridge(true);
+        const health = await readyBridge(true, action === "restart");
         applyBridgeHealth(health);
         link = "bridge";
         el("connectionError").textContent = "";
+        await loadBridgePreferences();
         say("");
       }
     } catch (e) {
@@ -1204,7 +1455,8 @@ const pages = [
   ["connectionTab","connectionSettings"], ["editStyles","styleSettings"], ["diffusionTab","diffusionSettings"],
   ["interfaceTab","interfaceSettings"], ["performanceTab","performanceSettings"], ["pluginTab","pluginSettings"],
 ] as const;
-const styleSettings = bindStyleEditor(el("styleEditor"), api, tr, () => style.value, connectPanel);
+const styleSettings = bindStyleEditor(el("styleEditor"), api, tr, () => style.value, connectPanel,
+  () => preferences.value<boolean>("show_builtin_styles",true));
 let settingsSession:Promise<unknown>|undefined;
 let styleSettingsLoaded = false;
 let confirmingSettings = false;
@@ -1218,17 +1470,19 @@ function showSettingsPage(page:SettingsPage) {
     el(button).setAttribute("aria-current",String(id === page));
   }
   el("settingsScroll").scrollTop = 0;
-  if (page === "connectionSettings" && link === "offline" && !busy) scheduleBridgeCheck(0, true);
+  if (link === "offline" && !busy) scheduleBridgeCheck(0, true);
   if (page === "styleSettings" && !styleSettingsLoaded) {
     styleSettingsLoaded = true;
     void styleSettings.load().then(loaded=>{ if (!loaded) styleSettingsLoaded = false; });
   }
+  if (page==="performanceSettings" || !preferences.available) void loadBridgePreferences();
 }
 
 function openSettings(page:SettingsPage = activeSettingsPage) {
   if (settingsSession) return;
   if (settings.parentElement !== document.body) document.body.appendChild(settings);
   styleSettingsLoaded = false;
+  preferences.open();
   showSettingsPage(page);
   if (settings.uxpShowModal) {
     settingsSession = settings.uxpShowModal({
@@ -1236,10 +1490,10 @@ function openSettings(page:SettingsPage = activeSettingsPage) {
       minSize:{width:720,height:450}
     }).catch(error => {
       if (error?.code !== "cancel") console.warn("Settings dialog",error);
-    }).finally(() => { settingsSession = undefined; });
+    }).finally(() => { settingsSession = undefined; preferences.close(); });
   } else if (settings.showModal) {
     settingsSession = new Promise<void>(resolve => settings.addEventListener("close",() => resolve(),{once:true}))
-      .finally(() => { settingsSession = undefined; });
+      .finally(() => { settingsSession = undefined; preferences.close(); });
     settings.showModal();
   }
 }
@@ -1265,23 +1519,225 @@ el<HTMLButtonElement>("settingsOk").addEventListener("click",async()=>{
   try {
     const saved=!styleSettingsLoaded || await styleSettings.save();
     if (settingsSession!==session) return;
-    if (saved) await closeSettings();
+    if (saved) {
+      await preferences.save();
+      await closeSettings();
+    }
     else showSettingsPage("styleSettings");
+  } catch (error) {
+    el("preferenceError").textContent = String(error);
   } finally {
     ok.disabled=false;
     confirmingSettings=false;
   }
 });
-el("settingsRestore").addEventListener("click",()=> {
-  serverUrl.value = defaultComfyAddress;
-  source.setAttribute("value","canvas");
-  lang.value = "zh";
-  saveInterfaceLanguage();
-  labels();
+el("settingsRestore").addEventListener("click",async()=> {
+  if (!preferences.available) return;
+  if (await confirmAction(tr("恢复默认设置","Restore Defaults"),
+    tr("将全局生成、界面和性能偏好恢复为默认值。点「确定」后保存。","Restore global generation, interface and performance preferences. Use OK to save."))) preferences.restore();
 });
-const applyDefaultPromptLines = bindPrompt(() => { if (!inLive() && !inUpscale() && !generate.disabled) void run(primary); },()=>generation.save());
+const applyDefaultPromptLines = bindPrompt(() => { if (!inLive() && !inUpscale() && !generate.disabled) void run(primary); }, () => {
+  updateNegativePromptHint();
+  generation.save();
+});
 function refreshPromptLines() {
   applyDefaultPromptLines(inLive() ? defaultLivePromptLines : defaultPromptLines);
+}
+function applyPreferences(values: Record<string, string | boolean | number | string[]>, manual:boolean, historyBytes?:number) {
+  if (historyBytes!==undefined) retainedHistory=historyBytes;
+  el("legacyInterface").style.display = "none";
+  lang.value = values.language==="en" ? "en" : "zh";
+  if (manual) saveInterfaceLanguage();
+  const negative = el<HTMLInputElement>("showNegative");
+  negative.checked = values.show_negative_prompt===true;
+  defaultPromptLines = Number(values.prompt_line_count);
+  defaultLivePromptLines = Number(values.prompt_line_count_live);
+  storageLimit = Number(values.history_storage) * 1024**2;
+  performanceProfile = {maxPixels:Number(values.max_pixel_count),tiledVae:values.tiled_vae===true};
+  style.configure(Number(values.recent_styles_count), values.show_builtin_styles===true);
+  if (manual) {
+    applyDefaultPromptLines(inLive() ? defaultLivePromptLines : defaultPromptLines, true);
+    labels();
+  }
+}
+async function detectModels(refresh:boolean) {
+  const status = el("modelReportStatus");
+  status.textContent = tr("正在检测模型…","Detecting models…");
+  try {
+    await preferences.detect(refresh);
+    const bridgeInfo=el("bridgeVersionInfo");
+    const version=preferences.comfyVersion();
+    if (version && !(bridgeInfo.textContent || "").includes("ComfyUI"))
+      bridgeInfo.textContent = (bridgeInfo.textContent || "Bridge") + " · ComfyUI " + version;
+    if (refresh) await connectPanel();
+    status.textContent = "";
+    controls();
+  } catch (error) { status.textContent = String(error); }
+}
+el("detectModels").addEventListener("click", () => void detectModels(false));
+el("refreshModels").addEventListener("click", () => void detectModels(true));
+el("copyModelReport").addEventListener("click", () => run(() => writeClipboard(preferences.diagnosticText())));
+el("copySystemInfo").addEventListener("click", () => run(() => writeClipboard(
+  [el("version").textContent,el("hostVersion").textContent,el("bridgeVersionInfo").textContent,comfyUrl,
+    preferences.diagnosticText()].join("\n"))));
+for (const [id,folder] of [["openConnectionLogs","logs"],["openPluginLogs","logs"],["openStylesFolder","styles"],
+  ["openTagsFolder","tags"],["openPreferencesFolder","settings"]] as const) {
+  el(id).addEventListener("click", async () => {
+    try { await api("/project-folder/"+folder,"POST"); }
+    catch (error) { el("preferenceError").textContent=String(error); }
+  });
+}
+function translationInput() {
+  const regional=el<HTMLTextAreaElement>("regionalPositive");
+  const isRegion=regional.style.display==="block";
+  const prompt=(isRegion ? regional.value : el<HTMLTextAreaElement>("positive").value).trim();
+  const negative=el<HTMLInputElement>("showNegative").checked && !isRegion ? el<HTMLTextAreaElement>("negative").value.trim() : "";
+  const key=JSON.stringify([documentId,el<HTMLButtonElement>("workspace").value,isRegion,prompt,negative]);
+  return {key,prompt,negative};
+}
+
+function renderPromptTranslation() {
+  const enabled=preferences.value<string>("prompt_translation","")==="zh" && documentId!==undefined;
+  const automatic=!!promptLanguage(documentId);
+  const input=translationInput();
+  if (!automatic || translationPreview?.key!==input.key) translationPreview=undefined;
+  const preview=translationPreview;
+  const toggle=el<HTMLButtonElement>("previewTranslation");
+  el("promptTranslationTools").style.display=enabled ? "flex" : "none";
+  el("promptLanguage").setAttribute("aria-pressed",String(automatic));
+  el("promptLanguage").setAttribute("data-tooltip",tr("生成前把中文提示词译成英文，保留输入框中的原文。","Translate Chinese to English before generation. Keep the original text in the editor."));
+  el("promptOriginal").setAttribute("aria-pressed",String(!automatic));
+  el("promptOriginal").setAttribute("data-tooltip",tr("生成时直接使用输入的文字。","Use the prompt exactly as entered."));
+  toggle.textContent=preview ? tr("收起译文","Hide Translation") : tr("查看译文","View Translation");
+  toggle.setAttribute("aria-expanded",String(!!preview));
+  toggle.disabled=!preview && (link!=="catalog" || !automatic || !(input.prompt || input.negative));
+  toggle.setAttribute("data-tooltip",!automatic ? tr("选择「自动翻译」后可查看译文。","Select Auto Translate to view the translation.")
+    : link!=="catalog" ? tr("连接 ComfyUI 后可查看译文。","Connect to ComfyUI to view the translation.")
+    : !(input.prompt || input.negative) ? tr("请先输入提示词。","Enter a prompt first.") : "");
+  el("translationPreview").style.display=preview ? "block" : "none";
+  el("translationActions").style.display=preview?.phase==="confirm" || preview?.phase==="result" ? "flex" : "none";
+  const confirm=el<HTMLButtonElement>("continueTranslation");
+  confirm.style.display=preview?.phase==="confirm" ? "block" : "none";
+  confirm.disabled=link!=="catalog";
+  el("copyTranslation").style.display=preview?.phase==="result" ? "block" : "none";
+  const text={
+    translationStatus:preview?.message ?? "",
+    translatedPositive:preview?.positive ?? "",
+    translatedNegative:preview?.negative ?? "",
+    translatedNegativeLabel:preview?.negative ? tr("负面提示词译文","Negative Prompt Translation") : "",
+  };
+  for (const [id,value] of Object.entries(text)) {
+    if (el(id).textContent!==value) el(id).textContent=value;
+  }
+}
+
+async function requestTranslation(input: ReturnType<typeof translationInput>, prepare = false) {
+  const request:TranslationPreview={key:input.key,phase:"loading",message:tr("正在翻译…","Translating…")};
+  translationPreview=request;
+  renderPromptTranslation();
+  const stillCurrent=()=>translationPreview===request && !!promptLanguage(documentId) && translationInput().key===input.key;
+  try {
+    if (!prepare) {
+      const status=await (await api("/translation-status")).json();
+      if (!stillCurrent()) return;
+      if (!status.available)
+        throw Error(tr("中文翻译不可用，请在「连接」中检测翻译节点和 Argos 依赖。",
+          "Check the translation node and Argos on the Connection page."));
+      if (status.languagePack!=="verified") {
+        request.phase="confirm";
+        request.message=tr("首次试译时，ComfyUI 可能需要下载 Argos 中文语言包。",
+          "ComfyUI may download the Argos Chinese language pack on first use.");
+        renderPromptTranslation();
+        return;
+      }
+    }
+    const {prompt,negative}=input;
+    const data=await (await api("/translate","POST",JSON.stringify({language:"zh",prompt,negative,prepare}))).json();
+    if (!stillCurrent()) return;
+    if (!data.prompt && !data.negative)
+      throw Error(tr("翻译服务未返回译文。","The translation service returned no text."));
+    Object.assign(request,{phase:"result",message:"",positive:data.prompt,negative:data.negative});
+  } catch (error) {
+    if (!stillCurrent()) return;
+    request.phase="error";
+    request.message=(error as Error).message || String(error);
+  }
+  renderPromptTranslation();
+}
+
+for (const [id,automatic] of [["promptLanguage",true],["promptOriginal",false]] as const) {
+  el(id).addEventListener("click", () => {
+    if (documentId===undefined || !!promptLanguage(documentId)===automatic) return;
+    generation.setSampling({originalPrompt:!automatic});
+    inputRevision++;
+    controls();
+  });
+}
+el<HTMLButtonElement>("previewTranslation").addEventListener("click", () => {
+  if (translationPreview) {
+    translationPreview=undefined;
+    renderPromptTranslation();
+  } else if (!el<HTMLButtonElement>("previewTranslation").disabled) {
+    return requestTranslation(translationInput());
+  }
+});
+el("continueTranslation").addEventListener("click", () => {
+  if (translationPreview?.phase==="confirm" && link==="catalog") return requestTranslation(translationInput(),true);
+});
+el("copyTranslation").addEventListener("click", async () => {
+  const preview=translationPreview;
+  if (preview?.phase!=="result") return;
+  try {
+    await writeClipboard([preview.positive,preview.negative].filter(Boolean).join("\n\n"));
+    preview.message=tr("已复制译文","Translation copied");
+  } catch (error) {
+    preview.message=(error as Error).message || String(error);
+  }
+  if (translationPreview===preview) renderPromptTranslation();
+});
+source.addEventListener("change", () => generation.setSampling({imageSource:source.value==="layer" ? "layer" : "canvas"}));
+let tagRequest = 0;
+let tagTimer: ReturnType<typeof setTimeout> | undefined;
+function promptSuggestions(input:HTMLTextAreaElement) {
+  const list=el("promptSuggestions"), request=++tagRequest;
+  clearTimeout(tagTimer);
+  list.style.display="none";
+  const caret=input.selectionStart ?? input.value.length;
+  const text=input.value;
+  const prefix=text.slice(0,caret).match(/[A-Za-z0-9_]{2,80}$/)?.[0];
+  if (!prefix || link!=="catalog" || !preferences.value<string[]>("tag_files",[]).length) return;
+  tagTimer=setTimeout(async () => {
+    try {
+      const tags=await (await api("/prompt-tags?prefix="+encodeURIComponent(prefix))).json() as string[];
+      if (request!==tagRequest || input.value!==text || document.activeElement!==input) return;
+      list.innerHTML="";
+      for (const name of tags) {
+        const tag=createPanelButton();
+        tag.textContent=name;
+        tag.addEventListener("click", () => {
+          if (input.value!==text) return;
+          const next=text.slice(0,caret-prefix.length)+name+text.slice(caret);
+          input.value=next;
+          input.focus();
+          input.selectionStart=input.selectionEnd=caret-prefix.length+name.length;
+          input.dispatchEvent(new Event("input",{bubbles:true}));
+          ++tagRequest;
+          clearTimeout(tagTimer);
+          list.style.display="none";
+        });
+        list.appendChild(tag);
+      }
+      list.style.display=tags.length ? "flex" : "none";
+    } catch (error) { console.warn("Prompt tags",error); }
+  },200);
+}
+for (const id of ["positive","negative","regionalPositive"]) {
+  const input=el<HTMLTextAreaElement>(id);
+  input.addEventListener("input", () => {
+    if (id === "negative") updateNegativePromptHint();
+    renderPromptTranslation();
+    promptSuggestions(input);
+  });
 }
 bindUpscale(()=>{refreshPromptLines(); controls();},()=>{
   if (!inAnimation()) clearAnimationProgress();
@@ -1294,6 +1750,10 @@ function buildPacket(preprocessor?:Preprocessor, replace = false, liveJob = fals
 async function capturePacket(preprocessor:Preprocessor|undefined, replace: boolean, liveJob: boolean, anim?:FrameRequest, directory?:Folder) {
   const upscale = !preprocessor && inUpscale() ? upscaleSettings() : undefined;
   const origin = documentId!;
+  const originDoc = host.app.activeDocument;
+  const geometry = !upscale && !preprocessor && !liveJob && !anim && originDoc?.id === origin
+    ? historyGeometry.current(originDoc) : undefined;
+  const language = promptLanguage(origin) || undefined;
   const queueSettings = queue.settings(origin, !upscale && !preprocessor, [...outstanding.values()]);
   if (liveJob) Object.assign(queueSettings,{batches:1,seed:queue.liveSeed(origin),replace:[]});
   if (anim) Object.assign(queueSettings,{batches:1,seed:anim.seed,replace:anim.replace});
@@ -1351,6 +1811,7 @@ async function capturePacket(preprocessor:Preprocessor|undefined, replace: boole
     return await result.json() as MaskPlan;
   }, wholeCanvas,regionContext,canvasPlan) : await capturePng(host, read && !isolated, layerOnly, wholeCanvas,regionContext,canvasPlan,directory);
   if (frame.id !== origin) throw new Error(tr("源文档已改变", "Source document changed"));
+  if (geometry && frame.docWidth===geometry.width && frame.docHeight===geometry.height) frame.geometry=geometry;
   if (isolated && anim?.source) {
     frame.pixels=await readLayerPng(host,frame,anim.source.id,anim.source.path,frame.area,undefined,directory);
     frame.components=0;frame.encoding="png";
@@ -1372,12 +1833,12 @@ async function capturePacket(preprocessor:Preprocessor|undefined, replace: boole
     height: frame.inputSize?.height ?? context.bottom-context.top,canvas:frame.inputSize?[frame.width,frame.height]:undefined,
     components: frame.components, encoding: frame.encoding, mask, mode, editing, animation_quality:anim?.quality, live:liveJob || undefined, live_region:liveRegion, generation_region:scope || undefined, custom:mode==='custom'?options.custom:undefined, selection_size:frame.selectionSize, style: styleId, prompt, upscale, ...queueSettings,
     preprocessor: fromRegions ? undefined : preprocessor?.mode, selection,
-    negative, strength: amount, layers: attachments.map(a => a.meta) };
+    negative, prompt_language:language, strength: amount, layers: attachments.map(a => a.meta) };
   const body=packPixels(metadata,frame,attachments);
   delete frame.pixels;
   if (frame.selectionSize) delete frame.mask;
   return {body,frame,location:JSON.stringify([frame.id,frame.docWidth,frame.docHeight,frame.area]),
-    styleId,mode,prompt,negative,amount,queueSettings,upscale,fromRegions};
+    styleId,mode,prompt,negative,amount,queueSettings,upscale,fromRegions,submittedRegion:scope || undefined};
 }
 async function submitJob(preprocessor?:Preprocessor,replace=false) {
   const destination = !preprocessor && inUpscale() ? upscaleDestination() : undefined;
@@ -1386,7 +1847,7 @@ async function submitJob(preprocessor?:Preprocessor,replace=false) {
     el("progress").setAttribute("value", "0");
     say(tr("正在读取画布，准备放大…", "Reading the canvas for upscaling…"));
   }
-  const {body,frame,styleId,mode,prompt,negative,amount,queueSettings,upscale,fromRegions} = await buildPacket(preprocessor,replace);
+  const {body,frame,styleId,mode,prompt,negative,amount,queueSettings,upscale,fromRegions,submittedRegion} = await buildPacket(preprocessor,replace);
   if (fromRegions && preprocessor) {
     const output = await (await api("/segmentation/" + (nativePixels ? "pixels" : "png"), "POST", body.buffer)).arrayBuffer();
     const name = "[Control] " + tr("分割", "Segment");
@@ -1404,8 +1865,9 @@ async function submitJob(preprocessor?:Preprocessor,replace=false) {
     const name = preprocessor ? "[Control] " + preprocessor.mode : upscale ? tr("放大", "Upscale") + " " + upscale.factor + "×" :
       "AI · " + (prompt.slice(0, 72) || "Generation");
     const item: QueuedResult = {frame,id,name,title:preprocessor || upscale?name:prompt,timestamp:createdAt,batch:{id:batchId!,order,createdAt},seed,thumbWidth:width,thumbHeight:height,
-      metadata:{prompt,negative_prompt:negative,strength:amount,style:styleId},groupKey:JSON.stringify([mode,frame.area,frame.context,upscale,preprocessor?.mode]),settings,state:"queued",preview:"",upscale:upscale ? {width,height} : undefined,
-      bindControl:preprocessor?.bind, destination:upscale ? destination : undefined};
+      metadata:{prompt,negative_prompt:negative,strength:amount,style:styleId,region:submittedRegion},groupKey:JSON.stringify([mode,frame.area,frame.context,upscale,preprocessor?.mode]),settings,state:"queued",preview:"",upscale:upscale ? {width,height} : undefined,
+      bindControl:preprocessor?.bind, destination:upscale ? destination : undefined,
+      finished:!preprocessor && !upscale ? preferences.value<"none" | "preview" | "apply">("generation_finished_action","preview") : undefined};
     outstanding.set(id,item);
     watch(item);
   }
@@ -1467,7 +1929,9 @@ async function buildGraphPacket() {
   const prefs=queue.settings(id,spec.mode!=="live",[...outstanding.values()]);
   if(spec.mode==="live")Object.assign(prefs,{seed:queue.liveSeed(id),batches:1,replace:[]});
   const prompt=el<HTMLTextAreaElement>("positive").value, negative=el<HTMLTextAreaElement>("negative").value;
-  const settings={...prefs,style:style.value || "",strength:Number(strength.value)/100,prompt,negative};
+  const settings={...prefs,style:style.value || "",strength:Number(strength.value)/100,prompt,negative,
+    prompt_language:def.style_prompt || def.parameters.some(p=>p.kind==="prompt_positive" || p.kind==="prompt_negative")
+      ? promptLanguage(id) || undefined : undefined};
   const packet=await canvasPreview.withoutPreview(()=>captureGraph(host,nativePixels,()=>chooseExchange(exchange),
     api,spec,def.parameters,!!def.selection,settings,spec.source==="document"?def.graph:undefined));
   if(!inGraph() || documentId!==id || JSON.stringify(graph.request)!==JSON.stringify(spec))throw Error("读取期间工作流或文档已改变");
@@ -1547,31 +2011,59 @@ async function applyHistoryItem(selected?:ResultItem, destination?:UpscaleDestin
   await storing.get(selected);
   await canvasPreview.clear();
   if(selected.graph){await applyGraphItem(selected);selected.used=true;await historyDocuments.update(selected,false);return;}
+  const placement=placementFor(selected);
+  const frame=placement?.frame ?? selected.frame;
+  const validate=()=>{
+    const doc=host.app.activeDocument;
+    if (doc?.id!==frame.id || placement && historyGeometry.current(doc)!==placement.geometry)
+      throw new Error(tr("画布刚刚发生变化，请重新预览后再应用。", "The canvas changed. Preview the result again before applying."));
+  };
+  const regionId = Number(selected.metadata?.region) || undefined;
+  const targetLayer = placement?.changed ? {layerId:undefined, skip:false, layout:{top:true,validate}} :
+    !selected.upscale && !selected.bindControl && preferences.ready ? resultLayout(frame,false,false,regionId) : undefined;
+  if (targetLayer?.skip) return;
   if (selected.upscale && destination) {
     const base = {source:selected.frame.id, size:selected.upscale, name:selected.name};
     const doc = host.app.activeDocument;
+    const previousGeometry=destination==="current" && doc?.id===base.source ? historyGeometry.current(doc) : undefined;
+    const placed = previousGeometry && (doc.width!==base.size.width || doc.height!==base.size.height)
+      ? historyGeometry.upscaled(doc,base.size) : undefined;
     const target: UpscaleTarget = destination === "current"
-      ? {...base, destination, before:before ?? {width:doc.width, height:doc.height}}
+      ? {...base, destination, before:before ?? {width:doc.width, height:doc.height},
+        validate:previousGeometry ? ()=>{
+          if (historyGeometry.current(doc)!==previousGeometry)
+            throw new Error(tr("画布刚刚发生变化，请重新应用放大结果。", "The canvas changed. Apply the upscale again."));
+          writingHistoryResize=!!placed;
+        } : undefined,
+        onResize:placed ? resized=>historyGeometry.saveInModal(resized,placed) : undefined}
       : {...base, destination};
-    if (nativePixels) {
-      await writeUpscaledPixels(host, new Uint8Array(await resultBytes(selected,"pixels")), target);
-    } else {
-      const directory = await chooseExchange(exchange);
-      await writeUpscaledPng(host, await resultBytes(selected,"png"), target, directory);
+    const data = await resultBytes(selected,nativePixels?"pixels":"png");
+    const directory = nativePixels ? undefined : await chooseExchange(exchange);
+    try {
+      if (nativePixels) await writeUpscaledPixels(host, new Uint8Array(data), target);
+      else await writeUpscaledPng(host, data, target, directory!);
+      if (placed) historyGeometry.commit(doc,placed);
+    } finally {
+      writingHistoryResize=false;
+      scheduleDocumentRefresh();
     }
-    scheduleDocumentRefresh();
   } else if (nativePixels) {
-    const rgba = new Uint8Array(await resultBytes(selected,"pixels"));
-    const id = await apply(host, selected.frame, rgba, selected.name);
+    const rgba = new Uint8Array(await placedHistoryBytes(selected,"pixels",placement));
+    validate();
+    const id = targetLayer ? await apply(host,frame,rgba,selected.name,targetLayer.layerId,undefined,undefined,targetLayer.layout)
+      : await apply(host, frame, rgba, selected.name);
     selected.bindControl?.(id);
   } else {
     const directory=await chooseExchange(exchange);
-    const png = await resultBytes(selected,"png");
-    const id = await applyPng(host, selected.frame, png, selected.name, directory);
+    const png = await placedHistoryBytes(selected,"png",placement);
+    validate();
+    if (targetLayer?.layerId) throw new Error(tr("修改图层需要 Photoshop Imaging 接口","Replacing a layer requires Photoshop Imaging"));
+    const id = await applyPng(host, frame, png, selected.name, directory, targetLayer?.layout);
     selected.bindControl?.(id);
   }
   selected.used=true;
-  await historyDocuments.update(selected,false);
+  const doc=host.app.activeDocument;
+  await historyDocuments.update(selected,false,doc?.id===selected.frame.id ? historyGeometry.current(doc) : undefined);
   if (pending===selected) clearResult();
   say(destination === "new" ? tr("已打开放大文档", "Opened upscaled document") :
     destination === "current" ? tr("已将放大结果应用到当前文档", "Applied upscaled result to the current document") :
@@ -1628,7 +2120,17 @@ labels();
 scheduleDocumentRefresh();
 document.addEventListener("pointerenter", scheduleDocumentRefresh);
 if (host.action.addNotificationListener) {
-  Promise.resolve().then(() => host.action.addNotificationListener!(["select", "set", "make", "open", "close", "delete", "historyStateChanged"], ()=>{
+  const geometryEvents=["imageSize","canvasSize","crop","trim","rotateEvent","flip"];
+  Promise.resolve().then(() => host.action.addNotificationListener!(["select", "set", "make", "open", "close", "delete",
+    "historyStateChanged",...geometryEvents], (event,details={})=>{
+    if (!writingHistoryResize && host.app.documents.length) {
+      const doc=host.app.activeDocument;
+      if (geometryEvents.includes(event)) {
+        const target=(details._target as {_ref?:string;_id?:number}[]|undefined);
+        const id=details.documentID ?? (Array.isArray(target)?target.find(ref=>ref._ref==="document")?._id:undefined);
+        if (id===undefined || doc.id===id) historyGeometry.action(doc,event,details);
+      } else if (event==="historyStateChanged" || event==="select") historyGeometry.historyChanged(doc);
+    }
     inputRevision++;
     scheduleDocumentRefresh();
   }))

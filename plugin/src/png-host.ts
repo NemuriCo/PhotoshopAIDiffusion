@@ -1,5 +1,5 @@
 import { Bounds, CanvasPlan, Capture, checkCaptureArea, checkResultArea, frameBounds, Host, Layer, needsCanvasPlan, planCanvas, Size,
-  upscaleSource, writeUpscaleInPlace, type UpscaleTarget } from "./host.js";
+  upscaleSource, writeUpscaleInPlace, placeResultLayer, type ResultLayout, type UpscaleTarget } from "./host.js";
 
 export type Entry = {
   read(options: { format: symbol }): Promise<ArrayBuffer>;
@@ -222,7 +222,8 @@ export function pngLayerImporter(host:PngHost, target:PngDoc) {
   };
 }
 
-export async function applyPng(host: PngHost, frame: Capture, data: ArrayBuffer, name: string, directory: Folder) {
+export async function applyPng(host: PngHost, frame: Capture, data: ArrayBuffer, name: string, directory: Folder, layout?:ResultLayout) {
+  if (layout?.mask) throw new Error("图层组蒙版需要 Photoshop Imaging 接口");
   return temporary(async (file, binary) => {
     await file.write(data, {format: binary});
     return host.core.executeAsModal(async context => {
@@ -230,13 +231,15 @@ export async function applyPng(host: PngHost, frame: Capture, data: ArrayBuffer,
       if (target.id !== frame.id || target.width !== frame.docWidth || target.height !== frame.docHeight) {
         throw new Error("Return to the original document / 请切回原文档");
       }
+      layout?.validate?.();
       const history=await context.hostControl.suspendHistory({documentID:target.id,name});
       let commit=false;
       try {
-        if (frame.inputSize) checkResultArea(frame);
+        if (frame.inputSize || layout?.validate) checkResultArea(frame);
         else checkCaptureArea(frame);
         const layer=await pngLayerImporter(host,target)(file,frame.area);
         layer.name=name;
+        if (layout) await placeResultLayer(target,layer,name,layout);
         commit=true;
         return layer.id;
       } finally { await context.hostControl.resumeHistory(history,commit); }

@@ -121,12 +121,90 @@ class TransportTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await client.get("/jobs", headers=headers)).status, 503)
                 await asyncio.wait_for(wait_for_idle(activity, engine, 600), 1)
 
+    async def test_shutdown_waits_for_the_http_acknowledgement_to_be_written(self):
+        engine = Engine("http://127.0.0.1:8188")
+        ack_started, release_ack = asyncio.Event(), asyncio.Event()
+        original = web.Response.write_eof
+
+        async def delay_ack(response, *args, **kwargs):
+            if response.body == b'{"stopping": true}':
+                ack_started.set()
+                await release_ack.wait()
+            await original(response, *args, **kwargs)
+
+        with TemporaryDirectory(dir=Path.cwd() / ".runtime") as tmp:
+            app = application(engine, Path(tmp))
+            async with TestClient(TestServer(app)) as client, asyncio.TaskGroup() as tasks:
+                async def stop():
+                    async with client.post("/shutdown", headers={"X-Photoshop-AI":"1"}) as response:
+                        self.assertEqual(response.headers["Connection"], "close")
+                        self.assertEqual(await response.json(), {"stopping": True})
+
+                with patch.object(web.Response, "write_eof", delay_ack):
+                    tasks.create_task(stop())
+                    try:
+                        await asyncio.wait_for(ack_started.wait(), 2)
+                        idle = tasks.create_task(wait_for_idle(app[ACTIVITY], engine, 600))
+                        await asyncio.sleep(0)
+                        self.assertFalse(idle.done())
+                    finally:
+                        release_ack.set()
+
+    async def test_shutdown_releases_the_listening_port_before_acknowledging(self):
+        engine = Engine("http://127.0.0.1:8188")
+        app = application(engine)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        try:
+            site = web.TCPSite(runner, "127.0.0.1", 0)
+            await site.start()
+            app[ACTIVITY].site = site
+            port = runner.addresses[0][1]
+            reader, writer = await asyncio.open_connection("127.0.0.1", port)
+            try:
+                request = (f"POST /shutdown HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+                           "X-Photoshop-AI: 1\r\nContent-Length: 0\r\n\r\n")
+                writer.write(request.encode())
+                await writer.drain()
+                response = await asyncio.wait_for(reader.read(), 3)
+                self.assertIn(b"HTTP/1.1 200", response)
+                self.assertEqual(json.loads(response.split(b"\r\n\r\n", 1)[1]),
+                                 {"stopping": True, "listener_closed": True})
+                with self.assertRaises(ConnectionRefusedError):
+                    await asyncio.wait_for(asyncio.open_connection("127.0.0.1", port), 3)
+                await wait_for_idle(app[ACTIVITY], engine, 600)
+                restarted = await asyncio.start_server(lambda reader, writer: writer.close(), "127.0.0.1", port)
+                restarted.close()
+                await restarted.wait_closed()
+            finally:
+                writer.close()
+                await writer.wait_closed()
+        finally:
+            await runner.cleanup()
+
     def test_png_history_decodes_after_reading_header(self):
         from bridge.history import render
         raw = bytes([17, 38, 149, 255, 90, 71, 23, 127]) * 6
         archive = bytes(image_from_pixels(raw, 4, 3, 4).to_bytes())
         self.assertEqual(render("pixels", {"length": len(archive)}, archive), raw)
         self.assertEqual(result_pixels(Image.from_bytes(render("png", {"length": len(archive)}, archive))), raw)
+
+    async def test_history_placement_matches_retained_job_and_psd_archive(self):
+        raw=bytes([20,40,80,128])*4
+        image=image_from_pixels(raw,2,2,4)
+        archive=bytes(image.to_bytes())
+        engine=Engine("http://127.0.0.1:8188")
+        engine.jobs["saved"]=Job(2,2,state="done",image=image)
+        with TemporaryDirectory(dir=Path.cwd() / ".runtime") as tmp:
+            async with TestClient(TestServer(application(engine,Path(tmp))), headers={"X-Photoshop-AI":"1"}) as client:
+                query={"placement":"2,2,4,4,1,1,3,2"}
+                fresh=await client.get("/jobs/saved/placed-pixels",params=query)
+                stored=await client.post("/history/placed-png",params={**query,"length":len(archive)},data=archive)
+                self.assertEqual((fresh.status,stored.status),(200,200))
+                self.assertEqual(stored.content_type,"image/png")
+                result=Image.from_bytes(await stored.read())
+                self.assertEqual(result.extent,Extent(3,2))
+                self.assertEqual(await fresh.read(),result_pixels(result))
 
     async def test_live_preview_caps_the_display_size_but_keeps_the_full_result(self):
         extent = Extent(1536, 768)

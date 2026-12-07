@@ -21,7 +21,8 @@ def ready():
             data = json.load(response)
     except (OSError, ValueError):
         return False
-    return isinstance(data, dict) and isinstance(data.get("bridge"), str) and isinstance(data.get("comfy"), str)
+    return (isinstance(data, dict) and isinstance(data.get("bridge"), str)
+            and isinstance(data.get("comfy"), str) and data.get("stopping") is not True)
 
 
 def main():

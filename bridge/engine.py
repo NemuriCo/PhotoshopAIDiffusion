@@ -19,7 +19,9 @@ from ai_diffusion.style import Styles
 from ai_diffusion.model.selection import calc_selection_pre_process, get_selection_modifiers
 from ai_diffusion.text import extract_layers
 from .conditioning import build_conditioning, control_catalog, layer_mask, split_layers
-from .custom_workflows import WorkflowLibrary, import_graph, prepare_graph, streaming_prompt
+from .custom_workflows import WorkflowLibrary, describe, import_graph, prepare_graph, streaming_prompt
+from .preferences import apply_auto_performance
+from .translation import PromptTranslator
 
 
 MAX_PIXELS = 8 * 1024 * 1024
@@ -28,7 +30,8 @@ MAX_UPSCALED_PIXELS = 32 * 1024 * 1024
 
 def performance_settings(resolution):
     return PerformanceSettings(batch_size=1, resolution_multiplier=resolution,
-                               max_pixel_count=settings.max_pixel_count, tiled_vae=settings.tiled_vae)
+                               max_pixel_count=settings.max_pixel_count, tiled_vae=settings.tiled_vae,
+                               dynamic_caching=settings.dynamic_caching)
 
 
 def checkpoint_icon(arch):
@@ -196,6 +199,7 @@ class PhotoshopComfyClient(ComfyClient):
         super().__init__(url)
         self.submission_lock = asyncio.Lock()
         self.local_ids = set()
+        self.translation = PromptTranslator()
 
     async def enqueue(self, work, front=False):
         key = await super().enqueue(work, front)
@@ -279,6 +283,7 @@ class Job:
     height: int
     seed: int | None = None
     document: int = 0
+    remote_id: str | None = None
     state: str = "queued"
     progress: float = 0
     error: str = ""
@@ -318,6 +323,7 @@ class Engine:
         self.lock = asyncio.Lock()
         self.files = FileLibrary(FileCollection(), FileCollection())
         self.jobs: dict[str, Job] = {}
+        self.batches: dict[str, list[str]] = {}
         self.workflows = WorkflowLibrary(workflow_folder or Path(__file__).resolve().parents[1] / ".runtime/data/workflows", {})
 
     @property
@@ -355,9 +361,13 @@ class Engine:
             except BaseException:
                 await self.close()
                 raise
-            self.files = FileLibrary(FileCollection(), FileCollection())
-            self.files.loras.extend([File.remote(x, FileFormat.lora) for x in client.models.loras])
+            self.reload_loras()
+            apply_auto_performance(client.device_info)
             self.url = target
+
+    def reload_loras(self):
+        self.files = FileLibrary(FileCollection(), FileCollection())
+        self.files.loras.extend([File.remote(x, FileFormat.lora) for x in self.client.models.loras])
 
     def styles(self):
         if not self.client:
@@ -375,6 +385,7 @@ class Engine:
                         for n in range(1, 101)]
             arch = resolve_arch(style, self.client.models)
             result.append({"id": style.filename, "name": style.name, "checkpoint": cp, "icon": checkpoint_icon(arch),
+                           "builtin": Styles.list().is_builtin(style),
                            "sampler": sampling.sampler, "scheduler": sampling.scheduler,
                            "live_sampling": {"sampler": live_sampling.sampler, "scheduler": live_sampling.scheduler,
                                              "steps": live_sampling.total_steps, "cfg": live_sampling.cfg_scale, "snap": strength_points(True)},
@@ -415,6 +426,35 @@ class Engine:
         data, layers = split_layers(meta, data)
         if layers and upscale and not (upscale["refine"] and upscale["use_prompt"]):
             raise ValueError("Layer conditioning requires tiled refinement with prompts")
+        original_prompt, original_negative = meta["prompt"], meta["negative"]
+        translated_prompts = {}
+        language = meta.get("prompt_language", "")
+        async def translate_root():
+            nonlocal meta
+            meta = dict(meta)
+            for key, label in (("prompt", "prompt_translated"), ("negative", "negative_prompt_translated")):
+                translated = await client.translation.translate(client, meta[key], language)
+                if translated != meta[key]:
+                    translated_prompts[label] = translated
+                    meta[key] = translated
+        if language and not spec and not meta.get("preprocessor") and (not upscale or upscale["use_prompt"]):
+            await translate_root()
+            translated_layers = []
+            translated_regions = {}
+            original_regions = {}
+            for layer, payload in layers:
+                if layer["kind"] == "region":
+                    text = await client.translation.translate(client, layer["prompt"], language)
+                    if text != layer["prompt"]:
+                        key = str(layer["layer"])
+                        original_regions[key] = layer["prompt"]
+                        translated_regions[key] = text
+                        layer = layer | {"prompt": text}
+                translated_layers.append((layer, payload))
+            layers = translated_layers
+            if translated_regions:
+                translated_prompts["region_prompts_original"] = original_regions
+                translated_prompts["region_prompts_translated"] = translated_regions
         named = {}
         conditioning = build_conditioning(meta, layers, client, resolve_arch(style, client.models), named) if layers and not spec else None
         references = {}
@@ -454,6 +494,28 @@ class Engine:
         if spec:
             source = spec["graph"] if spec.get("source")=="document" else self.workflows.read(spec["id"], spec.get("source","local"))
             graph = import_graph(source, client.models.node_inputs)
+            if language:
+                description=describe(graph)
+                if description["style_prompt"]:
+                    await translate_root()
+                values=spec.get("params",{})
+                if not isinstance(values,dict):
+                    raise ValueError("工作流参数格式无效")
+                replacements={}
+                originals={}
+                for parameter in description["parameters"]:
+                    if parameter["kind"] in ("prompt_positive","prompt_negative"):
+                        key=parameter["name"]
+                        text=values.get(key,parameter["default"])
+                        if isinstance(text,str):
+                            translated=await client.translation.translate(client,text,language)
+                            if translated!=text:
+                                originals[key]=text
+                                replacements[key]=translated
+                if replacements:
+                    translated_prompts["workflow_prompts_original"]=originals
+                    translated_prompts["workflow_prompts_translated"]=replacements
+                    spec=spec | {"params":values | replacements}
             bindings = {}
             for item, payload in layers:
                 kind = item["kind"]
@@ -483,16 +545,30 @@ class Engine:
             works.append(work)
             extent = work.extent.target
         else:
-            for offset in range(meta.get("batches", 1)):
+            requested = meta.get("batches", 1)
+            offset = 0
+            while offset < requested:
                 prompt_history.append({})
-                works.append(prepare_work(style, client.models, self.files, w, h, meta["prompt"],
+                work = prepare_work(style, client.models, self.files, w, h, meta["prompt"],
                                           meta["negative"], meta["strength"], image, mask,
                                           InpaintMode[meta.get("mode", "automatic")], conditioning,
                                           seed + offset, resolution, editing=editing, prompt_style=prompt_style,
                                           custom=meta.get("custom"), selection_size=meta.get("selection_size"),
                                           references=references, live=meta.get("live", False), region_size=region_size,
                                           animation_quality=meta.get("animation_quality"),history_metadata=prompt_history[-1],
-                                          canvas_plan=canvas_plan))
+                                          canvas_plan=canvas_plan)
+                can_batch = work.kind is WorkflowKind.generate and not meta.get("live") and not conditioning
+                # Dynamic prompt alternatives and fixed seeds are evaluated independently.
+                style_text = prompt_style.style_prompt.replace("{prompt}","")
+                if can_batch and meta.get("seed") is None and not any(
+                    token in text for token in ("{", "}")
+                    for text in (meta["prompt"], meta["negative"], style_text, prompt_style.negative_prompt)
+                ):
+                    extent_limit = Extent.largest(work.images.extent.initial, work.images.extent.desired)
+                    work.batch_count = min(requested - offset,
+                                           sizing.compute_batch_size(extent_limit, 512, settings.batch_size))
+                works.append(work)
+                offset += work.batch_count
             extent = mask.bounds.extent if mask else works[0].extent.target
         document = meta.get("document", 0)
         for key in meta.get("replace", []):
@@ -505,7 +581,10 @@ class Engine:
             live_canvas = Image.crop(live_canvas, mask.bounds)
         for index,work in enumerate(works):
             key = await client.enqueue(work, front=meta.get("front", False))
-            info = dict(prompt=meta["prompt"], negative_prompt=meta["negative"], strength=meta["strength"], style=meta["style"])
+            info = dict(prompt=original_prompt, negative_prompt=original_negative, strength=meta["strength"],
+                        style=meta["style"])
+            if region := meta.get("generation_region"):
+                info["region"] = region
             if prompt_history:
                 info.update(prompt_history[index])
             if work.models:
@@ -513,13 +592,28 @@ class Engine:
             if work.sampling:
                 info.update(sampler=work.sampling.sampler, steps=work.sampling.total_steps, guidance=work.sampling.cfg_scale)
             if spec:
-                info.update(spec.get("params",{}))
-            self.jobs[key] = Job(*extent, seed=work.sampling.seed if work.sampling else None, document=document,
-                                 live_canvas=live_canvas, is_live=bool(meta.get("live")),metadata=info)
-            if spec:
-                self.jobs[key].graph_info = dict(name=spec["id"], offset=list(work.inpaint.target_bounds.offset),
-                                                 resize_canvas=False, batch_mode="default", text={})
-            keys.append(key)
+                info.update(spec.get("params",{}) | translated_prompts.get("workflow_prompts_original",{}))
+                if work.custom_workflow and any(
+                    field in translated_prompts for field in ("prompt_translated","negative_prompt_translated")
+                ):
+                    info["prompt_final"] = work.custom_workflow.positive_evaluated
+                    info["negative_prompt_final"] = work.custom_workflow.negative_evaluated
+            info.update(translated_prompts)
+            if "prompt_translated" in translated_prompts:
+                info["prompt"] = original_prompt
+            if "negative_prompt_translated" in translated_prompts:
+                info["negative_prompt"] = original_negative
+            batch_ids = [key] + [f"{key}:{i}" for i in range(1,work.batch_count)]
+            if len(batch_ids)>1:
+                self.batches[key] = batch_ids
+            for i,job_id in enumerate(batch_ids):
+                self.jobs[job_id] = Job(*extent, seed=work.sampling.seed if work.sampling else None, document=document,
+                                         remote_id=key, live_canvas=live_canvas, is_live=bool(meta.get("live")),
+                                         metadata=info | ({"batch_index":i} if len(batch_ids)>1 else {}))
+                if spec:
+                    self.jobs[job_id].graph_info = dict(name=spec["id"], offset=list(work.inpaint.target_bounds.offset),
+                                                        resize_canvas=False, batch_mode="default", text={})
+            keys.extend(batch_ids)
         return keys
 
     async def cancel_job(self, key, queued_only=False):
@@ -528,11 +622,32 @@ class Engine:
             return False
         if not self.client:
             raise ValueError("ComfyUI is disconnected")
-        cancelled = await self.client.cancel_one(key, queued_only)
-        if cancelled and job.state != "done":
-            job.state, job.error, job.touched = "cancelled", "", monotonic()
-            job.live_canvas = None
+        remote = job.remote_id or key
+        cancelled = await self.client.cancel_one(remote, queued_only)
+        if cancelled:
+            for member in self.batches.pop(remote,[key]):
+                item = self.jobs.get(member)
+                if item and item.state != "done":
+                    item.state, item.error, item.touched = "cancelled", "", monotonic()
+                    item.live_canvas = None
         return cancelled
+
+    def update_batch(self, msg, ids):
+        if msg.event not in (ClientEvent.progress, ClientEvent.finished, ClientEvent.error, ClientEvent.interrupted):
+            return
+        if msg.event is not ClientEvent.progress:
+            self.batches.pop(msg.job_id,None)
+        for index,key in enumerate(ids):
+            item = self.jobs.get(key)
+            if item is None or item.state not in ("queued", "running"):
+                continue
+            if msg.event is ClientEvent.progress:
+                item.state, item.progress = "running", min(1, max(0, msg.progress))
+            elif msg.event is ClientEvent.finished and msg.images and index<len(msg.images) and msg.images[index].extent==Extent(item.width,item.height):
+                item.state, item.progress, item.image = "done", 1, msg.images[index]
+            else:
+                item.fail(msg.error or "ComfyUI 未返回完整批次图像")
+            item.touched = monotonic()
 
     async def listen(self, client):
         try:
@@ -544,6 +659,8 @@ class Engine:
                     self.fail_pending("ComfyUI WebSocket disconnected")
                 elif msg.event == ClientEvent.published and isinstance(msg.result, SharedWorkflow):
                     self.workflows.published[msg.result.publisher] = msg.result.workflow
+                elif group := self.batches.get(msg.job_id):
+                    self.update_batch(msg,group)
                 elif job := self.jobs.get(msg.job_id):
                     if job.state not in ("queued", "running"):
                         continue
@@ -581,16 +698,27 @@ class Engine:
             self.fail_pending("ComfyUI listener stopped")
 
     def fail_pending(self, message):
+        self.batches.clear()
         for job in self.jobs.values():
             if job.state in ("queued", "running"):
                 job.fail(message)
+
+    @staticmethod
+    def retained_bytes(job):
+        if job.image is None:
+            return 0
+        result = sum(i.size for i in job.graph_images) if job.graph_images else job.image.size
+        return result + (len(job.live_preview) if job.live_preview else job.live_canvas.size if job.live_canvas else 0)
+
+    @property
+    def history_bytes(self):
+        return sum(self.retained_bytes(job) for job in self.jobs.values())
 
     def expire(self):
         total = 0
         for key, job in reversed(list(self.jobs.items())):
             if job.image is not None:
-                size = (sum(i.size for i in job.graph_images) if job.graph_images else job.image.size)
-                size += len(job.live_preview) if job.live_preview else job.live_canvas.size if job.live_canvas else 0
+                size = self.retained_bytes(job)
                 if total and total + size > settings.history_size * 1024**2:
                     del self.jobs[key]
                 else:

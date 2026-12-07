@@ -23,7 +23,24 @@
 <div id="liveParams" class="row" style="display:none"><div id="liveStrength" role="slider" tabindex="0" aria-labelledby="liveStrengthLabel" aria-valuemin="1" aria-valuemax="100" aria-valuenow="30"><div class="liveGroove"><div id="liveFill"></div></div><div class="liveHandleTrack"><div id="liveHandle"></div></div></div><div class="liveNumber" id="liveAmountBox"><span id="liveStrengthLabel"></span><input id="livePercent" type="text" inputmode="numeric" role="spinbutton" aria-labelledby="liveStrengthLabel" aria-valuemin="1" aria-valuemax="100" value="30"><span>%</span><div class="stepButtons"><div class="commandFace stepFace"><div class="panelButton commandHit" id="strengthUp" aria-label="增加" role="button" tabindex="0"></div><div class="commandArt" aria-hidden="true"><span class="stepGlyph">▴</span></div></div><div class="commandFace stepFace"><div class="panelButton commandHit" id="strengthDown" aria-label="减少" role="button" tabindex="0"></div><div class="commandArt" aria-hidden="true"><span class="stepGlyph">▾</span></div></div></div></div><div class="liveNumber" id="liveSeedBox"><span id="liveSeedLabel"></span><input id="liveSeed" type="text" inputmode="numeric" role="spinbutton" aria-labelledby="liveSeedLabel" aria-valuemin="0" aria-valuemax="4294967295"><div class="stepButtons"><div class="commandFace stepFace"><div class="panelButton commandHit" id="seedUp" aria-label="增加" role="button" tabindex="0"></div><div class="commandArt" aria-hidden="true"><span class="stepGlyph">▴</span></div></div><div class="commandFace stepFace"><div class="panelButton commandHit" id="seedDown" aria-label="减少" role="button" tabindex="0"></div><div class="commandArt" aria-hidden="true"><span class="stepGlyph">▾</span></div></div></div></div><div class="commandFace iconCommand"><div class="panelButton commandHit" id="liveRandom" aria-label="随机种子" role="button" tabindex="0"></div><div class="commandArt" aria-hidden="true"><img src="assets/random-dark.png" alt="" width="16px" height="16px"></div></div><div class="commandFace iconCommand"><div class="panelButton commandHit" id="liveEdit" aria-label="切换编辑模式" role="button" tabindex="0"></div><div class="commandArt" aria-hidden="true"><img id="liveEditIcon" src="assets/edit-dark.png" alt="" width="16px" height="16px"></div></div></div>
 <div id="graphStyleSlot"></div><div id="livePromptRow"><div id="prompts"><div id="regionAbove"></div><div id="positiveField"><textarea id="regionalPositive" maxlength="16384" rows="2" style="display:none"></textarea><textarea id="positive" maxlength="16384" rows="2"></textarea>
 <div id="promptGrip" role="slider" tabindex="0" aria-label="提示词行数" aria-valuemin="1" aria-valuemax="40" aria-orientation="vertical"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div></div>
-<div id="negativeField" style="display:none"><textarea id="negative" maxlength="16384" rows="1"></textarea></div>
+<div id="negativeField" style="display:none"><textarea id="negative" maxlength="16384" rows="1"></textarea><span id="negativePromptHint" aria-hidden="true"></span></div>
+<div class="row" id="promptTranslationTools" style="display:none">
+  <div id="promptLanguage" class="panelButton textButton translationMode" role="button" tabindex="0" aria-pressed="true"></div>
+  <div id="promptOriginal" class="panelButton textButton translationMode" role="button" tabindex="0" aria-pressed="false"></div>
+  <div id="previewTranslation" class="panelButton textButton" role="button" tabindex="0" aria-expanded="false" aria-controls="translationPreview"></div>
+</div>
+<div id="translationPreview" style="display:none">
+  <div id="translationStatus" role="status"></div>
+  <div id="translationText" aria-live="polite">
+    <div id="translatedPositive"></div>
+    <div id="translatedNegativeLabel"></div><div id="translatedNegative"></div>
+  </div>
+  <div class="row" id="translationActions">
+    <div id="continueTranslation" class="panelButton textButton" role="button" tabindex="0"></div>
+    <div id="copyTranslation" class="panelButton textButton" role="button" tabindex="0"></div>
+  </div>
+</div>
+<div class="row" id="promptSuggestions" style="display:none" aria-label="标签自动补全"></div>
 <div id="conditioning"></div>
 </div>
 <div id="liveLayerActions" style="display:none"></div></div>
@@ -51,7 +68,7 @@
 <div id="liveDisplay" style="display:none"><div id="liveStatus" style="display:none"><span id="liveProgress" role="status"></span><div id="liveProgressBar" role="progressbar" aria-labelledby="liveProgress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="liveProgressFill"></div></div></div><img id="liveImage" alt="" style="display:none"></div>
 <div id="graphOutputs"></div>
 </div></div>
-<div class="row" id="result" data-has-selection="false" data-upscale="false"><div id="apply" class="panelButton textButton" role="button" tabindex="-1" aria-disabled="true"></div><div id="applyNewDocument" class="panelButton textButton" role="button" tabindex="-1" aria-disabled="true"></div><div id="discard" class="panelButton textButton" role="button" tabindex="-1" aria-disabled="true"></div></div>
+<div class="row" id="result" data-has-selection="false" data-upscale="false"><div id="apply" class="panelButton textButton" role="button" tabindex="-1" aria-disabled="true"></div><div id="applyNewDocument" class="panelButton textButton" role="button" tabindex="-1" aria-disabled="true"></div><div id="alignHistory" class="panelButton textButton" role="button" tabindex="-1" aria-disabled="true" style="display:none"></div><div id="discard" class="panelButton textButton" role="button" tabindex="-1" aria-disabled="true"></div></div>
 <div id="resultSection"><div id="history" tabindex="0"></div>
 <img id="graphPreview" alt="" style="display:none">
 </div>
@@ -76,6 +93,15 @@
           </div>
           <div id="connection" role="status" aria-live="polite"></div>
           <div id="connectionError" role="alert"></div>
+          <section id="modelDetection">
+            <div class="row">
+              <div id="detectModels" class="panelButton textButton" role="button" tabindex="0"></div>
+              <div id="refreshModels" class="panelButton textButton" role="button" tabindex="0"></div>
+              <div id="copyModelReport" class="panelButton textButton" role="button" tabindex="0"></div>
+              <div id="openConnectionLogs" class="panelButton textButton" role="button" tabindex="0"></div>
+            </div>
+            <div id="modelReportStatus" role="status"></div><div id="modelReport"></div>
+          </section>
           <section id="bridgeControls" aria-labelledby="bridgeHeading">
             <div class="row" id="bridgeControlsRow">
               <span id="bridgeHeading"></span><span id="bridgeStatus" role="status"></span>
@@ -87,25 +113,36 @@
             <div id="bridgeControlError" role="alert"></div>
           </section>
         </div>
-        <div class="settingsPage" id="styleSettings"><div class="settingsHeading" id="styleHeading"></div><div id="styleEditor"></div></div>
+        <div class="settingsPage" id="styleSettings"><div class="settingsHeading" id="styleHeading"></div><div id="stylePreferences"></div><div id="openStylesFolder" class="panelButton textButton" role="button" tabindex="0"></div><div id="styleEditor"></div></div>
         <div class="settingsPage" id="diffusionSettings"><div class="settingsHeading" id="diffusionHeading"></div>
           <div class="row" id="sourceRow"><label id="sourceLabel" for="source"></label><select id="source"></select></div>
           <div id="newRegionLayer" class="panelButton textButton" role="button" tabindex="0"></div>
+          <div id="diffusionPreferences"></div>
         </div>
         <div class="settingsPage" id="interfaceSettings"><div class="settingsHeading" id="interfaceHeading"></div>
-          <div class="row"><label id="languageLabel" for="lang"></label>
+          <div id="legacyInterface" style="display:none"><div class="row"><label id="languageLabel" for="lang"></label>
             <select id="lang" aria-label="界面语言"><option value="zh">简体中文</option><option value="en">English</option></select>
           </div>
-          <div class="row"><label><input type="checkbox" id="showNegative"><span id="negativeLabel"></span></label></div>
+          <div class="row"><label><input type="checkbox" id="showNegative"><span id="negativeLabel"></span></label></div></div>
+          <div id="interfacePreferences"></div>
+          <div id="openTagsFolder" class="panelButton textButton" role="button" tabindex="0"></div>
         </div>
         <div class="settingsPage" id="performanceSettings"><div class="settingsHeading" id="performanceHeading"></div>
           <div id="performanceProfile"></div>
           <div id="samplingLabel"></div><div id="sampling"></div>
+          <div id="historyUsage"></div>
+          <div id="performancePreferences"></div>
         </div>
         <div class="settingsPage" id="pluginSettings"><div class="settingsHeading" id="pluginHeading"></div>
           <div id="hostVersion"></div>
+          <div id="bridgeVersionInfo"></div>
+          <div id="copySystemInfo" class="panelButton textButton" role="button" tabindex="0"></div>
+          <div id="openPluginLogs" class="panelButton textButton" role="button" tabindex="0"></div>
+          <div id="openPreferencesFolder" class="panelButton textButton" role="button" tabindex="0"></div>
         </div>
       </div>
+      <div id="preferenceStatus" role="status"></div>
+      <div id="preferenceError" role="alert"></div>
       <div id="settingsFooter"><div class="commandFace settingsFooterButton" id="settingsRestoreFace"><div class="panelButton commandHit" id="settingsRestore" role="button" tabindex="0"></div><div class="commandArt" aria-hidden="true"><span id="settingsRestoreText"></span></div></div><span id="version"></span><div class="commandFace settingsFooterButton" id="settingsOkFace"><div class="panelButton commandHit" id="settingsOk" role="button" tabindex="0"></div><div class="commandArt" aria-hidden="true"><span id="settingsOkText"></span></div></div></div>
     </div>
   </div>

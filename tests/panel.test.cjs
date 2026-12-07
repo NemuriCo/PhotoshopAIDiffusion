@@ -27,6 +27,106 @@ function panelButtons(document, timers = {}) {
   runInNewContext(readFileSync("dist/plugin/panel-button.js", "utf8"), {document, exports, Event, ...timers});
   return exports;
 }
+test("preferences save only fields changed in the dialog and restore the saved value after reopen", async () => {
+  const groups = new Map();
+  const document = {
+    createElement: tag => new Element(tag),
+    getElementById(id) {
+      if (!groups.has(id)) groups.set(id,new Element("div"));
+      return groups.get(id);
+    },
+  };
+  const exports = {};
+  runInNewContext(readFileSync("dist/plugin/preferences.js", "utf8"),
+    {document,exports,require:()=>panelButtons(document)});
+  let values = {tag_files:[], selection_feather:10, show_negative_prompt:false};
+  const writes = [];
+  const api = async (route,method,body) => {
+    assert.equal(route,"/preferences");
+    if (method === "PUT") {
+      const changes = JSON.parse(body);
+      writes.push(changes);
+      values = {...values,...changes};
+    }
+    return {json:async()=>({values,defaults:{tag_files:[],selection_feather:10,show_negative_prompt:false},tags:[]})};
+  };
+  const prefs = new exports.PanelPreferences(api, zh=>zh, ()=>{});
+  const feather = () => groups.get("diffusionPreferences").children[0].children[1];
+  prefs.open();
+  assert.equal(feather().disabled,true);
+  assert.equal(feather().value,"");
+  await prefs.load();
+  assert.equal(feather().disabled,false);
+  feather().value = "18";
+  feather().dispatchEvent({type:"input"});
+  prefs.close();
+  prefs.open();
+  assert.equal(feather().value,"10");
+  feather().value = "19";
+  feather().dispatchEvent({type:"input"});
+  await prefs.save();
+  prefs.close();
+  prefs.open();
+  assert.deepEqual(writes,[{selection_feather:19}]);
+  assert.equal(feather().value,"19");
+  prefs.unavailable();
+  assert.equal(feather().disabled,true);
+  assert.equal(feather().value,"19");
+});
+
+test("model detection renders static workload rows and copies full diagnostics", async () => {
+  const reportElement = new Element("div");
+  const document = {
+    createElement: tag => new Element(tag),
+    getElementById: id => id === "modelReport" ? reportElement : undefined,
+  };
+  const exports = {};
+  runInNewContext(readFileSync("dist/plugin/preferences.js", "utf8"), {document, exports});
+  const common = {id:"upscaler-default-all", name:"Default Upscaler", files:["upscale_models/Default.pth"], aliases:[]};
+  const report = {
+    device:{name:"RTX 4070 Ti", vram:12},
+    translation:{node:false, available:false},
+    missingNodes:[{name:"Tooling Nodes", nodes:["ETN_Translate"]}],
+    families:[
+      {name:"SD XL", missing:[]},
+      {name:"Anima", missing:[common,
+        {id:"text_encoder-qwen_3_06b-anima", name:"Text Encoder 'qwen_3_06b' for Anima", files:[], aliases:["qwen_3_06b"]},
+        {id:"checkpoint-model-anima", name:"Diffusion checkpoint 'model' for Anima", label:"Diffusion checkpoint model", files:[], aliases:[]}]},
+      {name:"Illustrious", missing:[common]},
+    ],
+    styles:[{name:"Anima", checkpoint:null, candidates:["anima-base-v1.0.safetensors"]}],
+  };
+  const routes = [];
+  const prefs = new exports.PanelPreferences(async route => {
+    routes.push(route);
+    return {json:async () => report};
+  }, zh => zh, () => {});
+  assert.equal(prefs.diagnosticText(), "");
+  await prefs.detect();
+  const text = el => el.textContent ?? el.children.map(text).join("");
+  const [commonHeading, commonList, heading, list] = reportElement.children;
+  assert.equal(commonHeading.textContent, "缺少通用模型（必需）：");
+  assert.deepEqual(commonList.children.map(text), ["• Default Upscaler"]);
+  assert.equal(heading.textContent, "检测到以下基础模型的工作负载：");
+  assert.deepEqual(list.children.map(text), [
+    "• SD XL: 支持",
+    "• Anima: 缺失 Text Encoder qwen_3_06b, Diffusion checkpoint model",
+    "• Illustrious: 找到的模型",
+  ]);
+  assert.equal(reportElement.querySelectorAll(".panelButton").length, 0);
+  assert.doesNotMatch(text(reportElement), /RTX|ETN_Translate|safetensors/);
+  const copied = prefs.diagnosticText();
+  for (const value of ["RTX 4070 Ti", "ETN_Translate", "upscale_models/Default.pth", "anima-base-v1.0.safetensors"])
+    assert.ok(copied.includes(value), value);
+
+  report.families[1].missing = [];
+  report.families[2].missing = [];
+  await prefs.detect(true);
+  assert.deepEqual(routes, ["/model-report", "/model-report?refresh=1"]);
+  assert.equal(reportElement.children.length, 2);
+  assert.equal(text(reportElement.children[1].children[1]), "• Anima: 支持");
+});
+
 test("panel buttons release press feedback on pointer exit and block activation while disabled", () => {
   const document = Object.assign(new Element(), {createElement: tag => new Element(tag)});
   const buttons = panelButtons(document);
@@ -136,6 +236,8 @@ function mountPanel(host,fetch,overrides={},storage=new Map(), timers={
   };
   const styleEditor = {};
   const buttons = panelButtons(document);
+  const preferences = {};
+  runInNewContext(readFileSync("dist/plugin/preferences.js", "utf8"), {document, exports: preferences, require: () => buttons});
   runInNewContext(readFileSync("dist/plugin/style-editor.js", "utf8"), {document, exports: styleEditor, require: () => buttons});
   const upscale = {};
   runInNewContext(readFileSync("dist/plugin/upscale.js", "utf8"), {document, exports: upscale});
@@ -151,7 +253,7 @@ function mountPanel(host,fetch,overrides={},storage=new Map(), timers={
     "./zh-cn.json": {translations: {}}, "./manifest.json": require("../dist/plugin/manifest.json"),
     "./bridge-launcher.json": {path:"C:\\Project Fixtures\\start-bridge.cmd"}, "./host.js": require("../dist/plugin/host.js"),
     "./png-host.js": {chooseExchange: () => assert.fail("PNG access requested during connection")},
-    "./style-editor.js": styleEditor, "./upscale.js": upscale, "./panel-button.js": buttons
+    "./style-editor.js": styleEditor, "./upscale.js": upscale, "./panel-button.js": buttons, "./preferences.js": preferences
   };
   const picker = {};
   runInNewContext(readFileSync("dist/plugin/style-picker.js","utf8"),{document,exports:picker,require:id=>modules[id]});
@@ -163,7 +265,7 @@ function mountPanel(host,fetch,overrides={},storage=new Map(), timers={
   const animation={};
   runInNewContext(readFileSync("dist/plugin/animation.js","utf8"),{document,exports:animation,require:id=>modules[id]});
   modules["./animation.js"]=animation;
-  for(const name of ["graph-document","graph","graph-host","history","history-document"]){
+  for(const name of ["graph-document","graph","graph-host","history","history-geometry","history-document"]){
     const module={};runInNewContext(readFileSync("dist/plugin/"+name+".js","utf8"),{document,exports:module,require:id=>modules[id],setTimeout,clearTimeout,btoa,atob});
     modules["./"+name+".js"]=module;
   }
@@ -175,7 +277,7 @@ function mountPanel(host,fetch,overrides={},storage=new Map(), timers={
   runInNewContext(readFileSync("dist/plugin/conditioning.js", "utf8"), {document, exports: layerTools, require: id => modules[id]});
   modules["./conditioning.js"] = layerTools;
   runInNewContext(readFileSync("dist/plugin/panel.js", "utf8"), {
-    require: id => modules[id], exports: {}, document, fetch, btoa, ...timers, console,
+    require: id => modules[id], exports: {}, document, fetch, btoa, ...timers, console, navigator:overrides.navigator,
     localStorage: {getItem:key=>storage.get(key),setItem:(key,value)=>storage.set(key,value)}
   });
   return Object.assign(elements, {body: document.body});
@@ -252,6 +354,7 @@ test("connection settings can start, stop and restart the Bridge separately", as
   const priorAddress = "127.0.0.1:12345";
   const localCatalog = {...catalog, comfy:"http://" + priorAddress};
   let running = false, stopping = false, refuseStop = false, launches = 0, shutdowns = 0;
+  let lostReply = "";
   const reply = data => ({ok:true,json:async()=>data});
   const api = async (url, init) => {
     const path = new URL(url).pathname;
@@ -268,9 +371,15 @@ test("connection settings can start, stop and restart the Bridge separately", as
         assert.equal(init.method, "POST");
         assert.equal(init.headers["X-Photoshop-AI"], "1");
         if (refuseStop) return {ok:false,status:409,text:async()=>"正在处理请求"};
+        if (lostReply === "before-request") throw Error("Network request failed");
         shutdowns++;
         stopping = true;
+        if (lostReply === "after-exit") {
+          running = stopping = false;
+          throw Error("Network request failed");
+        }
         setTimeout(() => { running = stopping = false; }, 60);
+        if (lostReply === "while-stopping") throw Error("Network request failed");
         return reply({stopping:true});
       default: assert.fail(path);
     }
@@ -301,6 +410,12 @@ test("connection settings can start, stop and restart the Bridge separately", as
   assert.match(panel.connection.textContent, /已连接/);
   assert.equal(launches, 1);
   refuseStop = false;
+  lostReply = "before-request";
+  await panel.bridgeStop.handlers.click();
+  assert.match(panel.bridgeControlError.textContent, /仍在运行/);
+  assert.equal(panel.bridgeStatus.textContent, "运行中");
+  assert.equal(shutdowns, 0);
+  lostReply = "while-stopping";
   const restarting = panel.bridgeRestart.handlers.click();
   assert.equal(panel.bridgeStatus.textContent, "正在重启…");
   await restarting;
@@ -308,6 +423,7 @@ test("connection settings can start, stop and restart the Bridge separately", as
   assert.equal(launches, 2);
   assert.match(panel.connection.textContent, /已连接.*12345/);
   assert.equal(panel.serverUrl.value, "127.0.0.1:23456");
+  lostReply = "after-exit";
   await panel.bridgeStop.handlers.click();
   assert.equal(shutdowns, 2);
   assert.equal(launches, 2);
@@ -316,6 +432,143 @@ test("connection settings can start, stop and restart the Bridge separately", as
   assert.equal(panel.bridgeStart.disabled, false);
   assert.equal(panel.connectionNotice.style.display, "flex");
   assert.equal(panel.bridgeControlError.textContent, "");
+});
+
+test("confirmed listener closure stops the panel even if UXP health requests would hang",async()=>{
+  const host={app:{version:"24.7",documents:{length:0}},action:{}};
+  const reply=data=>({ok:true,json:async()=>data});
+  let stopped=false, probesAfterStop=0;
+  const fetch=async url=>{
+    const path=new URL(url).pathname;
+    if(path==="/health"){
+      if(stopped){probesAfterStop++;return new Promise(()=>{});}
+      return reply({managed_shutdown:true});
+    }
+    if(path==="/connect")return reply(catalog);
+    if(path==="/jobs")return reply({ids:[]});
+    if(path==="/shutdown"){
+      stopped=true;
+      return reply({stopping:true,listener_closed:true});
+    }
+    assert.fail(url);
+  };
+  const panel=mountPanel(host,fetch);
+  await wait(0);
+  assert.equal(panel.bridgeStatus.textContent,"运行中");
+  await panel.bridgeStop.handlers.click();
+  assert.equal(panel.bridgeStatus.textContent,"未运行");
+  assert.equal(panel.bridgeControlError.textContent,"");
+  assert.equal(probesAfterStop,0);
+});
+
+test("starting only the Bridge enables settings in an already open dialog",async()=>{
+  const host={app:{version:"24.7",documents:{length:0}},action:{}};
+  const requests=[];
+  let running=false;
+  const reply=json=>({ok:true,json:async()=>json});
+  const fetch=async url=>{
+    const path=new URL(url).pathname;
+    requests.push(path);
+    if(!running)throw Error("Network request failed");
+    if(path==="/health")return reply({bridge:"0.13.2",preferences:true,managed_shutdown:true});
+    if(path==="/preferences")return reply({values:{language:"zh-cn",selection_feather:18,
+      show_builtin_styles:true,tag_files:[],history_storage:20,recent_styles_count:4},defaults:{}});
+    assert.fail("ComfyUI must not be needed to edit project preferences: "+path);
+  };
+  const uxp={host:{version:"24.7"},shell:{openPath:async()=>{running=true;return "";}}};
+  const panel=mountPanel(host,fetch,{uxp});
+  await wait(0);
+  panel.settingsToggle.handlers.click();
+  panel.diffusionTab.handlers.click();
+  const feather=()=>panel.diffusionPreferences.children[0].children[1];
+  assert.equal(feather().disabled,true);
+  assert.match(panel.preferenceStatus.textContent,/启动 Bridge/);
+  assert.equal(panel.detectModels.disabled,true);
+  panel.connectionTab.handlers.click();
+  await panel.bridgeStart.handlers.click();
+  panel.diffusionTab.handlers.click();
+  assert.equal(panel.preferenceStatus.textContent,"");
+  assert.equal(feather().value,"18");
+  assert.equal(feather().disabled,false);
+  assert.equal(panel.detectModels.disabled,false);
+  assert.equal(requests.filter(path=>path==="/preferences").length,1);
+  assert.equal(requests.includes("/connect"),false);
+  panel.settingsDialog.close();
+});
+
+test("prompt translation shows both modes and keeps confirmation, results and copying in the panel",async()=>{
+  const doc={id:38,width:32,height:32,activeLayers:[],layers:[]};
+  const host={app:{version:"24.7",documents:[doc],activeDocument:doc},action:{batchPlay:async()=>[{}]},
+    core:{executeAsModal:fn=>fn()}};
+  const requests=[], copied=[];
+  let verified=false, finish;
+  const slowTranslation=new Promise(resolve=>{finish=resolve;});
+  const reply=data=>({ok:true,json:async()=>data});
+  const fetch=async(url,init)=>{
+    switch(new URL(url).pathname){
+      case "/health": return reply({comfy:catalog.comfy,preferences:true});
+      case "/connect": return reply(catalog);
+      case "/jobs": return reply({ids:[]});
+      case "/preferences": return reply({values:{language:"zh-cn",prompt_translation:"zh",show_negative_prompt:true},defaults:{}});
+      case "/translation-status": return reply({available:true,languagePack:verified?"verified":"unverified"});
+      case "/translate": {
+        const settings=JSON.parse(init.body);
+        requests.push(settings);
+        if (requests.length===2) await slowTranslation;
+        verified=true;
+        return reply({prompt:"Red sun.",negative:"Blur"});
+      }
+      default: assert.fail(url);
+    }
+  };
+  const panel=mountPanel(host,fetch,{navigator:{clipboard:{writeText:async text=>copied.push(text)}}});
+  await wait(150);
+  assert.equal(panel.promptLanguage.textContent,"自动翻译");
+  assert.equal(panel.promptLanguage.getAttribute("aria-pressed"),"true");
+  assert.equal(panel.promptOriginal.textContent,"使用原文");
+  assert.equal(panel.previewTranslation.disabled,true);
+  assert.equal(panel.negativePromptHint.textContent,"描述你想避免的内容。");
+  assert.equal(panel.negativePromptHint.style.display,"block");
+  panel.positive.value="红色太阳";
+  panel.negative.value="模糊";
+  panel.positive.dispatchEvent({type:"input"});
+  panel.negative.dispatchEvent({type:"input"});
+  assert.equal(panel.negativePromptHint.style.display,"none");
+  await panel.previewTranslation.handlers.click();
+  assert.equal(panel.translationPreview.style.display,"block");
+  assert.match(panel.translationStatus.textContent,/语言包/);
+  assert.equal(requests.length,0);
+  assert.equal(panel.continueTranslation.style.display,"block");
+  assert.equal(panel.body.children.length,0);
+  await panel.continueTranslation.handlers.click();
+  assert.deepEqual(requests,[{language:"zh",prompt:"红色太阳",negative:"模糊",prepare:true}]);
+  assert.equal(panel.translatedPositive.textContent,"Red sun.");
+  assert.equal(panel.translatedNegative.textContent,"Blur");
+  assert.equal(panel.previewTranslation.textContent,"收起译文");
+  await panel.copyTranslation.handlers.click();
+  assert.deepEqual(copied,["Red sun.\n\nBlur"]);
+  assert.equal(panel.positive.value,"红色太阳");
+  await panel.previewTranslation.handlers.click();
+  assert.equal(panel.translationPreview.style.display,"none");
+  panel.positive.value="蓝色太阳";
+  panel.positive.dispatchEvent({type:"input"});
+  const translating=panel.previewTranslation.handlers.click();
+  await wait(0);
+  assert.equal(panel.generate.disabled,false);
+  panel.promptOriginal.handlers.click();
+  assert.equal(panel.promptOriginal.getAttribute("aria-pressed"),"true");
+  assert.equal(panel.previewTranslation.disabled,true);
+  finish();
+  await translating;
+  assert.equal(panel.translationPreview.style.display,"none");
+  assert.equal(panel.translatedPositive.textContent,"");
+  panel.promptLanguage.handlers.click();
+  assert.equal(panel.promptLanguage.getAttribute("aria-pressed"),"true");
+  assert.equal(panel.previewTranslation.disabled,false);
+  assert.equal(panel.positive.value,"蓝色太阳");
+  panel.negative.value="";
+  panel.negative.dispatchEvent({type:"input"});
+  assert.equal(panel.negativePromptHint.style.display,"block");
 });
 
 test("a hidden panel renews Bridge activity until destroyed and reconnects after the process exits",async()=>{
@@ -650,6 +903,134 @@ test("upscaling uses the submitted destination and history exposes both choices"
   } finally { finishLast(); }
   await until(() => archived?.slots.some(slot => slot.id === "up-3"));
   assert.equal(writes.length, 4, "the result stays in the source history after switching documents");
+});
+
+test("history placement follows verified resize, crop, undo and PSD restore", async () => {
+  const {HistoryGeometryTracker,historyPlacement}=require("../dist/plugin/history-geometry.js");
+  const doc={id:12,width:100,height:80,activeHistoryState:{id:1}};
+  const host={action:{batchPlay: async () => [{}]}};
+  const geometry=new HistoryGeometryTracker(host);
+  const original={id:12,docWidth:100,docHeight:80,width:40,height:20,
+    area:{left:30,top:10,right:70,bottom:30},geometry:geometry.current(doc)};
+  const change=(width,height,id)=>Object.assign(doc,{width,height,activeHistoryState:{id}});
+
+  change(200,160,2);
+  geometry.action(doc,"imageSize",{});
+  const scaled=geometry.current(doc);
+  let placed=historyPlacement(original,scaled,false);
+  assert.deepEqual(placed.frame.area,{left:60,top:20,right:140,bottom:60});
+  assert.equal(placed.query,"?placement=40,20,80,40,0,0,80,40");
+  assert.equal(placed.adjustable,false);
+
+  change(220,170,3);
+  geometry.action(doc,"canvasSize",{horizontal:{_value:"right"},vertical:{_value:"center"}});
+  placed=historyPlacement(original,geometry.current(doc),false);
+  assert.deepEqual(placed.frame.area,{left:80,top:25,right:160,bottom:65});
+
+  change(120,85,4);
+  geometry.action(doc,"crop",{to:{left:90,top:15,right:210,bottom:100}});
+  const cropped=geometry.current(doc);
+  placed=historyPlacement(original,cropped,false);
+  assert.deepEqual(placed.frame.area,{left:0,top:10,right:70,bottom:50});
+  assert.equal(placed.query,"?placement=40,20,80,40,10,0,70,40");
+
+  const upscaled=geometry.upscaled(doc,{width:240,height:170});
+  change(240,170,5);
+  geometry.commit(doc,upscaled);
+  const reopened=new HistoryGeometryTracker(host);
+  reopened.restore(doc,[JSON.parse(JSON.stringify(upscaled))]);
+  assert.deepEqual(historyPlacement(original,reopened.current(doc),false).frame.area,{left:0,top:20,right:140,bottom:100});
+  change(200,160,2);
+  assert.equal(geometry.current(doc),scaled);
+  change(120,85,4);
+  assert.equal(geometry.current(doc),cropped);
+
+  change(160,120,6);
+  geometry.action(doc,"canvasSize",{});
+  const unknown=geometry.current(doc);
+  placed=historyPlacement(original,unknown,false);
+  assert.equal(placed.adjustable,true);
+  assert.deepEqual(placed.frame.area,original.area);
+  assert.deepEqual(historyPlacement(original,unknown,true).frame.area,{left:48,top:15,right:112,bottom:45});
+  const legacy={...original,geometry:undefined};
+  assert.deepEqual(historyPlacement(legacy,unknown,true).frame.area,{left:48,top:15,right:112,bottom:45});
+});
+
+test("a resized PSD previews and applies archived history with the same selected alignment", async () => {
+  const doc={id:35,width:128,height:128,layers:[],activeLayers:[],activeHistoryState:{id:1}};
+  const frame={id:35,docWidth:64,docHeight:64,width:16,height:12,area:{left:11,top:7,right:27,bottom:19}};
+  const id="old-local-edit";
+  const item={id,frame,name:"旧历史",settings:"",preview:"data:image/png;base64,AAAA"};
+  const recent={...item,id:"recent",name:"当前尺寸历史",frame:{...frame,docWidth:128,docHeight:128}};
+  const state={photoshopAIDiffusionHistory:{json:JSON.stringify({version:1,slots:
+    [item,recent].map(row=>({id:row.id,rows:[row],images:{0:"AAAA"}}))})}};
+  const writes=[], placements=[];
+  let next=0, notify;
+  const host={
+    app:{version:"24.7",documents:[doc],activeDocument:doc},
+    core:{executeAsModal:async work=>work({hostControl:{
+      suspendHistory:async()=>1,resumeHistory:async()=>{},
+    }})},
+    imaging:{
+      getPixels() {},
+      createImageDataFromBuffer:async(pixels,{width,height})=>{
+        assert.equal(pixels.length,width*height*4);
+        return {width,height,dispose(){}};
+      },
+      putPixels:async({layerID,imageData,targetBounds})=>{
+        const name=doc.layers.find(layer=>layer.id===layerID).name;
+        writes.push({name,width:imageData.width,height:imageData.height,...targetBounds});
+      },
+    },
+    action:{addNotificationListener:async (events, callback)=>{
+      assert.ok(events.includes("imageSize"));
+      notify=callback;
+    },batchPlay:async commands=>commands.map(command=>{
+      if(command._obj==="get")return {generatorSettings:state};
+      if(command._obj==="set")state[command.property]=command.to;
+      if(command._obj==="delete")doc.layers=doc.layers.filter(layer=>layer.id!==command._target[0]._id);
+      return {};
+    })},
+  };
+  doc.createLayer=async ({name})=>{
+    const layer={id:++next,name,move(){}};
+    doc.layers.unshift(layer);
+    return layer;
+  };
+  const el=mountPanel(host,async url=>{
+    const {pathname,searchParams}=new URL(url);
+    if(pathname==="/health" || pathname==="/jobs" || pathname==="/connect")
+      return {ok:true,json:async()=>pathname==="/connect"?catalog:{ids:[]}};
+    if(pathname==="/history/pixels")return {ok:true,arrayBuffer:async()=>new ArrayBuffer(16*12*4)};
+    assert.equal(pathname,"/history/placed-pixels");
+    placements.push(searchParams.get("placement"));
+    return {ok:true,arrayBuffer:async()=>new ArrayBuffer(32*24*4)};
+  });
+  const until=async check=>{
+    for(let i=0;i<70 && !check();i++)await wait(10);
+    assert.ok(check(),el.status.textContent);
+  };
+  const thumb=name=>el.history.querySelectorAll(".historyThumb")
+    .find(face=>face.children[0].getAttribute("aria-label")===name)?.children[0];
+  await until(()=>thumb("旧历史"));
+  thumb("旧历史").handlers.click({ctrlKey:false,shiftKey:false,detail:1});
+  await until(()=>writes.length===1);
+  assert.deepEqual(writes[0],{name:"[预览] 旧历史",width:16,height:12,left:11,top:7});
+  assert.equal(el.alignHistory.textContent,"按画布比例对齐");
+  el.alignHistory.handlers.click();
+  await until(()=>writes.length===2);
+  assert.deepEqual(writes[1],{name:"[预览] 旧历史",width:32,height:24,left:22,top:14});
+  await el.apply.handlers.click();
+  assert.deepEqual(writes[2],{...writes[1],name:"旧历史"});
+  assert.deepEqual(placements,["16,12,32,24,0,0,32,24","16,12,32,24,0,0,32,24"]);
+  assert.deepEqual([doc.width,doc.height,doc.layers.length],[128,128,1]);
+
+  Object.assign(doc,{width:256,height:256,activeHistoryState:{id:2}});
+  notify("imageSize",{documentID:doc.id});
+  thumb("当前尺寸历史").handlers.click({ctrlKey:false,shiftKey:false,detail:1});
+  await until(()=>writes.length===4);
+  assert.deepEqual(writes[3],{...writes[1],name:"[预览] 当前尺寸历史"});
+  assert.equal(el.alignHistory.style.display,"none");
 });
 
 test("document history retains full images within the upstream disk budget and serializes changes",async()=>{

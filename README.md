@@ -6,7 +6,25 @@
 
 在工程根目录双击 `install-ccx.cmd`。它校验与工程版本匹配的 CCX，调用本机已有的 Adobe Unified Plugin Installer Agent（UPIA）安装或更新，再查询 Photoshop 2023 的注册列表。双击运行会保留窗口，按键后关闭。仅查询注册情况可在 PowerShell 执行 `.\install-ccx.cmd --verify-only`。[Adobe 命令行安装说明](https://helpx.adobe.com/creative-cloud/apps/integration-with-other-apps/manage-plugins/install-plugins-using-upia-tool.html)
 
-当前工作区版本为 0.12.52。若更新时 Photoshop 已打开，保存文档后重新启动 Photoshop，以便宿主重新加载插件。安装包位于 `dist/packages/PhotoshopAIDiffusion-0.12.52.ccx`。若 UPIA 返回 `-631`，安装器缺少登录会话。[Adobe 错误码说明](https://helpx.adobe.com/uk/creative-cloud/apps/troubleshoot/plugin-installation-issues/plugin-installation-errors-using-exman-or-upia.html)
+当前工作区版本为 0.13.7。若更新时 Photoshop 已打开，保存文档后重新启动 Photoshop，以便宿主重新加载插件。安装包位于 `dist/packages/PhotoshopAIDiffusion-0.13.7.ccx`。若 UPIA 返回 `-631`，安装器缺少登录会话。[Adobe 错误码说明](https://helpx.adobe.com/uk/creative-cloud/apps/troubleshoot/plugin-installation-issues/plugin-installation-errors-using-exman-or-upia.html)
+
+0.13.7 支持在画布尺寸变化后预览和应用普通生成历史。能确认的缩放和画布偏移会自动对齐。以前改过尺寸的 PSD 按原坐标预览，并可在历史按钮栏切换「按画布比例对齐」。请重启 Bridge 以加载历史结果的缩放与裁切功能。
+
+0.13.5 的模型检测按 Krita 的顺序逐行显示基础模型及缺失项。候选文件名、缺失节点和风格诊断可通过「复制检测结果」查看。
+
+0.13.4 的 Bridge 在关闭监听端口后才确认手动停止。面板收到确认即显示「未运行」。重启会启动新的 Bridge 并恢复连接。
+
+0.13.2 在 Bridge 未运行时也会显示新版设置和模型检测入口。启动 Bridge 后，已打开的设置窗口会读取项目设置并启用编辑。全局偏好可在 ComfyUI 连接前编辑。
+
+0.13.1 修复手动停止时 Bridge 已退出但面板显示网络错误的问题。设置页会重新检查 Bridge 的状态，再显示「未运行」。更新时请同时使用本版 Bridge 和 CCX。
+
+0.13.0 请同时更新工程中的 Bridge，并重启 Bridge 后安装同版本 CCX。六页设置从 Bridge 读取全局偏好，点「确定」保存到项目的 `.runtime/data/settings.json`。图像来源和提示词原文开关随 PSD 保存。
+
+在「设置 → 连接」可检测 ComfyUI 的模型家族、节点和当前风格的功能支持。模型检测读取资源清单。需要反映刚添加的模型时，点击「刷新模型」。
+
+在「设置 → 界面 → 提示词翻译」选择「中文」。「自动翻译」会在入队前把中文提示词翻译成英文，「使用原文」会直接交给模型。点击「查看译文」，可以在提示词下方查看和复制结果。首次试译前在同一区域点击「继续试译」，ComfyUI 可能会下载 Argos 中文语言包。历史菜单可复制已保存的译文。
+
+「最大批量尺寸」用于普通文生图，实际批量随采样尺寸调整。固定种子、动态提示词和区域任务逐张提交。历史记录支持导出 PNG、WebP 和 JPEG，放大结果按原始输出尺寸导出。
 
 更新后重新打开 Photoshop 2023，在「增效工具／插件」菜单选择 **Photoshop AI Diffusion → AI 图像生成**（英文标签 **AI Image Generation**）。
 

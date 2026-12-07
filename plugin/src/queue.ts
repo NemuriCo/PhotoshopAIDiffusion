@@ -1,6 +1,6 @@
 type Translate = (zh: string, en: string) => string;
 type Policy = "back" | "front" | "replace";
-type Settings = {batches: number; fixed: boolean; seed: number; resolution: number; policy: Policy};
+type Settings = {batches: number; fixed: boolean; seed: number; resolution: number; customResolution?: boolean; policy: Policy};
 export type QueueItem = {id: string; state: string; frame: {id: number}};
 const input = (id: string) => document.getElementById(id) as HTMLInputElement;
 const randomSeed = () => Math.floor(Math.random() * 2**32);
@@ -17,18 +17,19 @@ export class QueueOptions {
     });
     for (const [id, scope] of [["cancelActive","running"],["cancelQueued","queued"],["cancelAll","all"]] as const)
       input(id).addEventListener("click", () => this.cancel(scope));
-    const update = () => {
+    const update = (setting?: string) => {
       const settings = this.documents.get(this.documentId!);
       if (!settings) return;
       const seed = Number(input("seed").value);
       if (input("seed").value.trim() && Number.isInteger(seed) && seed >= 0 && seed < 2**32) settings.seed = seed;
       settings.batches = Math.round(Number(input("batches").value));
       settings.resolution = Number(input("resolution").value)/10;
+      if (setting==="resolution") settings.customResolution = true;
       settings.fixed = input("fixedSeed").checked;
       settings.policy = input("enqueue").value as Policy;
       this.write(settings);
     };
-    for (const id of ["fixedSeed","seed","batches","resolution","enqueue"]) input(id).addEventListener("change", update);
+    for (const id of ["fixedSeed","seed","batches","resolution","enqueue"]) input(id).addEventListener("change", () => update(id));
     input("randomSeed").addEventListener("click", () => { input("seed").value = String(randomSeed()); update(); });
   }
   private write(s: Settings) {
@@ -40,7 +41,7 @@ export class QueueOptions {
     input("resolutionValue").textContent = s.resolution.toFixed(1) + "×";
     input("enqueue").setAttribute("value", s.policy);
   }
-  refresh(id: number | undefined, locale: string, supportsBatch: boolean, all: QueueItem[]) {
+  refresh(id: number | undefined, locale: string, supportsBatch: boolean, all: QueueItem[], resolution = 1) {
     const tr = this.tr;
     if (locale !== this.locale) {
       for (const [element,zh,en] of [
@@ -55,9 +56,12 @@ export class QueueOptions {
         option.textContent = tr(zh!,en!); menu.appendChild(option);
       }
     }
-    if (id !== undefined && (id !== this.documentId || this.locale !== locale)) {
-      if (!this.documents.has(id)) this.documents.set(id,{batches:1,fixed:false,seed:randomSeed(),resolution:1,policy:"back"});
-      this.write(this.documents.get(id)!);
+    if (id !== undefined) {
+      if (!this.documents.has(id)) this.documents.set(id,{batches:1,fixed:false,seed:randomSeed(),resolution,policy:"back"});
+      const settings = this.documents.get(id)!;
+      const defaultChanged = !settings.customResolution && settings.resolution!==resolution;
+      if (defaultChanged) settings.resolution = resolution;
+      if (defaultChanged || id!==this.documentId || this.locale!==locale) this.write(settings);
     }
     this.documentId = id; this.locale = locale;
     input("queueToggle").disabled = !id;

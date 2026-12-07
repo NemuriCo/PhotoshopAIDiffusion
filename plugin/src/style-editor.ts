@@ -11,7 +11,7 @@ type Translate = (zh: string, en: string) => string;
 type StyleAction = "new" | "copy" | "save" | "delete";
 
 export function bindStyleEditor(panel: HTMLElement, api: Api, tr: Translate,
-  current: () => string, refresh: (desired?: string) => Promise<void>) {
+  current: () => string, refresh: (desired?: string) => Promise<void>, showBuiltin = () => true) {
   let pending:Promise<boolean>|undefined;
   let saveDraft=()=>Promise.resolve(true);
   let data: Catalog;
@@ -72,7 +72,8 @@ export function bindStyleEditor(panel: HTMLElement, api: Api, tr: Translate,
     bar.className = "settingsStyleBar";
     form.appendChild(bar);
     const tools = row(bar);
-    const picker = menu(tools, data.styles.map(s => [s.id, s.name + " (" + s.id + ")"]), preset.id);
+    const picker = menu(tools, data.styles.filter(s=>showBuiltin() || !s.builtin || s===preset)
+      .map(s => [s.id, s.name + " (" + s.id + ")"]), preset.id);
     button(tools, tr("新建", "New"), () => void write("new"));
     button(tools, tr("另存副本", "Save Copy"), () => void write("copy"));
     button(tools, tr("刷新", "Refresh"), () => void request(() => load(preset.id)));
@@ -93,6 +94,40 @@ export function bindStyleEditor(panel: HTMLElement, api: Api, tr: Translate,
     const cp = preset.checkpoints.find(c => data.models.includes(c)) || preset.checkpoints[0] || "";
     const checkpoint = menu(row(form, tr("模型 checkpoint", "Model Checkpoint")),
       options(Array.from(new Set([...preset.checkpoints, ...data.models]))), cp);
+    const candidates = [...preset.checkpoints];
+    const advanced = document.createElement("div");
+    advanced.style.display = "none";
+    button(form,tr("checkpoint 配置（高级）","Advanced Checkpoint Configuration"),()=>{
+      advanced.style.display = advanced.style.display==="none" ? "block" : "none";
+    });
+    form.appendChild(advanced);
+    function drawCandidates() {
+      advanced.innerHTML="";
+      for (const [index,model] of candidates.entries()) {
+        const line=row(advanced,model+(data.models.includes(model) ? "" : " · "+tr("未找到","Missing")));
+        if (!preset.builtin) {
+          const raise=button(line,"↑",()=>{
+            [candidates[index-1],candidates[index]]=[candidates[index]!,candidates[index-1]!];
+            drawCandidates();
+          });
+          raise.disabled=index===0;
+          const remove=button(line,"×",()=>{candidates.splice(index,1);drawCandidates();});
+          remove.disabled=candidates.length<2;
+        }
+      }
+      if (!preset.builtin) {
+        const available=data.models.filter(model=>!candidates.includes(model));
+        if (available.length) {
+          const line=row(advanced);
+          const pick=menu(line,options(available),available[0]!);
+          button(line,tr("添加候选模型","Add fallback checkpoint"),()=>{
+            const model=pick.value || pick.getAttribute("value");
+            if (model && !candidates.includes(model)) { candidates.push(model);drawCandidates(); }
+          });
+        }
+      }
+    }
+    drawCandidates();
     const editRow = row(form, tr("链接的编辑样式", "Linked Edit Style"));
     const targets = data.styles.filter(s => s.id !== preset.id && (data.editStyles.includes(s.id) || s.id === preset.linked_edit_style));
     const links: [string,string][] = [[ "", tr("无","None") ], ...targets.map((s):[string,string] => [s.id,s.name])];
@@ -100,7 +135,16 @@ export function bindStyleEditor(panel: HTMLElement, api: Api, tr: Translate,
       links.push([preset.linked_edit_style, preset.linked_edit_style]);
     const editStyle = menu(editRow, links, preset.linked_edit_style);
     const showLink = () => { editRow.style.display = data.editModels.includes(checkpoint.value) ? "none" : "flex"; };
-    checkpoint.addEventListener("change", showLink);
+    checkpoint.addEventListener("change", () => {
+      const model=checkpoint.value;
+      if (model) {
+        const previous=candidates.indexOf(model);
+        if (previous>=0) candidates.splice(previous,1);
+        candidates.unshift(model);
+        drawCandidates();
+      }
+      showLink();
+    });
     showLink();
     function prompt(label: string, description: string, value: string) {
       const line = document.createElement("div"); line.className="settingsStyleLabel"; line.textContent = label; form.appendChild(line);
@@ -136,7 +180,20 @@ export function bindStyleEditor(panel: HTMLElement, api: Api, tr: Translate,
     }
     drawLoras();
     const addLine = row(form, "LoRA");
+    const filter = field(addLine,"text","");
+    filter.placeholder = tr("搜索 LoRA","Search LoRA");
     const loraMenu = menu(addLine, options(data.loras), data.loras[0] || "");
+    filter.addEventListener("input", () => {
+      const available=data.loras.filter(name=>name.toLowerCase().includes(filter.value.trim().toLowerCase()));
+      loraMenu.innerHTML="";
+      for (const name of available) {
+        const option=document.createElement("option");
+        option.textContent=name;
+        option.setAttribute("value",name);
+        loraMenu.appendChild(option);
+      }
+      loraMenu.value=available[0] || "";
+    });
     const add = button(addLine, tr("添加","Add"), () => {
       if (loraMenu.value) { readLoras(); loras.push({name: loraMenu.value, strength: 1, enabled: true}); drawLoras(); }
     });
@@ -180,7 +237,7 @@ export function bindStyleEditor(panel: HTMLElement, api: Api, tr: Translate,
       const [sampler, sampler_steps, cfg_scale] = quality();
       const [live_sampler, live_sampler_steps, live_cfg_scale] = live();
       return {name: name.value, style_prompt: positive.value, negative_prompt: negative.value, loras,
-        checkpoints: checkpoint.value === cp ? preset.checkpoints : [checkpoint.value], linked_edit_style:editStyle.value,
+        checkpoints: [...candidates], linked_edit_style:editStyle.value,
         sampler, sampler_steps, cfg_scale, live_sampler, live_sampler_steps, live_cfg_scale};
     }
     const original = JSON.stringify(readValues());
