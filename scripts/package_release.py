@@ -1,6 +1,7 @@
 """Assemble the tested CCX, source and installation guide."""
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 from shutil import copy2
@@ -59,6 +60,50 @@ def build_extension(version, release):
             archive_path.unlink(missing_ok=True)
 
 
+def build_windows(version):
+    ccx = package_path(version)
+    output = PACKAGES / f"AI-Diffusion-{version}-Windows.zip"
+    if output.resolve() != output or ccx.resolve() != ccx:
+        raise ValueError("Unexpected link in Windows package paths")
+    contents = ccx.read_bytes()
+    script = (ROOT / "scripts/Install.cmd.in").read_text(encoding="utf-8")
+    script = script.replace("@VERSION@", version).replace("@HASH@", hashlib.sha256(contents).hexdigest())
+    with ZipFile(ccx) as archive:
+        if json.loads(archive.read("manifest.json")) != json.loads((ROOT / "plugin/manifest.json").read_bytes()):
+            raise ValueError("Rebuild the CCX before packaging")
+        for name in ("manifest.json", "panel.js", "updates.js"):
+            script = script.replace(f"@{name}@", hashlib.sha256(archive.read(name)).hexdigest())
+    guide = (
+        "请先完整解压到本地文件夹。登录 Creative Cloud，保存工作并退出 Photoshop，双击 Install.cmd。"
+        "无需安装 Python。脚本只安装 Photoshop 插件。ComfyUI 端的安装方法见 README.md。\r\n"
+        f"对应源码和 GPL v3 许可见 https://github.com/NemuriCo/PhotoshopAIDiffusion/releases/tag/v{version}\r\n"
+    )
+    files = {
+        "Install.cmd": script.replace("\n", "\r\n").encode(),
+        ccx.name: contents,
+        "安装说明.txt": guide.encode(),
+        "README.md": (ROOT / "docs/RELEASE-README.md").read_bytes(),
+        "LICENSE": (ROOT / "LICENSE").read_bytes(),
+        "NOTICE.md": (ROOT / "NOTICE.md").read_bytes(),
+    }
+    prefix = output.stem + "/"
+    with NamedTemporaryFile(dir=PACKAGES, suffix=".tmp", delete=False) as temp:
+        path = Path(temp.name)
+    try:
+        with ZipFile(path, "w", ZIP_DEFLATED) as archive:
+            for name, data in files.items():
+                archive.writestr(prefix + name, data)
+        with ZipFile(path) as archive:
+            if archive.namelist() != [prefix + name for name in files] or any(
+                archive.read(prefix + name) != data for name, data in files.items()
+            ):
+                raise ValueError("Windows package verification failed")
+        path.replace(output)
+    finally:
+        path.unlink(missing_ok=True)
+    return output
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--include-bridge", action="store_true", help="Also build the standalone custom_nodes ZIP")
@@ -74,7 +119,9 @@ def main():
     release.mkdir(parents=True, exist_ok=True)
     if args.include_bridge:
         build_extension(version, release)
+    windows = build_windows(version)
     for source, name in (
+        (windows, windows.name),
         (package_path(version), f"AI-Diffusion-{version}.ccx"),
         (PACKAGES / f"AI-Diffusion-{version}-source.zip", f"AI-Diffusion-{version}-source.zip"),
         (ROOT / "docs/RELEASE-README.md", "README.md"),

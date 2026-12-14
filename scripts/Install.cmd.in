@@ -1,0 +1,63 @@
+@echo off
+setlocal EnableExtensions DisableDelayedExpansion
+chcp 65001 >nul
+title AI Diffusion @VERSION@
+echo AI Diffusion @VERSION@ - Photoshop
+set "CCX=%~dp0AI-Diffusion-@VERSION@.ccx"
+set "INST=%APPDATA%\Adobe\UXP\Plugins\External\org.photoshopaidiffusion.panel_@VERSION@"
+set "UPIA="
+set "SUB=Adobe\Adobe Desktop Common\RemoteComponents\UPI\UnifiedPluginInstallerAgent\UnifiedPluginInstallerAgent.exe"
+for %%D in ("%CommonProgramW6432%" "%CommonProgramFiles%" "%CommonProgramFiles(x86)%") do if not defined UPIA if exist "%%~D\%SUB%" set "UPIA=%%~D\%SUB%"
+if not defined UPIA goto missing
+if not exist "%CCX%" goto bad
+"%SystemRoot%\System32\certutil.exe" -hashfile "%CCX%" SHA256 | "%SystemRoot%\System32\findstr.exe" /i /x "@HASH@" >nul
+if errorlevel 1 goto bad
+echo 正在检查已安装版本，请稍候...
+call :verify
+if not errorlevel 1 goto existing
+echo 即将通过 Adobe 官方安装器安装。请先保存工作并退出 Photoshop。
+echo 如果电脑上已有更新版本，请关闭此窗口以免降级。
+pause
+echo 正在安装，请等待 Adobe 返回结果...
+"%UPIA%" /install "%CCX%"
+set "RC=%errorlevel%"
+if not "%RC%"=="0" goto failed
+call :verify
+if errorlevel 1 goto unsure
+echo 安装完成，已核对 @VERSION@ 的插件文件。
+goto done
+:existing
+echo 已检测到 @VERSION@ 的插件文件，跳过重复安装。
+:done
+echo 请重新打开 Photoshop，在「增效工具」中打开 AI Diffusion。
+echo 在「设置」中确认版本为 @VERSION@。
+pause
+exit /b 0
+:missing
+echo 找不到 Adobe 官方插件安装器。请安装或修复 Creative Cloud 桌面版并登录。
+goto error
+:bad
+echo 安装包缺失或校验失败。请完整解压 ZIP 后再运行，勿单独运行脚本。
+goto error
+:failed
+echo Adobe 安装器返回错误码 %RC%。请确认 Creative Cloud 已登录，Photoshop 已退出。
+goto list
+:unsure
+echo Adobe 已返回，但未能在默认目录确认安装。请查看下方插件列表。
+:list
+"%UPIA%" /list all
+echo 请查找 AI Diffusion @VERSION@。如仍有疑问，请将此窗口截图发给维护者。
+:error
+pause
+exit /b 1
+:verify
+if not exist "%INST%\manifest.json" exit /b 1
+"%SystemRoot%\System32\certutil.exe" -hashfile "%INST%\manifest.json" SHA256 | "%SystemRoot%\System32\findstr.exe" /i /x "@manifest.json@" >nul
+if errorlevel 1 exit /b 1
+if not exist "%INST%\panel.js" exit /b 1
+"%SystemRoot%\System32\certutil.exe" -hashfile "%INST%\panel.js" SHA256 | "%SystemRoot%\System32\findstr.exe" /i /x "@panel.js@" >nul
+if errorlevel 1 exit /b 1
+if not exist "%INST%\updates.js" exit /b 1
+"%SystemRoot%\System32\certutil.exe" -hashfile "%INST%\updates.js" SHA256 | "%SystemRoot%\System32\findstr.exe" /i /x "@updates.js@" >nul
+if errorlevel 1 exit /b 1
+exit /b 0
