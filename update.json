@@ -1,0 +1,5 @@
+{
+  "version": "0.16.1",
+  "changelog": "更新检查优先读取静态版本文件，减少 GitHub API 限流的影响。静态文件不可用时自动改用 GitHub API。手动检查失败时可直接前往发布页面。",
+  "download": "AI-Diffusion-0.16.1.ccx"
+}

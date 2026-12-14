@@ -1,5 +1,7 @@
 const project = "NemuriCo/PhotoshopAIDiffusion";
 const endpoint = "https://api.github.com/repos/" + project + "/releases/latest";
+const feed = "https://raw.githubusercontent.com/" + project + "/stable/update.json";
+const releasesPage = "https://github.com/" + project + "/releases/latest";
 const day = 86_400_000;
 const key = "aiDiffusion.updates.v1";
 type Release = {version: string; notes: string};
@@ -24,7 +26,16 @@ function asset(version: string) {
 function download(version: string) {
   return "https://github.com/" + project + "/releases/download/v" + version + "/" + asset(version);
 }
-async function latest(): Promise<Release> {
+async function fromFeed(): Promise<Release> {
+  const response = await fetch(feed);
+  if (!response.ok) throw Error("HTTP " + response.status);
+  const data = await response.json();
+  if (typeof data?.version !== "string" || typeof data.changelog !== "string" ||
+      data.download !== asset(data.version)) throw Error("Invalid update manifest");
+  return {version:data.version, notes:data.changelog.trim().slice(0,1200)};
+}
+
+async function fromApi(): Promise<Release> {
   const response = await fetch(endpoint, {headers: {Accept:"application/vnd.github+json", "User-Agent":"PhotoshopAIDiffusion"}});
   if (!response.ok) throw Error("HTTP " + response.status);
   const data = await response.json();
@@ -38,6 +49,20 @@ async function latest(): Promise<Release> {
   return {version, notes: typeof data.body === "string" ? data.body.trim().slice(0, 1200) : ""};
 }
 
+async function timed(request:()=>Promise<Release>): Promise<Release> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([request(), new Promise<never>((_,reject)=>{
+      timer = setTimeout(()=>reject(Error("Timeout")),5000);
+    })]);
+  } finally { clearTimeout(timer); }
+}
+
+async function latest(): Promise<Release> {
+  try { return await timed(fromFeed); }
+  catch { return timed(fromApi); }
+}
+
 export function bindUpdates(installed: string, tr: (zh:string,en:string)=>string,
                             show: ()=>void, open: (url:string,label:string)=>Promise<void>) {
   const el = (id:string) => document.getElementById(id)!;
@@ -47,7 +72,7 @@ export function bindUpdates(installed: string, tr: (zh:string,en:string)=>string
   try {
     const saved = JSON.parse(localStorage.getItem(key) || "{}");
     enabled = saved.enabled !== false;
-    if (Number.isFinite(saved.last) && saved.last <= Date.now()) last = saved.last;
+    if (saved.feed === feed && Number.isFinite(saved.last) && saved.last <= Date.now()) last = saved.last;
     if (typeof saved.release?.notes === "string" && typeof saved.release.version === "string") {
       parts(saved.release.version);
       release = saved.release;
@@ -55,7 +80,7 @@ export function bindUpdates(installed: string, tr: (zh:string,en:string)=>string
   } catch { last = 0; } // Invalid cache or storage unavailable. Use session state.
   function save() {
     try {
-      localStorage.setItem(key,JSON.stringify({enabled,last,release}));
+      localStorage.setItem(key,JSON.stringify({enabled,last,release,feed}));
       storageError = false;
     } catch { storageError = true; }
   }
@@ -70,6 +95,8 @@ export function bindUpdates(installed: string, tr: (zh:string,en:string)=>string
     el("checkUpdate").setAttribute("aria-disabled",String(checking));
     el("downloadUpdate").textContent = tr("下载更新","Download Update");
     el("downloadUpdate").style.display = update ? "flex" : "none";
+    el("openReleases").textContent = tr("前往发布页面","View Releases");
+    el("openReleases").style.display = failed ? "flex" : "none";
     el("updateBanner").style.display = update ? "flex" : "none";
     el("updateBanner").textContent = update ? tr("发现新版本 ","Update available ") + update.version + tr(" · 查看详情"," · Details") : "";
     el("updateInfo").textContent = "AI Diffusion " + installed + (update ? "  →  " + update.version :
@@ -87,14 +114,13 @@ export function bindUpdates(installed: string, tr: (zh:string,en:string)=>string
     last = Date.now();
     save();
     render();
-    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const result = await Promise.race([latest(),new Promise<never>((_,reject)=>{
-        timer = setTimeout(()=>reject(Error("Timeout")),10000);
-      })]);
+      const result = await latest();
       if (user || enabled) { release = result; save(); }
-    } catch { failed = user; }
-    finally { clearTimeout(timer); checking = false; render(); }
+    } catch {
+      failed = user;
+      if (!available()) { release = undefined; save(); }
+    } finally { checking = false; render(); }
   }
   auto.addEventListener("change",()=>{
     enabled = auto.checked;
@@ -104,6 +130,7 @@ export function bindUpdates(installed: string, tr: (zh:string,en:string)=>string
   });
   el("checkUpdate").addEventListener("click",()=>check(true));
   el("updateBanner").addEventListener("click",show);
+  el("openReleases").addEventListener("click",()=>open(releasesPage,el("openReleases").textContent || ""));
   el("downloadUpdate").addEventListener("click",async()=>{
     const update = available();
     if (update) await open(download(update.version),el("downloadUpdate").textContent || "");

@@ -11,7 +11,7 @@
 
 ## 插件更新
 
-从 0.16.0 起，打开面板时默认每天最多向 GitHub 查询一次最新正式版。检查无需连接 ComfyUI，不会上传画布、提示词或预设。在「设置 → 插件」可关闭自动检查，也可随时点击「检查更新」。
+打开面板时默认每天最多检查一次正式版。0.16.1 起优先读取 GitHub 上的静态版本文件，读取失败时再查询 GitHub API。手动检查失败时可点「前往发布页面」。检查无需连接 ComfyUI，不会上传画布、提示词或预设。在「设置 → 插件」可关闭自动检查，也可随时点击「检查更新」。
 
 有新版本时，点击面板提示查看更新说明，再点「下载更新」。双击下载的 CCX，通过 Creative Cloud 确认安装，然后重启 Photoshop。旧版用户首次升级需从 [正式版下载页](https://github.com/NemuriCo/PhotoshopAIDiffusion/releases/latest) 获取 CCX。Bridge 请在 ComfyUI Manager 单独更新。
 

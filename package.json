@@ -1,7 +1,7 @@
 {
   "name": "ai-diffusion-uxp",
   "private": true,
-  "version": "0.16.0",
+  "version": "0.16.1",
   "scripts": {
     "build": "tsc -p plugin && node scripts/build.mjs",
     "test": "npm run build && node --test tests/adapter.test.cjs tests/panel.test.cjs tests/animation.test.cjs"

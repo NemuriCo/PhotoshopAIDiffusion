@@ -454,7 +454,7 @@ function releaseFixture(version) {
 test("updates run independently of Bridge, cache daily and open only the matching versioned CCX",async()=>{
   const storage=new Map(), downloads=[], requests=[];
   const host={app:{version:"24.7",documents:{length:0}},action:{}};
-  const latest=releaseFixture("0.100.0");
+  const latest={version:"0.100.0",download:"AI-Diffusion-0.100.0.ccx",changelog:"改善预览 <b>notes</b>"};
   const mount=()=>mountPanel(host,async()=>{throw Error("Bridge offline");},{
     "./manifest.json":{version:"0.16.0"},
     uxp:{host:{version:"24.7"},shell:{async openExternal(url){ downloads.push(url); return ""; }}},
@@ -462,14 +462,14 @@ test("updates run independently of Bridge, cache daily and open only the matchin
   },storage);
   const panel=mount();
   await wait(0);
-  assert.deepEqual(requests,["https://api.github.com/repos/NemuriCo/PhotoshopAIDiffusion/releases/latest"]);
+  assert.deepEqual(requests,["https://raw.githubusercontent.com/NemuriCo/PhotoshopAIDiffusion/stable/update.json"]);
   assert.match(panel.updateBanner.textContent,/0\.100\.0/);
   panel.updateBanner.handlers.click();
   assert.equal(panel.pluginSettings.style.display,"block");
   assert.match(panel.updateNotes.textContent,/<b>notes<\/b>/);
   assert.deepEqual(downloads,[]);
   await panel.downloadUpdate.handlers.click();
-  assert.deepEqual(downloads,[latest.assets[0].browser_download_url]);
+  assert.deepEqual(downloads,[releaseFixture(latest.version).assets[0].browser_download_url]);
   const again=mount();
   assert.equal(requests.length,1);
   assert.equal(again.downloadUpdate.style.display,"flex");
@@ -489,18 +489,52 @@ test("updates run independently of Bridge, cache daily and open only the matchin
   assert.equal(requests.length,3);
 });
 
+test("the update feed falls back on invalid files, HTTP errors and a stalled response",async()=>{
+  const feed="https://raw.githubusercontent.com/NemuriCo/PhotoshopAIDiffusion/stable/update.json";
+  const api="https://api.github.com/repos/NemuriCo/PhotoshopAIDiffusion/releases/latest";
+  const host={app:{version:"24.7",documents:{length:0}},action:{}};
+  const storage=new Map([["aiDiffusion.updates.v1",JSON.stringify({enabled:true,last:Date.now()})]]);
+  const calls=[];
+  let response={ok:false,status:404};
+  const panel=mountPanel(host,async()=>{throw Error("offline");},{
+    "./manifest.json":{version:"0.16.1"},
+    async updateFetch(url){
+      calls.push(url);
+      return url===feed ? response : {ok:true,json:async()=>releaseFixture("0.17.1")};
+    }
+  },storage,{setTimeout:(fn,delay)=>setTimeout(fn,delay===5000?10:delay).unref(),clearTimeout});
+  await wait(0);
+  assert.deepEqual(calls,[feed,api]);
+  for (const result of [
+    {ok:true,json:async()=>({version:"1.0.0",download:"https://example.org/bad.ccx",changelog:"bad"})},
+    {ok:true,json:async()=>{throw Error("invalid JSON");}},new Promise(()=>{})
+  ]) {
+    calls.length=0;
+    response=result;
+    await Promise.all([panel.checkUpdate.handlers.click(),wait(15)]);
+    assert.deepEqual(calls,[feed,api]);
+    assert.match(panel.updateBanner.textContent,/0\.17\.1/);
+    assert.equal(panel.updateError.textContent,"");
+  }
+});
+
 test("automatic failures stay quiet, manual retries reject unexpected downloads and prereleases",async()=>{
   const host={app:{version:"24.7",documents:{length:0}},action:{}};
   let data, calls=0;
+  const opened=[];
   const panel=mountPanel(host,async()=>{throw Error("Offline");},{
+    uxp:{host:{version:"24.7"},shell:{async openExternal(url){opened.push(url); return "";}}},
     "./manifest.json":{version:"0.16.0"},
     async updateFetch(){calls++; if(!data)throw Error("Offline"); return {ok:true,json:async()=>data};}
   });
   await wait(0);
   assert.equal(panel.updateError.textContent,"");
   await Promise.all([panel.checkUpdate.handlers.click(),panel.checkUpdate.handlers.click()]);
-  assert.equal(calls,2);
+  assert.equal(calls,4);
   assert.match(panel.updateError.textContent,/重试/);
+  assert.equal(panel.openReleases.style.display,"flex");
+  await panel.openReleases.handlers.click();
+  assert.deepEqual(opened,["https://github.com/NemuriCo/PhotoshopAIDiffusion/releases/latest"]);
   for (const change of [{prerelease:true},{draft:true},{assets:[]},{tag_name:"v1.0.1/evil"},
     {assets:[{...releaseFixture("1.0.1").assets[0],browser_download_url:"https://example.org/evil.ccx"}]}]) {
     data={...releaseFixture("1.0.1"),...change};
@@ -508,6 +542,10 @@ test("automatic failures stay quiet, manual retries reject unexpected downloads 
     assert.match(panel.updateError.textContent,/重试/);
     assert.equal(panel.downloadUpdate.style.display,"none");
   }
+  data=releaseFixture("0.17.0");
+  await panel.checkUpdate.handlers.click();
+  assert.equal(panel.openReleases.style.display,"none");
+  assert.equal(panel.downloadUpdate.style.display,"flex");
   for (const version of ["0.9.9","0.16.0"]) {
     data=releaseFixture(version);
     await panel.checkUpdate.handlers.click();

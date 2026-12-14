@@ -14,7 +14,9 @@
 
 源码 ZIP 已含构建所需的上游源码快照。解压后可运行 `.\scripts\setup.cmd`，再运行 `.\package-ccx.cmd`。使用发布包时，在 ComfyUI Manager 安装 Bridge。 [安装说明](RELEASE-README.md)
 
-正式发布时使用 `v<版本>` 标签，将 `AI-Diffusion-<版本>.ccx`、同版源码 ZIP 和说明上传完成后再发布为最新正式版。插件查询 GitHub Releases 的 latest 接口，忽略草稿及预发布版，并核对 CCX 文件名和下载地址。
+正式发布时使用 `v<版本>` 标签，将 `AI-Diffusion-<版本>.ccx`、同版源码 ZIP 和说明上传完成后再发布为最新正式版。在同一提交中更新根目录的 `update.json`，填写版本号、简短的纯文本更新说明及 CCX 文件名。打包脚本会校验版本和文件名。
+
+确认最新正式版附件可下载后，执行 `git push origin refs/tags/v<版本>:refs/heads/stable` 将静态更新源快进到该版本。草稿和预发布版不要更新 stable。检查 [静态版本文件](https://raw.githubusercontent.com/NemuriCo/PhotoshopAIDiffusion/stable/update.json) 与正式版一致。缓存可能延迟刷新。静态文件获取失败时，面板会回退到 GitHub Releases 的 latest 接口。
 
 ## 许可证和模型
 

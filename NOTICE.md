@@ -8,6 +8,8 @@
 
 0.16.0 的修改声明日期为 2026-12-14。新增 Photoshop 插件正式版更新检查、版本说明和下载入口，Bridge 继续由 ComfyUI Manager 管理。[0.16.0 对应源码](https://github.com/NemuriCo/PhotoshopAIDiffusion/tree/v0.16.0)
 
+0.16.1 的修改声明日期为 2026-12-14。更新检查优先读取静态版本文件，减少 GitHub API 限流的影响。静态文件不可用时自动改用 GitHub API。手动检查失败时可直接前往发布页面。[0.16.1 对应源码](https://github.com/NemuriCo/PhotoshopAIDiffusion/tree/v0.16.1)
+
 本移植依 GNU 通用公共许可证第 3 版发布，接收者可依其条款使用、修改和再分发。程序按现状提供，免担保条款见随附的 `LICENSE`。构建所需的原版素材、固定依赖源码和脚本也包含在版本对应的源码包中。[GPL v3](https://www.gnu.org/licenses/gpl-3.0.en.html)
 
 Bridge 使用上游随附的 `websockets`，固定提交 `624a36cc9c1ea1369971387d7bb23533b2797350`。其 BSD 三条款许可证及 Aymeric Augustin 和贡献者的版权声明随源码及 Bridge 核心副本提供。[websockets 许可证](https://github.com/python-websockets/websockets/blob/624a36cc9c1ea1369971387d7bb23533b2797350/LICENSE)

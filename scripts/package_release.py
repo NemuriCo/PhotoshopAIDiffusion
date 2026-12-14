@@ -1,6 +1,7 @@
 """Assemble the tested CCX, source and installation guide."""
 
 import argparse
+import json
 from pathlib import Path
 from shutil import copy2
 from tempfile import NamedTemporaryFile, TemporaryDirectory
@@ -63,6 +64,10 @@ def main():
     parser.add_argument("--include-bridge", action="store_true", help="Also build the standalone custom_nodes ZIP")
     args = parser.parse_args()
     version = validate_build()
+    feed = json.loads((ROOT / "update.json").read_bytes())
+    if (feed.get("version") != version or feed.get("download") != package_path(version).name
+            or not isinstance(feed.get("changelog"), str) or not feed["changelog"].strip()):
+        raise ValueError("Update update.json to match this CCX and include release notes")
     release = ROOT / "dist/releases" / f"v{version}"
     if release.resolve() != release:
         raise ValueError("Release output must remain within the project")

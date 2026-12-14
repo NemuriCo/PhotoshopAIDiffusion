@@ -48,7 +48,7 @@ def validate_build():
     host = manifest["host"]
     if not isinstance(host, dict) or (host["app"], host["minVersion"], host["data"]["apiVersion"]) != ("PS", "24.0.0", 2):
         raise ValueError("Expected a single Photoshop host, minimum 24.0.0, API v2")
-    permissions = {"network": {"domains": ["http://localhost:7823", "https://api.github.com"]}, "localFileSystem": "request",
+    permissions = {"network": {"domains": ["http://localhost:7823", "https://api.github.com", "https://raw.githubusercontent.com"]}, "localFileSystem": "request",
                    "launchProcess":{"schemes":["http", "https"]}, "clipboard":"readAndWrite"}
     if manifest["requiredPermissions"] != permissions:
         raise ValueError("Review permissions before packaging")
