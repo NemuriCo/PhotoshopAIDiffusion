@@ -78,8 +78,11 @@ def build_windows(version):
         "无需安装 Python。脚本只安装 Photoshop 插件。ComfyUI 端的安装方法见 README.md。\r\n"
         f"对应源码和 GPL v3 许可见 https://github.com/NemuriCo/PhotoshopAIDiffusion/releases/tag/v{version}\r\n"
     )
+    # Keep localized text out of cmd.exe's batch parser on legacy Windows code pages.
+    messages = (ROOT / "scripts/Install-messages.txt.in").read_text(encoding="utf-8")
     files = {
-        "Install.cmd": script.replace("\n", "\r\n").encode(),
+        "Install.cmd": script.replace("\n", "\r\n").encode("ascii"),
+        "Install-messages.txt": messages.replace("@VERSION@", version).replace("\n", "\r\n").encode("utf-8"),
         ccx.name: contents,
         "安装说明.txt": guide.encode(),
         "README.md": (ROOT / "docs/RELEASE-README.md").read_bytes(),

@@ -2,17 +2,21 @@
 setlocal EnableExtensions DisableDelayedExpansion
 chcp 65001 >nul
 title AI Diffusion @VERSION@
+set "MESSAGES=%~dp0Install-messages.txt"
+if not exist "%MESSAGES%" (
+    echo Please extract the complete ZIP before running Install.cmd.
+    pause
+    exit /b 1
+)
 call :main
 set "RESULT=%errorlevel%"
 echo.
-echo 请查看上方结果，按任意键关闭窗口。
+"%SystemRoot%\System32\findstr.exe" /b /l /c:"[EXIT]" "%MESSAGES%"
 pause >nul
 exit /b %RESULT%
 
 :main
-echo AI Diffusion @VERSION@ - Photoshop Windows 备用安装
-echo 推荐先双击同目录的 AI-Diffusion-@VERSION@.ccx，通过 Creative Cloud 确认安装。
-echo 仅在双击无响应时使用此脚本。
+"%SystemRoot%\System32\findstr.exe" /b /l /c:"[INFO]" "%MESSAGES%"
 set "CCX=%~dp0AI-Diffusion-@VERSION@.ccx"
 set "INST=%APPDATA%\Adobe\UXP\Plugins\External\org.photoshopaidiffusion.panel_@VERSION@"
 set "UPIA="
@@ -22,57 +26,56 @@ if not defined UPIA goto missing
 if not exist "%CCX%" goto bad
 "%SystemRoot%\System32\certutil.exe" -hashfile "%CCX%" SHA256 | "%SystemRoot%\System32\findstr.exe" /i /x "@HASH@" >nul
 if errorlevel 1 goto bad
-echo 正在检查已安装版本，请稍候...
+"%SystemRoot%\System32\findstr.exe" /b /l /c:"[CHECK]" "%MESSAGES%"
 call :verify
 if not errorlevel 1 goto existing
-echo 尚未确认本版本已安装并启用。请先保存工作并退出 Photoshop。
-echo 如果电脑上已有更新版本，请关闭此窗口以免降级。
+"%SystemRoot%\System32\findstr.exe" /b /l /c:"[SETUP]" "%MESSAGES%"
 set "ANSWER="
-set /p "ANSWER=继续备用安装？输入 Y 并按回车继续，输入 N 并按回车取消。 "
+"%SystemRoot%\System32\findstr.exe" /b /l /c:"[CONFIRM]" "%MESSAGES%"
+set /p "ANSWER=[Y/N] "
 if not defined ANSWER goto noinput
 setlocal EnableDelayedExpansion
 if /i "!ANSWER!"=="N" goto cancelled
 if /i not "!ANSWER!"=="Y" goto noinput
 endlocal
-echo 正在安装，请等待 Adobe 返回结果...
+"%SystemRoot%\System32\findstr.exe" /b /l /c:"[INSTALL]" "%MESSAGES%"
 "%UPIA%" /install "%CCX%"
 set "RC=%errorlevel%"
 if not "%RC%"=="0" goto failed
 call :verify
 if errorlevel 2 goto unregistered
 if errorlevel 1 goto unsure
-echo 安装完成，已核对 @VERSION@ 关键文件和 Adobe 启用记录。
+"%SystemRoot%\System32\findstr.exe" /b /l /c:"[OK]" "%MESSAGES%"
 goto done
 :existing
-echo 已确认 @VERSION@ 关键文件匹配，Adobe 已登记为启用，跳过重复安装。
+"%SystemRoot%\System32\findstr.exe" /b /l /c:"[EXISTING]" "%MESSAGES%"
 :done
-echo 如需确认 Creative Cloud 列表，请在桌面应用中查看「管理插件」。
-echo 请重新打开 Photoshop，在「增效工具」中打开 AI Diffusion。
-echo 在「设置」中确认版本为 @VERSION@。
+"%SystemRoot%\System32\findstr.exe" /b /l /c:"[NEXT]" "%MESSAGES%"
 exit /b 0
 :cancelled
-echo 已取消，本次没有安装插件。
+"%SystemRoot%\System32\findstr.exe" /b /l /c:"[CANCEL]" "%MESSAGES%"
 exit /b 0
 :noinput
-echo 没有收到有效的确认，安装未开始。请完整解压后重新运行，输入 Y 并按回车。
+"%SystemRoot%\System32\findstr.exe" /b /l /c:"[INPUT]" "%MESSAGES%"
 goto error
 :missing
-echo 找不到 Adobe 官方插件安装器。请安装或修复 Creative Cloud 桌面版并登录。
+"%SystemRoot%\System32\findstr.exe" /b /l /c:"[ADOBE]" "%MESSAGES%"
 goto error
 :bad
-echo 安装包缺失或校验失败。请完整解压 ZIP 后再运行，勿单独运行脚本。
+"%SystemRoot%\System32\findstr.exe" /b /l /c:"[PACKAGE]" "%MESSAGES%"
 goto error
 :failed
-echo Adobe 安装器返回错误码 %RC%。请确认 Creative Cloud 已登录，Photoshop 已退出。
+echo Adobe UPIA exit code: %RC%
+"%SystemRoot%\System32\findstr.exe" /b /l /c:"[FAILED]" "%MESSAGES%"
 goto list
 :unregistered
-echo 文件已就位，但未能确认 Adobe 已启用此版本。请双击 CCX 并在 Creative Cloud 中核对。
+"%SystemRoot%\System32\findstr.exe" /b /l /c:"[REGISTRY]" "%MESSAGES%"
 goto list
 :unsure
-echo Adobe 已返回，但未能在默认目录确认关键文件。请查看下方插件列表。
+"%SystemRoot%\System32\findstr.exe" /b /l /c:"[FILES]" "%MESSAGES%"
 :list
 "%UPIA%" /list all
-echo 请查找 AI Diffusion @VERSION@。如仍有疑问，请将此窗口截图发给维护者。
+"%SystemRoot%\System32\findstr.exe" /b /l /c:"[HELP]" "%MESSAGES%"
 :error
 exit /b 1
 :verify
