@@ -1,5 +1,5 @@
 {
   "version": "0.16.3",
-  "changelog": "请优先双击 CCX，通过 Creative Cloud 安装。仅在双击无响应时使用 Windows ZIP 内的 Install.cmd。备用脚本会核对 Adobe 注册状态、版本号及关键文件，无需更新 Bridge。",
+  "changelog": "下载 CCX 后双击打开，在 Creative Cloud 中确认安装，再重启 Photoshop。无需更新 Bridge。",
   "download": "AI-Diffusion-0.16.3.ccx"
 }
