@@ -4,7 +4,7 @@
 
 0.14.0 的修改声明日期为 2026-12-07。本移植新增面板、文档与像素适配、Bridge、ComfyUI 扩展和构建脚本。`scripts/prepare_core.py` 生成适配后的核心，替换 Krita 注册入口与数据目录，并适配工作流参数、选区和结果处理。完整修改记录见对应版本的仓库历史。[0.14.0 对应源码](https://github.com/NemuriCo/PhotoshopAIDiffusion/tree/v0.14.0)
 
-0.15.0 的修改声明日期为 2026-12-07，更新于 2026-12-08。本版本移除 Photoshop 面板内的独立 Bridge 管理界面，提供独立的许可证与项目源码入口，修正 Python 3.10 的 ComfyUI 扩展依赖，并取消丢弃所选图像时的确认弹窗。[0.15.0 对应源码](https://github.com/NemuriCo/PhotoshopAIDiffusion/tree/v0.15.0)
+0.15.0 的修改声明日期为 2026-12-07，更新于 2026-12-14。本版本移除 Photoshop 面板内的独立 Bridge 管理界面，提供独立的许可证与项目源码入口，修正 Python 3.10 的 ComfyUI 扩展依赖，取消丢弃所选图像时的确认弹窗，并修复已解锁的画布预览图层无法清理的问题。[0.15.0 对应源码](https://github.com/NemuriCo/PhotoshopAIDiffusion/tree/v0.15.0)
 
 本移植依 GNU 通用公共许可证第 3 版发布，接收者可依其条款使用、修改和再分发。程序按现状提供，免担保条款见随附的 `LICENSE`。构建所需的原版素材、固定依赖源码和脚本也包含在版本对应的源码包中。[GPL v3](https://www.gnu.org/licenses/gpl-3.0.en.html)
 

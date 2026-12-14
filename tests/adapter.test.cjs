@@ -131,9 +131,15 @@ test("applying a masked region writes source alpha once and commits the group in
 test("canvas previews preserve the active layer and are excluded from the next capture", async () => {
   const { CanvasPreview } = require("../dist/plugin/host.js");
   const base = {id:1,name:"Original"};
-  let marker, offset;
+  let marker, offset, rejectLock=false;
   const doc = {id:7,width:10,height:8,layers:[base],activeLayers:[base],async createLayer({name}){
-    const layer = {id:2,name,allLocked:false,
+    let locked=false;
+    const layer = {id:2,name,
+      get allLocked(){return locked;},
+      set allLocked(value){
+        if(value && rejectLock)throw new Error("Lock is not currently available");
+        locked=value;
+      },
       move(relative){assert.equal(relative,base);doc.layers=[this,base];},
       async delete(){assert.equal(this.allLocked,false);doc.layers=doc.layers.filter(l=>l!==this);}
     };
@@ -146,7 +152,10 @@ test("canvas previews preserve the active layer and are excluded from the next c
       const layer=doc.layers.find(l=>l.id===command._target[0]._id);
       if(command._obj==="set")marker=command.to.json;
       if(command._obj==="select")doc.activeLayers=[layer];
-      if(command._obj==="applyLocking")layer.allLocked=false;
+      if(command._obj==="applyLocking"){
+        if(!layer.allLocked)return {_obj:"error",message:"Lock is not currently available"};
+        layer.allLocked=false;
+      }
       if(command._obj==="delete")await layer.delete();
       return {generatorSettings:{photoshopAIDiffusionCanvasPreview:{json:marker}}};
     }))},
@@ -167,6 +176,17 @@ test("canvas previews preserve the active layer and are excluded from the next c
   await reloaded.recover(doc.id);
   assert.deepEqual(doc.layers,[base]);
   assert.equal(JSON.parse(marker),null);
+
+  await preview.show(frame,"[Preview] Unlocked",bytes);
+  doc.layers[0].allLocked=false;
+  await preview.withoutPreview(async()=>assert.deepEqual(doc.layers,[base]));
+
+  rejectLock=true;
+  await assert.rejects(preview.show(frame,"[Preview] Failed lock",bytes),/Lock is not currently available/);
+  assert.deepEqual(doc.layers,[base]);
+  assert.deepEqual(doc.activeLayers,[base]);
+  await preview.withoutPreview(async()=>assert.deepEqual(doc.layers,[base]));
+  rejectLock=false;
 
   let start, finish;
   const downloading=new Promise(resolve=>{start=resolve;});

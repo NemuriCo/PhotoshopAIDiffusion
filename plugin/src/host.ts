@@ -18,6 +18,7 @@ type Imaging = {
 export type Layer = { id: number; name: string; kind: string; bounds: Bounds; visible: boolean;
   move(relative:Layer, placement:string):void;
   allLocked?: boolean;
+  locked?: boolean;
   translate(horizontal:number, vertical:number):Promise<void>;
   layers?: Layer[]; delete(): Promise<void> };
 export type ModalContext = { isCancelled: boolean; hostControl: {
@@ -312,12 +313,14 @@ async function restoreLayerSelection(host:Host, layers:Layer[]) {
   if (failure) throw Error(String(failure.message || "无法恢复原来的图层选择"));
 }
 
-async function deletePreviewLayer(host:Host, document:number, layer:number) {
-  const target = [{_ref:"layer",_id:layer}, {_ref:"document",_id:document}];
-  const replies = await host.action.batchPlay([
-    {_obj:"applyLocking",_target:target,layerLocking:{_obj:"layerLocking",protectNone:true}},
-    {_obj:"delete",_target:target}
-  ],{});
+async function deletePreviewLayer(host:Host, document:number, layer:Layer) {
+  const target = [{_ref:"layer",_id:layer.id}, {_ref:"document",_id:document}];
+  const commands: Options[] = [];
+  if (layer.locked ?? layer.allLocked) {
+    commands.push({_obj:"applyLocking",_target:target,layerLocking:{_obj:"layerLocking",protectNone:true}});
+  }
+  commands.push({_obj:"delete",_target:target});
+  const replies = await host.action.batchPlay(commands,{});
   const failure = replies.find(result=>result._obj==="error");
   if (failure) throw Error(String(failure.message || "无法移除画布预览图层"));
 }
@@ -412,7 +415,7 @@ export async function apply(host:Host, frame:Capture, pixels:Uint8Array, name:st
         }
       } catch (error) {
         if (targetLayer === undefined) {
-          if (preview) await deletePreviewLayer(host,doc.id,layer.id);
+          if (preview) await deletePreviewLayer(host,doc.id,layer);
           else await layer.delete();
           await restoreLayerSelection(host,selected);
         }
@@ -507,7 +510,7 @@ export class CanvasPreview {
       if (!doc) return;
       const layer = Array.from(doc.layers).find(l => l.id === preview.id);
       if (layer && layer.name===preview.name && (!saved || layer.allLocked))
-        await deletePreviewLayer(this.host,preview.document,layer.id);
+        await deletePreviewLayer(this.host,preview.document,layer);
       await writePreviewMarker(this.host,preview.document,null);
     });
   }
