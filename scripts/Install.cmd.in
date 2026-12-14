@@ -2,7 +2,9 @@
 setlocal EnableExtensions DisableDelayedExpansion
 chcp 65001 >nul
 title AI Diffusion @VERSION@
-echo AI Diffusion @VERSION@ - Photoshop
+echo AI Diffusion @VERSION@ - Photoshop Windows 备用安装
+echo 推荐先双击同目录的 AI-Diffusion-@VERSION@.ccx，通过 Creative Cloud 确认安装。
+echo 仅在双击无响应时使用此脚本。
 set "CCX=%~dp0AI-Diffusion-@VERSION@.ccx"
 set "INST=%APPDATA%\Adobe\UXP\Plugins\External\org.photoshopaidiffusion.panel_@VERSION@"
 set "UPIA="
@@ -15,20 +17,23 @@ if errorlevel 1 goto bad
 echo 正在检查已安装版本，请稍候...
 call :verify
 if not errorlevel 1 goto existing
-echo 即将通过 Adobe 官方安装器安装。请先保存工作并退出 Photoshop。
+echo 尚未确认本版本已安装并启用。请先保存工作并退出 Photoshop。
 echo 如果电脑上已有更新版本，请关闭此窗口以免降级。
-pause
+"%SystemRoot%\System32\choice.exe" /C NY /N /M "继续备用安装？[N] 退出  [Y] 继续 "
+if not "%errorlevel%"=="2" exit /b 0
 echo 正在安装，请等待 Adobe 返回结果...
 "%UPIA%" /install "%CCX%"
 set "RC=%errorlevel%"
 if not "%RC%"=="0" goto failed
 call :verify
+if errorlevel 2 goto unregistered
 if errorlevel 1 goto unsure
-echo 安装完成，已核对 @VERSION@ 的插件文件。
+echo 安装完成，已核对 @VERSION@ 关键文件和 Adobe 启用记录。
 goto done
 :existing
-echo 已检测到 @VERSION@ 的插件文件，跳过重复安装。
+echo 已确认 @VERSION@ 关键文件匹配，Adobe 已登记为启用，跳过重复安装。
 :done
+echo 如需确认 Creative Cloud 列表，请在桌面应用中查看「管理插件」。
 echo 请重新打开 Photoshop，在「增效工具」中打开 AI Diffusion。
 echo 在「设置」中确认版本为 @VERSION@。
 pause
@@ -42,8 +47,11 @@ goto error
 :failed
 echo Adobe 安装器返回错误码 %RC%。请确认 Creative Cloud 已登录，Photoshop 已退出。
 goto list
+:unregistered
+echo 文件已就位，但未能确认 Adobe 已启用此版本。请双击 CCX 并在 Creative Cloud 中核对。
+goto list
 :unsure
-echo Adobe 已返回，但未能在默认目录确认安装。请查看下方插件列表。
+echo Adobe 已返回，但未能在默认目录确认关键文件。请查看下方插件列表。
 :list
 "%UPIA%" /list all
 echo 请查找 AI Diffusion @VERSION@。如仍有疑问，请将此窗口截图发给维护者。
@@ -60,4 +68,7 @@ if errorlevel 1 exit /b 1
 if not exist "%INST%\updates.js" exit /b 1
 "%SystemRoot%\System32\certutil.exe" -hashfile "%INST%\updates.js" SHA256 | "%SystemRoot%\System32\findstr.exe" /i /x "@updates.js@" >nul
 if errorlevel 1 exit /b 1
+set "VER=@VERSION@"
+"%UPIA%" /list all | "%SystemRoot%\System32\findstr.exe" /i /r /c:"^ *Enabled  *AI Diffusion  *%VER:.=\.% *$" >nul
+if errorlevel 1 exit /b 2
 exit /b 0

@@ -74,7 +74,7 @@ def build_windows(version):
         for name in ("manifest.json", "panel.js", "updates.js"):
             script = script.replace(f"@{name}@", hashlib.sha256(archive.read(name)).hexdigest())
     guide = (
-        "请先完整解压到本地文件夹。登录 Creative Cloud，保存工作并退出 Photoshop，双击 Install.cmd。"
+        "请完整解压，登录 Creative Cloud，保存工作并退出 Photoshop。优先双击同目录的 CCX，按提示安装。\r\n仅在双击 CCX 无响应时运行 Install.cmd，按 Y 确认备用安装。"
         "无需安装 Python。脚本只安装 Photoshop 插件。ComfyUI 端的安装方法见 README.md。\r\n"
         f"对应源码和 GPL v3 许可见 https://github.com/NemuriCo/PhotoshopAIDiffusion/releases/tag/v{version}\r\n"
     )

@@ -2,7 +2,7 @@
   "manifestVersion": 5,
   "id": "org.photoshopaidiffusion.panel",
   "name": "AI Diffusion",
-  "version": "0.16.2",
+  "version": "0.16.3",
   "main": "index.html",
   "host": {"app": "PS", "minVersion": "24.0.0", "data": {"apiVersion": 2}},
   "requiredPermissions": {"network": {"domains": ["http://localhost:7823", "https://api.github.com", "https://raw.githubusercontent.com"]}, "localFileSystem": "request", "launchProcess": {"schemes":["http","https"]}, "clipboard":"readAndWrite"},
