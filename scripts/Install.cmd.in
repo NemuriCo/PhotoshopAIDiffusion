@@ -2,6 +2,14 @@
 setlocal EnableExtensions DisableDelayedExpansion
 chcp 65001 >nul
 title AI Diffusion @VERSION@
+call :main
+set "RESULT=%errorlevel%"
+echo.
+echo 请查看上方结果，按任意键关闭窗口。
+pause >nul
+exit /b %RESULT%
+
+:main
 echo AI Diffusion @VERSION@ - Photoshop Windows 备用安装
 echo 推荐先双击同目录的 AI-Diffusion-@VERSION@.ccx，通过 Creative Cloud 确认安装。
 echo 仅在双击无响应时使用此脚本。
@@ -19,8 +27,13 @@ call :verify
 if not errorlevel 1 goto existing
 echo 尚未确认本版本已安装并启用。请先保存工作并退出 Photoshop。
 echo 如果电脑上已有更新版本，请关闭此窗口以免降级。
-"%SystemRoot%\System32\choice.exe" /C NY /N /M "继续备用安装？[N] 退出  [Y] 继续 "
-if not "%errorlevel%"=="2" exit /b 0
+set "ANSWER="
+set /p "ANSWER=继续备用安装？输入 Y 并按回车继续，输入 N 并按回车取消。 "
+if not defined ANSWER goto noinput
+setlocal EnableDelayedExpansion
+if /i "!ANSWER!"=="N" goto cancelled
+if /i not "!ANSWER!"=="Y" goto noinput
+endlocal
 echo 正在安装，请等待 Adobe 返回结果...
 "%UPIA%" /install "%CCX%"
 set "RC=%errorlevel%"
@@ -36,8 +49,13 @@ echo 已确认 @VERSION@ 关键文件匹配，Adobe 已登记为启用，跳过�
 echo 如需确认 Creative Cloud 列表，请在桌面应用中查看「管理插件」。
 echo 请重新打开 Photoshop，在「增效工具」中打开 AI Diffusion。
 echo 在「设置」中确认版本为 @VERSION@。
-pause
 exit /b 0
+:cancelled
+echo 已取消，本次没有安装插件。
+exit /b 0
+:noinput
+echo 没有收到有效的确认，安装未开始。请完整解压后重新运行，输入 Y 并按回车。
+goto error
 :missing
 echo 找不到 Adobe 官方插件安装器。请安装或修复 Creative Cloud 桌面版并登录。
 goto error
@@ -56,7 +74,6 @@ echo Adobe 已返回，但未能在默认目录确认关键文件。请查看下
 "%UPIA%" /list all
 echo 请查找 AI Diffusion @VERSION@。如仍有疑问，请将此窗口截图发给维护者。
 :error
-pause
 exit /b 1
 :verify
 if not exist "%INST%\manifest.json" exit /b 1
