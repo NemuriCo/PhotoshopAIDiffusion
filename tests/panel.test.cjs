@@ -431,12 +431,91 @@ function mountPanel(host,fetch,overrides={},storage=new Map(), timers={
   const layerTools = {};
   runInNewContext(readFileSync("dist/plugin/conditioning.js", "utf8"), {document, exports: layerTools, require: id => modules[id]});
   modules["./conditioning.js"] = layerTools;
+  const updates = {};
+  runInNewContext(readFileSync("dist/plugin/updates.js","utf8"), {
+    document, exports:updates, ...timers,
+    localStorage:{getItem:key=>storage.get(key),setItem:(key,value)=>storage.set(key,value)},
+    fetch:overrides.updateFetch || (async()=>{throw Error("offline");})
+  });
+  modules["./updates.js"] = updates;
   runInNewContext(readFileSync("dist/plugin/panel.js", "utf8"), {
     require: id => modules[id], exports: {}, document, fetch, btoa, ...timers, console, navigator:overrides.navigator,
     localStorage: {getItem:key=>storage.get(key),setItem:(key,value)=>storage.set(key,value)}
   });
   return Object.assign(elements, {body: document.body});
 }
+function releaseFixture(version) {
+  const name = "AI-Diffusion-"+version+".ccx";
+  return {tag_name:"v"+version, draft:false, prerelease:false, body:"改善预览 <b>notes</b>",
+    assets:[{name,state:"uploaded",size:42,browser_download_url:
+      "https://github.com/NemuriCo/PhotoshopAIDiffusion/releases/download/v"+version+"/"+name}]};
+}
+
+test("updates run independently of Bridge, cache daily and open only the matching versioned CCX",async()=>{
+  const storage=new Map(), downloads=[], requests=[];
+  const host={app:{version:"24.7",documents:{length:0}},action:{}};
+  const latest=releaseFixture("0.100.0");
+  const mount=()=>mountPanel(host,async()=>{throw Error("Bridge offline");},{
+    "./manifest.json":{version:"0.16.0"},
+    uxp:{host:{version:"24.7"},shell:{async openExternal(url){ downloads.push(url); return ""; }}},
+    async updateFetch(url){requests.push(url); return {ok:true,json:async()=>latest};}
+  },storage);
+  const panel=mount();
+  await wait(0);
+  assert.deepEqual(requests,["https://api.github.com/repos/NemuriCo/PhotoshopAIDiffusion/releases/latest"]);
+  assert.match(panel.updateBanner.textContent,/0\.100\.0/);
+  panel.updateBanner.handlers.click();
+  assert.equal(panel.pluginSettings.style.display,"block");
+  assert.match(panel.updateNotes.textContent,/<b>notes<\/b>/);
+  assert.deepEqual(downloads,[]);
+  await panel.downloadUpdate.handlers.click();
+  assert.deepEqual(downloads,[latest.assets[0].browser_download_url]);
+  const again=mount();
+  assert.equal(requests.length,1);
+  assert.equal(again.downloadUpdate.style.display,"flex");
+  again.autoUpdateCheck.checked=false;
+  again.autoUpdateCheck.handlers.change();
+  const key="aiDiffusion.updates.v1";
+  storage.set(key,JSON.stringify({...JSON.parse(storage.get(key)),last:1}));
+  const disabled=mount();
+  assert.equal(disabled.autoUpdateCheck.checked,false);
+  assert.equal(requests.length,1);
+  await disabled.checkUpdate.handlers.click();
+  assert.equal(requests.length,2);
+  disabled.autoUpdateCheck.checked=true;
+  disabled.autoUpdateCheck.handlers.change();
+  storage.set(key,JSON.stringify({...JSON.parse(storage.get(key)),last:1}));
+  mount();
+  assert.equal(requests.length,3);
+});
+
+test("automatic failures stay quiet, manual retries reject unexpected downloads and prereleases",async()=>{
+  const host={app:{version:"24.7",documents:{length:0}},action:{}};
+  let data, calls=0;
+  const panel=mountPanel(host,async()=>{throw Error("Offline");},{
+    "./manifest.json":{version:"0.16.0"},
+    async updateFetch(){calls++; if(!data)throw Error("Offline"); return {ok:true,json:async()=>data};}
+  });
+  await wait(0);
+  assert.equal(panel.updateError.textContent,"");
+  await Promise.all([panel.checkUpdate.handlers.click(),panel.checkUpdate.handlers.click()]);
+  assert.equal(calls,2);
+  assert.match(panel.updateError.textContent,/重试/);
+  for (const change of [{prerelease:true},{draft:true},{assets:[]},{tag_name:"v1.0.1/evil"},
+    {assets:[{...releaseFixture("1.0.1").assets[0],browser_download_url:"https://example.org/evil.ccx"}]}]) {
+    data={...releaseFixture("1.0.1"),...change};
+    await panel.checkUpdate.handlers.click();
+    assert.match(panel.updateError.textContent,/重试/);
+    assert.equal(panel.downloadUpdate.style.display,"none");
+  }
+  for (const version of ["0.9.9","0.16.0"]) {
+    data=releaseFixture(version);
+    await panel.checkUpdate.handlers.click();
+    assert.equal(panel.updateError.textContent,"");
+    assert.match(panel.updateInfo.textContent,/最新版本/);
+    assert.equal(panel.updateBanner.style.display,"none");
+  }
+});
 const catalog = {comfy:"http://127.0.0.1:8188",recording:true,live:true,generation_modes:true,queue:true,recentStyles:["two"],recentStylesCount:4,initialStyle:{id:"one",name:"One",icon:"sd-version-xl"},
     models: ["a", "b"], loras: [], upscalers: ["real-upscaler.pth"], styles: [
     {id: "one", icon:"sd-version-xl", name: "One", sampler: "euler", scheduler: "normal", steps: 10, cfg: 4, controls:{reference:{supported:true}}},

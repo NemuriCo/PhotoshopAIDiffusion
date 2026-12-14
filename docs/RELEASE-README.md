@@ -9,6 +9,12 @@
 3. **放好模型。** 将模型按原文件夹结构合并到 `ComfyUI/models`。例如，`checkpoints` 合并到 `ComfyUI/models/checkpoints`。使用公用模型库时，将对应分类映射到运行中的 ComfyUI，再重启 ComfyUI。 [ComfyUI 模型路径配置](https://github.com/Comfy-Org/ComfyUI/blob/master/extra_model_paths.yaml.example)
 4. **连接 Photoshop。** 启动 ComfyUI，在 Photoshop 打开「增效工具 → AI Diffusion → AI 图像生成」，点「连接」。默认 ComfyUI 地址为 `127.0.0.1:8188`。Bridge 随 ComfyUI 启动和退出。连接后，在「设置 → 连接 → 检测模型」确认模型已识别。
 
+## 插件更新
+
+从 0.16.0 起，打开面板时默认每天最多向 GitHub 查询一次最新正式版。检查无需连接 ComfyUI，不会上传画布、提示词或预设。在「设置 → 插件」可关闭自动检查，也可随时点击「检查更新」。
+
+有新版本时，点击面板提示查看更新说明，再点「下载更新」。双击下载的 CCX，通过 Creative Cloud 确认安装，然后重启 Photoshop。旧版用户首次升级需从 [正式版下载页](https://github.com/NemuriCo/PhotoshopAIDiffusion/releases/latest) 获取 CCX。Bridge 请在 ComfyUI Manager 单独更新。
+
 ## 按需安装的节点
 
 - 主模型或文本编码器使用 `.gguf` 时，在 Manager 安装 **ComfyUI-GGUF**。例如，Flux 2 Klein 使用 `Qwen3-4B-Q4_K_M.gguf` 时需要它。Anime 和使用 `.safetensors` 主模型及编码器的 Krea 2 Turbo 可以跳过。 [ComfyUI-GGUF](https://github.com/city96/ComfyUI-GGUF)

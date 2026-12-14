@@ -14,6 +14,8 @@
 
 源码 ZIP 已含构建所需的上游源码快照。解压后可运行 `.\scripts\setup.cmd`，再运行 `.\package-ccx.cmd`。使用发布包时，在 ComfyUI Manager 安装 Bridge。 [安装说明](RELEASE-README.md)
 
+正式发布时使用 `v<版本>` 标签，将 `AI-Diffusion-<版本>.ccx`、同版源码 ZIP 和说明上传完成后再发布为最新正式版。插件查询 GitHub Releases 的 latest 接口，忽略草稿及预发布版，并核对 CCX 文件名和下载地址。
+
 ## 许可证和模型
 
 随安装包和源码保留 `LICENSE`、`NOTICE.md`、原有版权及免担保声明。源码包和本地生成的 Bridge 核心副本均保留 `websockets` 的 BSD 三条款许可证。[项目声明](../NOTICE.md)

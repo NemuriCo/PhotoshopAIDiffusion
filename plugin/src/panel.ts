@@ -1,4 +1,5 @@
 import {createPanelButton, installPanelButtons} from "./panel-button.js";
+import {bindUpdates} from "./updates.js";
 import {PanelPreferences} from "./preferences.js";
 import { Layer, apply, CanvasPreview, inverseBounds, MaskPlan, CanvasPlan, capture, Capture, checkCaptureArea, checkResultArea, frameBounds, imagingAPI,
   writeUpscaledPixels, readHostPixels, type Size, type UpscaleDestination, type UpscaleTarget } from "./host.js";
@@ -684,6 +685,7 @@ function labels() {
   for (const id of ["connectionTab","editStyles","diffusionTab","interfaceTab","performanceTab","pluginTab","settingsRestore","settingsOk"])
     el(id).setAttribute("aria-label",el(id+"Text").textContent || "");
   el("version").textContent = tr("插件版本","Plugin version") + " " + require("./manifest.json").version;
+  updates.render();
   el("licenseNotice").textContent = tr(
     "基于 Acly 和贡献者的 Krita AI Diffusion v1.53.0。依 GNU GPL v3 发布，按现状提供，不附带担保。",
     "Based on Krita AI Diffusion v1.53.0 by Acly and contributors. Released under GNU GPL v3, without warranty.");
@@ -1420,23 +1422,25 @@ async function detectModels(refresh:boolean) {
 el("detectModels").addEventListener("click", () => void detectModels(false));
 el("refreshModels").addEventListener("click", () => void detectModels(true));
 el("copyModelReport").addEventListener("click", () => run(() => writeClipboard(preferences.diagnosticText())));
+const updates = bindUpdates(require("./manifest.json").version, tr, ()=>openSettings("pluginSettings"), openLink);
 for (const [id, url] of [
   ["openLicense", "https://www.gnu.org/licenses/gpl-3.0.html"],
   ["openSource", "https://github.com/NemuriCo/PhotoshopAIDiffusion"],
 ] as const) {
-  el(id).addEventListener("click", async () => {
-    const status = el("preferenceError");
-    status.textContent = "";
-    try {
-      const shell = require("uxp").shell;
-      if (!shell) throw new Error(tr("当前 Photoshop 无法打开外部链接。", "This version of Photoshop cannot open external links."));
-      const error = await shell.openExternal(url, el(id).textContent || "");
-      if (error) throw new Error(error);
-    } catch (error) {
-      status.textContent = tr("无法打开链接", "Could not open the link") + " · " +
-        (error instanceof Error ? error.message : String(error));
-    }
-  });
+  el(id).addEventListener("click", () => openLink(url, el(id).textContent || ""));
+}
+async function openLink(url:string, label:string) {
+  const status = el("preferenceError");
+  status.textContent = "";
+  try {
+    const shell = require("uxp").shell;
+    if (!shell) throw new Error(tr("当前 Photoshop 无法打开外部链接。", "This version of Photoshop cannot open external links."));
+    const error = await shell.openExternal(url, label);
+    if (error) throw new Error(error);
+  } catch (error) {
+    status.textContent = tr("无法打开链接", "Could not open the link") + " · " +
+      (error instanceof Error ? error.message : String(error));
+  }
 }
 el("copySystemInfo").addEventListener("click", () => run(() => writeClipboard(
   [el("version").textContent,el("hostVersion").textContent,el("bridgeVersionInfo").textContent,comfyUrl,
@@ -1980,6 +1984,7 @@ lang.value = language;
 lang.addEventListener("change", ()=>{saveInterfaceLanguage(); labels();});
 el("hostVersion").textContent = "Photoshop " + runtime.version + (nativePixels ? " · Imaging" : " · PNG");
 labels();
+void updates.startup();
 scheduleDocumentRefresh();
 document.addEventListener("pointerenter", scheduleDocumentRefresh);
 if (host.action.addNotificationListener) {
@@ -2007,6 +2012,7 @@ async function hidePanel() {
 require("uxp").entrypoints?.setup({panels:{diffusion:{
   show() {
     panelDestroyed = false;
+    void updates.startup();
     scheduleDocumentRefresh();
     scheduleBridgeCheck(0);
     if(pending)showCanvasPreview(pending);

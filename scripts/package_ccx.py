@@ -15,7 +15,7 @@ BUILD = ROOT / "dist/plugin"
 PACKAGES = ROOT / "dist/packages"
 # This panel's release inventory. Fail visibly if the build adds or loses a file.
 FILES = {
-    "manifest.json", "index.html", "panel.css", "entry.js", "panel.js", "host.js", "prompt.js", "live.js",
+    "manifest.json", "index.html", "panel.css", "entry.js", "panel.js", "updates.js", "host.js", "prompt.js", "live.js",
     "recording.js", "animation.js", "graph.js", "graph-host.js", "graph-document.js", "png-host.js", "conditioning.js", "region-thumbnails.js", "panel-button.js", "zh-cn.json", "LICENSE", "NOTICE.md",
     "style-editor.js", "style-picker.js", "popup-menu.js", "upscale.js", "queue.js", "generation.js", "history.js", "history-document.js", "history-geometry.js", "preferences.js", "assets/star.png",
     *(f"assets/{name}-dark.png" for name in ICONS),
@@ -48,7 +48,7 @@ def validate_build():
     host = manifest["host"]
     if not isinstance(host, dict) or (host["app"], host["minVersion"], host["data"]["apiVersion"]) != ("PS", "24.0.0", 2):
         raise ValueError("Expected a single Photoshop host, minimum 24.0.0, API v2")
-    permissions = {"network": {"domains": ["http://localhost:7823"]}, "localFileSystem": "request",
+    permissions = {"network": {"domains": ["http://localhost:7823", "https://api.github.com"]}, "localFileSystem": "request",
                    "launchProcess":{"schemes":["http", "https"]}, "clipboard":"readAndWrite"}
     if manifest["requiredPermissions"] != permissions:
         raise ValueError("Review permissions before packaging")

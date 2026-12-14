@@ -79,6 +79,13 @@ input[type=text]:disabled, input[type=number]:disabled, input:not([type]):disabl
 #connectionError:empty { display: none; }
 .row, footer { display: flex; flex-direction: row; align-items: center; margin-bottom: 6px; }
 .row > * { margin-right: 4px; }
+#updateSection { padding-bottom: 10px; border-bottom: 1px solid #606060; margin-bottom: 12px; }
+#updateSection .row { flex-wrap: wrap; align-items: center; margin-bottom: 6px; }
+#updateInfo { flex: 1 0 170px; font-weight: bold; }
+#updateNotes { white-space: pre-wrap; color: #eee; margin: 8px 0; }
+#updateError { color: #ffc69f; }
+#updateBanner { flex-shrink: 0; justify-content: center; align-items: center; height: 24px; color: #d9eeff; background-color: #435b6e; }
+#updateBanner:hover { background-color: #516d82; }
 #pluginActions { flex-wrap: wrap; margin-top: 6px; }
 #pluginActions > .textButton { flex-shrink: 0; margin-bottom: 4px; }
 #styleFace, #strength, #generateFace, #apply { flex: 1; }

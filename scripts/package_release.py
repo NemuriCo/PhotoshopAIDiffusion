@@ -1,5 +1,6 @@
-"""Assemble the tested CCX, ComfyUI extension, source and installation guide."""
+"""Assemble the tested CCX, source and installation guide."""
 
+import argparse
 from pathlib import Path
 from shutil import copy2
 from tempfile import NamedTemporaryFile, TemporaryDirectory
@@ -58,12 +59,16 @@ def build_extension(version, release):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--include-bridge", action="store_true", help="Also build the standalone custom_nodes ZIP")
+    args = parser.parse_args()
     version = validate_build()
     release = ROOT / "dist/releases" / f"v{version}"
     if release.resolve() != release:
         raise ValueError("Release output must remain within the project")
     release.mkdir(parents=True, exist_ok=True)
-    build_extension(version, release)
+    if args.include_bridge:
+        build_extension(version, release)
     for source, name in (
         (package_path(version), f"AI-Diffusion-{version}.ccx"),
         (PACKAGES / f"AI-Diffusion-{version}-source.zip", f"AI-Diffusion-{version}-source.zip"),

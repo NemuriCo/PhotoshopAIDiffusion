@@ -14,6 +14,12 @@
 
 [打包与分发](docs/RELEASING.md)
 
+## 插件更新
+
+从 0.16.0 起，打开面板时默认每天最多向 GitHub 查询一次最新正式版。检查无需连接 ComfyUI，不会上传画布、提示词或预设。在「设置 → 插件」可关闭自动检查，也可随时点击「检查更新」。
+
+有新版本时，点击面板提示查看更新说明，再点「下载更新」。双击下载的 CCX，通过 Creative Cloud 确认安装，然后重启 Photoshop。旧版用户首次升级需从 [正式版下载页](https://github.com/NemuriCo/PhotoshopAIDiffusion/releases/latest) 获取 CCX。Bridge 请在 ComfyUI Manager 单独更新。
+
 ## 主要功能
 
 - **生成与局部编辑**　支持文生图、选区重绘、填充和扩图。可使用风格预设、LoRA、控制层和区域提示词。中文提示词可按需翻译。
