@@ -1,5 +1,5 @@
 {
-  "version": "0.16.1",
-  "changelog": "更新检查优先读取静态版本文件，减少 GitHub API 限流的影响。静态文件不可用时自动改用 GitHub API。手动检查失败时可直接前往发布页面。",
-  "download": "AI-Diffusion-0.16.1.ccx"
+  "version": "0.16.2",
+  "changelog": "完善 Windows 安装包和升级说明。双击 CCX 无响应时，可下载 Windows ZIP，完整解压后运行 Install.cmd。生成功能不变，无需更新 Bridge。",
+  "download": "AI-Diffusion-0.16.2.ccx"
 }

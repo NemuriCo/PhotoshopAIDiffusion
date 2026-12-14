@@ -9,6 +9,10 @@
 3. **放好模型。** 将模型按原文件夹结构合并到 `ComfyUI/models`。例如，`checkpoints` 合并到 `ComfyUI/models/checkpoints`。使用公用模型库时，将对应分类映射到运行中的 ComfyUI，再重启 ComfyUI。 [ComfyUI 模型路径配置](https://github.com/Comfy-Org/ComfyUI/blob/master/extra_model_paths.yaml.example)
 4. **连接 Photoshop。** 启动 ComfyUI，在 Photoshop 打开「增效工具 → AI Diffusion → AI 图像生成」，点「连接」。默认 ComfyUI 地址为 `127.0.0.1:8188`。Bridge 随 ComfyUI 启动和退出。连接后，在「设置 → 连接 → 检测模型」确认模型已识别。
 
+## Windows 双击安装
+
+如果双击 CCX 没有反应，请下载同一版本的 Windows ZIP。完整解压后，进入同名文件夹，登录 Creative Cloud，保存工作并退出 Photoshop，再双击 Install.cmd。无需另外下载 CCX 或安装 Python。重新打开 Photoshop，进入「设置 → 插件」核对版本号。
+
 ## 插件更新
 
 打开面板时默认每天最多检查一次正式版。0.16.1 起优先读取 GitHub 上的静态版本文件，读取失败时再查询 GitHub API。手动检查失败时可点「前往发布页面」。检查无需连接 ComfyUI，不会上传画布、提示词或预设。在「设置 → 插件」可关闭自动检查，也可随时点击「检查更新」。
