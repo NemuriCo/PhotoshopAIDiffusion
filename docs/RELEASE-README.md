@@ -4,11 +4,12 @@
 
 ## 安装与连接
 
-1. 在 ComfyUI Manager 中分别搜索并安装以下三个扩展，装完后重启 ComfyUI。
+1. 在 ComfyUI Manager 中分别搜索并安装以下四个扩展，装完后重启 ComfyUI。
 
    - [Photoshop AI Diffusion Bridge](https://registry.comfy.org/nodes/photoshop-ai-diffusion-bridge) 连接 Photoshop 和 ComfyUI。
    - `comfyui-tooling-nodes` 提供基础生成节点。
    - [`comfyui-inpaint-nodes`](https://github.com/Acly/comfyui-inpaint-nodes) 用于识别和加载 MAT、Fooocus 局部重绘模型。
+   - [`comfyui_controlnet_aux`](https://github.com/Fannovel16/comfyui_controlnet_aux) 提供控制图预处理节点。即使没有手动添加控制层，Anime 局部重绘也可能调用其中的 `InpaintPreprocessor`。
 
 2. **安装 Photoshop 插件。** 双击随发布提供的 `AI-Diffusion-<版本>.ccx`，在 Creative Cloud 桌面应用里确认安装，再重新打开 Photoshop。 [Adobe 插件安装说明](https://developer.adobe.com/uxp/guides/how-to/distribution/install/)
 3. **放好模型。** 将模型按原文件夹结构合并到 `ComfyUI/models`。例如，`checkpoints` 合并到 `ComfyUI/models/checkpoints`。使用公用模型库时，将对应分类映射到运行中的 ComfyUI，再重启 ComfyUI。 [ComfyUI 模型路径配置](https://github.com/Comfy-Org/ComfyUI/blob/master/extra_model_paths.yaml.example)
@@ -25,7 +26,7 @@
 ## 按需安装的节点
 
 - 主模型或文本编码器使用 `.gguf` 时，在 Manager 安装 **ComfyUI-GGUF**。例如，Flux 2 Klein 使用 `Qwen3-4B-Q4_K_M.gguf` 时需要它。Anime 和使用 `.safetensors` 主模型及编码器的 Krea 2 Turbo 可以跳过。 [ComfyUI-GGUF](https://github.com/city96/ComfyUI-GGUF)
-- 需要控制图预处理时安装 `comfyui_controlnet_aux`，需要参考图功能时安装 `ComfyUI_IPAdapter_plus`。安装后重启 ComfyUI。
+- 需要参考图功能时安装 `ComfyUI_IPAdapter_plus`，安装后重启 ComfyUI。
 
 ## 已装过旧版 Bridge
 

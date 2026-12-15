@@ -8,11 +8,12 @@
 
 ## 安装与连接
 
-1. 在 ComfyUI Manager 中分别搜索并安装以下三个扩展，装完后重启 ComfyUI。
+1. 在 ComfyUI Manager 中分别搜索并安装以下四个扩展，装完后重启 ComfyUI。
 
    - [Photoshop AI Diffusion Bridge](https://registry.comfy.org/nodes/photoshop-ai-diffusion-bridge) 连接 Photoshop 和 ComfyUI。
    - `comfyui-tooling-nodes` 提供基础生成节点。
    - [`comfyui-inpaint-nodes`](https://github.com/Acly/comfyui-inpaint-nodes) 用于识别和加载 MAT、Fooocus 局部重绘模型。
+   - [`comfyui_controlnet_aux`](https://github.com/Fannovel16/comfyui_controlnet_aux) 提供控制图预处理节点。即使没有手动添加控制层，Anime 局部重绘也可能调用其中的 `InpaintPreprocessor`。
 
 2. 登录 Creative Cloud，双击下载的 `.ccx` 文件并确认安装，再重启 Photoshop。 [下载发布版](https://github.com/NemuriCo/PhotoshopAIDiffusion/releases)
 3. 将模型按分类放入 `ComfyUI/models`，在 Photoshop 打开「增效工具 → AI Diffusion → AI 图像生成」，点「连接」。 [模型、GGUF 与旧版迁移说明](docs/RELEASE-README.md)
