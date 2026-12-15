@@ -8,11 +8,18 @@
 
 ## 安装与连接
 
-1. 在 ComfyUI Manager 安装 **Photoshop AI Diffusion Bridge** 和 `comfyui-tooling-nodes`，然后重启 ComfyUI。 [Bridge 发布页](https://registry.comfy.org/nodes/photoshop-ai-diffusion-bridge)
+1. 在 ComfyUI Manager 中分别搜索并安装以下三个扩展，装完后重启 ComfyUI。
+
+   - [Photoshop AI Diffusion Bridge](https://registry.comfy.org/nodes/photoshop-ai-diffusion-bridge) 连接 Photoshop 和 ComfyUI。
+   - `comfyui-tooling-nodes` 提供基础生成节点。
+   - [`comfyui-inpaint-nodes`](https://github.com/Acly/comfyui-inpaint-nodes) 用于识别和加载 MAT、Fooocus 局部重绘模型。
+
 2. 登录 Creative Cloud，双击下载的 `.ccx` 文件并确认安装，再重启 Photoshop。 [下载发布版](https://github.com/NemuriCo/PhotoshopAIDiffusion/releases)
 3. 将模型按分类放入 `ComfyUI/models`，在 Photoshop 打开「增效工具 → AI Diffusion → AI 图像生成」，点「连接」。 [模型、GGUF 与旧版迁移说明](docs/RELEASE-README.md)
 
 [打包与分发](docs/RELEASING.md)
+
+**已有模型仍提示缺少 MAT 或 Fooocus？** 确认模型位于正在运行的 `ComfyUI/models/inpaint/`，并检查 ComfyUI 启动日志中 `comfyui-inpaint-nodes` 是否出现 `IMPORT FAILED`。节点加载成功后，在 Photoshop 插件的「设置 → 连接」中点「刷新模型」。
 
 ## 插件更新
 

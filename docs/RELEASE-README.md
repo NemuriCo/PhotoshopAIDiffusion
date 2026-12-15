@@ -4,10 +4,17 @@
 
 ## 安装与连接
 
-1. **在 ComfyUI Manager 安装 Bridge。** 搜索 **Photoshop AI Diffusion Bridge**（`photoshop-ai-diffusion-bridge`），可选版本时选与 Photoshop 插件对应的版本。同时安装基础工作流需要的 `comfyui-tooling-nodes`，完成后重启 ComfyUI。Manager 会处理 Python 依赖。 [Bridge 发布页](https://registry.comfy.org/nodes/photoshop-ai-diffusion-bridge)
+1. 在 ComfyUI Manager 中分别搜索并安装以下三个扩展，装完后重启 ComfyUI。
+
+   - [Photoshop AI Diffusion Bridge](https://registry.comfy.org/nodes/photoshop-ai-diffusion-bridge) 连接 Photoshop 和 ComfyUI。
+   - `comfyui-tooling-nodes` 提供基础生成节点。
+   - [`comfyui-inpaint-nodes`](https://github.com/Acly/comfyui-inpaint-nodes) 用于识别和加载 MAT、Fooocus 局部重绘模型。
+
 2. **安装 Photoshop 插件。** 双击随发布提供的 `AI-Diffusion-<版本>.ccx`，在 Creative Cloud 桌面应用里确认安装，再重新打开 Photoshop。 [Adobe 插件安装说明](https://developer.adobe.com/uxp/guides/how-to/distribution/install/)
 3. **放好模型。** 将模型按原文件夹结构合并到 `ComfyUI/models`。例如，`checkpoints` 合并到 `ComfyUI/models/checkpoints`。使用公用模型库时，将对应分类映射到运行中的 ComfyUI，再重启 ComfyUI。 [ComfyUI 模型路径配置](https://github.com/Comfy-Org/ComfyUI/blob/master/extra_model_paths.yaml.example)
 4. **连接 Photoshop。** 启动 ComfyUI，在 Photoshop 打开「增效工具 → AI Diffusion → AI 图像生成」，点「连接」。默认 ComfyUI 地址为 `127.0.0.1:8188`。Bridge 随 ComfyUI 启动和退出。连接后，在「设置 → 连接 → 检测模型」确认模型已识别。
+
+**已有模型仍提示缺少 MAT 或 Fooocus？** 确认模型位于正在运行的 `ComfyUI/models/inpaint/`，并检查 ComfyUI 启动日志中 `comfyui-inpaint-nodes` 是否出现 `IMPORT FAILED`。节点加载成功后，在 Photoshop 插件的「设置 → 连接」中点「刷新模型」。
 
 ## 插件更新
 
@@ -18,7 +25,7 @@
 ## 按需安装的节点
 
 - 主模型或文本编码器使用 `.gguf` 时，在 Manager 安装 **ComfyUI-GGUF**。例如，Flux 2 Klein 使用 `Qwen3-4B-Q4_K_M.gguf` 时需要它。Anime 和使用 `.safetensors` 主模型及编码器的 Krea 2 Turbo 可以跳过。 [ComfyUI-GGUF](https://github.com/city96/ComfyUI-GGUF)
-- 需要局部重绘、控制图预处理或参考图时，按功能安装 `comfyui-inpaint-nodes`、`comfyui_controlnet_aux` 或 `ComfyUI_IPAdapter_plus`。安装后重启 ComfyUI。
+- 需要控制图预处理时安装 `comfyui_controlnet_aux`，需要参考图功能时安装 `ComfyUI_IPAdapter_plus`。安装后重启 ComfyUI。
 
 ## 已装过旧版 Bridge
 
